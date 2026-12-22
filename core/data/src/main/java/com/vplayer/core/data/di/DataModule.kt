@@ -1,0 +1,68 @@
+package com.vplayer.core.data.di
+
+import android.content.ContentResolver
+import android.content.Context
+import androidx.room.Room
+import com.vplayer.core.data.local.db.PlaylistDao
+import com.vplayer.core.data.local.db.TrackDao
+import com.vplayer.core.data.local.db.VPlayerDatabase
+import com.vplayer.core.data.repository.LocalMediaLibraryRepository
+import com.vplayer.core.data.repository.MediaLibraryRepository
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import javax.inject.Qualifier
+import javax.inject.Singleton
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class IoDispatcher
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DataModule {
+
+    @Provides
+    @IoDispatcher
+    fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
+
+    @Provides
+    @Singleton
+    fun provideContentResolver(@ApplicationContext context: Context): ContentResolver =
+        context.contentResolver
+
+    @Provides
+    @Singleton
+    fun provideVPlayerDatabase(@ApplicationContext context: Context): VPlayerDatabase =
+        Room.databaseBuilder(
+            context,
+            VPlayerDatabase::class.java,
+            "vplayer_local.db",
+        )
+            .fallbackToDestructiveMigration(dropAllTables = true)
+            .build()
+
+    @Provides
+    fun provideTrackDao(database: VPlayerDatabase): TrackDao =
+        database.trackDao()
+
+    @Provides
+    fun providePlaylistDao(database: VPlayerDatabase): PlaylistDao =
+        database.playlistDao()
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class DataBindingsModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindMediaLibraryRepository(
+        impl: LocalMediaLibraryRepository,
+    ): MediaLibraryRepository
+}

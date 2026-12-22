@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">V-Player</string>
+    <string name="app_tagline">Local Audio Player</string>
+    <string name="status_ready">READY</string>
+    <string name="status_engine_label">AUDIO ENGINE</string>
+    <string name="status_library_label">LOCAL LIBRARY</string>
+    <string name="status_architecture_label">ARCHITECTURE</string>
+    <string name="status_engine_value">MEDIA3</string>
+    <string name="status_library_value">ROOM</string>
+    <string name="status_architecture_value">RTL · OLED</string>
+    <string name="empty_start_title">Ready for Playback</string>
+    <string name="empty_start_subtitle">Core modules, audio engine, and design system are initialized and ready for scanning, playlists, and full player screens.</string>
+    <string name="notification_channel_name">Audio Playback</string>
+    <string name="notification_channel_description">Background audio playback controls</string>
+    <string name="cd_status_indicator">V-Player status indicator</string>
+    <string name="cd_app_emblem">V-Player dot-matrix emblem</string>
+</resources>

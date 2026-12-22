@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- General / Brand -->
+    <string name="ui_brand_title">V-Player</string>
+    <string name="ui_close">Close</string>
+    <string name="ui_cancel">Cancel</string>
+    <string name="ui_save">Save</string>
+    <string name="ui_retry">Retry</string>
+    <string name="ui_back">Back</string>
+    <string name="ui_source_local">LOCAL</string>
+    <string name="ui_unit_kbps">%1$d kbps</string>
+    <string name="ui_unit_mb">%1$.2f MB</string>
+    <string name="ui_unit_kb">%1$.0f KB</string>
+    <string name="ui_unknown_artist">Unknown artist</string>
+    <string name="ui_unknown_album">Local album</string>
+
+    <!-- Library Tabs -->
+    <string name="lib_tab_tracks">TRACKS</string>
+    <string name="lib_tab_playlists">PLAYLISTS</string>
+    <string name="lib_tab_folders">FOLDERS</string>
+    <string name="lib_tab_videos">VIDEOS</string>
+    <string name="lib_coming_soon_suffix">Soon</string>
+    <string name="lib_tab_coming_soon_fmt">%1$s · %2$s</string>
+
+    <!-- Library Header & Actions -->
+    <string name="lib_cd_playback_status">Playback status</string>
+    <string name="lib_cd_refresh">Refresh library</string>
+    <string name="lib_cd_sort">Sort tracks</string>
+    <string name="lib_search_placeholder">Search title, artist, or folder…</string>
+    <string name="lib_cd_search">Search</string>
+    <string name="lib_cd_clear_search">Clear search</string>
+    <string name="lib_cd_more_options">Options for %1$s</string>
+    <string name="lib_cd_back_folders">Back to folders</string>
+    <string name="lib_cd_create_playlist">Create playlist</string>
+    <string name="lib_cd_delete_playlist">Delete %1$s</string>
+    <string name="lib_playlists_header">Playlists</string>
+    <string name="lib_folder_meta_fmt">%1$d tracks · %2$s</string>
+    <string name="lib_playlist_count_fmt">%1$d tracks</string>
+
+    <!-- Library States -->
+    <string name="lib_state_loading">Scanning audio files…</string>
+    <string name="lib_state_permission_title">Audio permission required</string>
+    <string name="lib_state_permission_subtitle">Allow V-Player to read local audio files to browse and play them.</string>
+    <string name="lib_state_permission_action">Grant permission</string>
+    <string name="lib_state_empty_title">Library is empty</string>
+    <string name="lib_state_empty_subtitle">No audio files longer than 15 seconds were found on your device.</string>
+    <string name="lib_state_empty_action">Rescan</string>
+    <string name="lib_state_no_results_title">No results</string>
+    <string name="lib_state_no_results_subtitle">No match found for "%1$s" in title, artist, or folder.</string>
+    <string name="lib_state_error_title">Could not load library</string>
+    <string name="lib_state_folders_empty_title">No audio folders</string>
+    <string name="lib_state_folders_empty_subtitle">Audio folders appear automatically after scanning.</string>
+    <string name="lib_state_playlists_empty_title">No playlists</string>
+    <string name="lib_state_playlists_empty_subtitle">Tap + to create your first local playlist.</string>
+    <string name="lib_state_playlists_empty_action">Create playlist</string>
+    <string name="lib_state_videos_title">VIDEOS · Soon</string>
+    <string name="lib_state_videos_subtitle">The video player architecture is ready and will arrive in a future update.</string>
+
+    <!-- Library Snackbars & Errors -->
+    <string name="lib_msg_deleted">File deleted</string>
+    <string name="lib_msg_delete_failed">Could not delete file</string>
+    <string name="lib_msg_playlist_created">Playlist created: %1$s</string>
+    <string name="lib_msg_added_to_playlist">Added to %1$s</string>
+    <string name="lib_msg_playlist_deleted">Playlist deleted</string>
+    <string name="lib_msg_share_failed">Could not share file</string>
+    <string name="lib_msg_ringtone_set">Ringtone updated</string>
+    <string name="lib_msg_ringtone_permission">Please grant modify system settings permission first</string>
+    <string name="lib_msg_ringtone_invalid_uri">Invalid file URI</string>
+    <string name="lib_msg_ringtone_failed">Could not set ringtone</string>
+    <string name="lib_msg_scan_error">Error while scanning files</string>
+    <string name="lib_chooser_share_title">Share audio track</string>
+
+    <!-- Sort Sheet -->
+    <string name="sort_title">Sort list</string>
+    <string name="sort_by_name">Name</string>
+    <string name="sort_by_date">Date</string>
+    <string name="sort_by_duration">Duration</string>
+    <string name="sort_by_size">Size</string>
+    <string name="sort_dir_asc">Ascending</string>
+    <string name="sort_dir_desc">Descending</string>
+
+    <!-- Track Actions Sheet & Dialogs -->
+    <string name="action_add_playlist">Add to playlist</string>
+    <string name="action_share">Share file</string>
+    <string name="action_file_info">File info</string>
+    <string name="action_set_ringtone">Set as ringtone</string>
+    <string name="action_delete_device">Delete from device</string>
+    <string name="info_title">File info</string>
+    <string name="info_field_title">Title</string>
+    <string name="info_field_artist">Artist</string>
+    <string name="info_field_album">Album</string>
+    <string name="info_field_folder">Folder</string>
+    <string name="info_field_path">Path</string>
+    <string name="info_field_duration">Duration</string>
+    <string name="info_field_size">Size</string>
+    <string name="info_field_format">Format</string>
+    <string name="info_field_bitrate">Bitrate</string>
+    <string name="info_field_play_count">Play count</string>
+    <string name="playlist_picker_title">Add to playlist</string>
+    <string name="playlist_picker_empty">No playlists yet. Create one now.</string>
+    <string name="playlist_picker_new">New playlist</string>
+    <string name="playlist_create_title">Create playlist</string>
+    <string name="playlist_create_hint">Playlist name</string>
+
+    <!-- Mini Player & Transport -->
+    <string name="player_cd_play">Play</string>
+    <string name="player_cd_pause">Pause</string>
+    <string name="player_cd_next">Next</string>
+    <string name="player_cd_previous">Previous</string>
+    <string name="player_cd_shuffle">Shuffle</string>
+    <string name="player_cd_repeat">Repeat</string>
+    <string name="player_cd_seek_back_15">Back 15 seconds</string>
+    <string name="player_cd_seek_forward_15">Forward 15 seconds</string>
+    <string name="player_seek_back_label">-15s</string>
+    <string name="player_seek_forward_label">+15s</string>
+
+    <!-- Now Playing Screen -->
+    <string name="np_header_title">NOW PLAYING</string>
+    <string name="np_cd_close">Close player</string>
+    <string name="np_cd_quick_menu">Quick menu</string>
+    <string name="np_no_track_title">Nothing playing</string>
+    <string name="np_no_track_subtitle">Choose a track from your library</string>
+    <string name="np_cd_album_art">Album art</string>
+    <string name="np_filter_halftone_on">Halftone</string>
+    <string name="np_filter_halftone_off">Original</string>
+    <string name="np_cd_toggle_halftone">Toggle halftone monochrome filter</string>
+    <string name="np_menu_favorite_add">Add to favorites</string>
+    <string name="np_menu_favorite_remove">Remove from favorites</string>
+    <string name="np_menu_halftone">Halftone filter</string>
+    <string name="np_elapsed_label">Elapsed</string>
+    <string name="np_remaining_label">Remaining</string>
+    <string name="np_progress_cd">Playback progress</string>
+    <string name="np_meta_separator">•</string>
+
+    <!-- Bottom Toolbar Tabs -->
+    <string name="np_tool_lyrics">Lyrics</string>
+    <string name="np_tool_equalizer">Equalizer</string>
+    <string name="np_tool_speed">Speed</string>
+    <string name="np_tool_sleep">Timer</string>
+    <string name="np_tool_queue">Queue</string>
+
+    <!-- Lyrics Sheet -->
+    <string name="lyrics_title">Lyrics</string>
+    <string name="lyrics_loading">Looking for local lyrics…</string>
+    <string name="lyrics_empty_title">No synced lyrics found</string>
+    <string name="lyrics_empty_subtitle">Pick a .lrc file manually or grant access to the lyrics folder to load them automatically.</string>
+    <string name="lyrics_pick_manual_button">Pick .lrc file manually</string>
+    <string name="lyrics_grant_folder_button">Grant lyrics folder access</string>
+    <string name="lyrics_cd_pick_manual">Pick lyrics file manually</string>
+    <string name="lyrics_cd_grant_folder">Add saved lyrics folder</string>
+    <string name="lyrics_auto_scroll_paused">Auto-scroll paused briefly</string>
+    <string name="lyrics_active_dot_cd">Currently active line</string>
+    <string name="lyrics_pick_failed">Could not read the selected lyrics file</string>
+
+    <!-- Equalizer Sheet -->
+    <string name="eq_title">Equalizer</string>
+    <string name="eq_toggle_label">Enable equalizer</string>
+    <string name="eq_unsupported">Hardware equalizer is not supported on this device.</string>
+    <string name="eq_bass_boost_label">Bass boost</string>
+    <string name="eq_bass_value_fmt">%1$d%%</string>
+    <string name="eq_preset_flat">Flat</string>
+    <string name="eq_preset_bass_boost">Bass Boost</string>
+    <string name="eq_preset_rock">Rock</string>
+    <string name="eq_preset_pop">Pop</string>
+    <string name="eq_preset_vocal">Vocal</string>
+    <string name="eq_preset_night">Night</string>
+    <string name="eq_preset_custom">Custom</string>
+    <string name="eq_freq_khz_fmt">%1$.1f kHz</string>
+    <string name="eq_freq_hz_fmt">%1$d Hz</string>
+    <string name="eq_db_fmt">%1$+d dB</string>
+
+    <!-- Speed Sheet -->
+    <string name="speed_title">Playback speed</string>
+    <string name="speed_subtitle">Natural voice pitch is preserved automatically.</string>
+    <string name="speed_value_fmt">%1$s×</string>
+
+    <!-- Sleep Timer Sheet -->
+    <string name="sleep_title">Sleep timer</string>
+    <string name="sleep_subtitle">Audio fades out smoothly during the last 10 seconds.</string>
+    <string name="sleep_option_15">15 min</string>
+    <string name="sleep_option_30">30 min</string>
+    <string name="sleep_option_45">45 min</string>
+    <string name="sleep_option_60">60 min</string>
+    <string name="sleep_option_end_of_track">End of current track</string>
+    <string name="sleep_active_remaining">Time remaining</string>
+    <string name="sleep_active_end_track">Stops at end of current track</string>
+    <string name="sleep_fading_out">Fading out…</string>
+    <string name="sleep_cancel">Cancel timer</string>
+
+    <!-- Queue Sheet -->
+    <string name="queue_title">Up next</string>
+    <string name="queue_hint">Drag handle to reorder</string>
+    <string name="queue_count_fmt">%1$d tracks</string>
+    <string name="queue_empty">The playback queue is empty.</string>
+    <string name="queue_cd_drag">Drag to reorder %1$s</string>
+    <string name="queue_cd_remove">Remove %1$s from queue</string>
+
+    <!-- Home Screen Widget -->
+    <string name="widget_description">Quick OLED playback controls widget</string>
+    <string name="widget_empty_title">Nothing playing</string>
+    <string name="widget_empty_artist">Tap to open library</string>
+
+    <!-- Lazy Video Player -->
+    <string name="video_open_local_button">Pick local video</string>
+    <string name="video_default_title">Local video</string>
+    <string name="video_cd_back">Close video player</string>
+    <string name="video_gesture_volume">Volume</string>
+    <string name="video_gesture_brightness">Brightness</string>
+    <string name="video_gesture_percent_fmt">%1$d%%</string>
+    <string name="video_gesture_seek_fmt">%1$s / %2$s</string>
+    <string name="video_resume_badge">Resumed from %1$s</string>
+    <string name="video_hint_gestures">Right: Volume · Left: Brightness · Horizontal: Seek</string>
+
+    <!-- Settings Sheet & Layout Direction -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_cd_open">Open settings</string>
+    <string name="settings_direction_label">Layout direction</string>
+    <string name="settings_direction_subtitle">Progress bars and playback controls always stay LTR.</string>
+    <string name="settings_direction_rtl">Right to left (RTL)</string>
+    <string name="settings_direction_ltr">Left to right (LTR)</string>
+
+    <!-- Play Time Statistics -->
+    <string name="settings_playtime_title">Play time</string>
+    <string name="settings_playtime_subtitle">Counts actual active playback only, excluding pause and buffering.</string>
+    <string name="settings_playtime_total">Total</string>
+    <string name="settings_playtime_music">Music</string>
+    <string name="settings_playtime_video">Video</string>
+
+    <!-- Clear Playback Errors -->
+    <string name="player_error_file_not_found">File was deleted or is no longer available</string>
+    <string name="player_error_corrupted">Cannot play file — it may be corrupted or unsupported</string>
+    <string name="player_error_connection">Could not connect to playback service</string>
+    <string name="player_error_generic">Unable to play this item</string>
+    <string name="player_error_dismiss">Dismiss</string>
+</resources>

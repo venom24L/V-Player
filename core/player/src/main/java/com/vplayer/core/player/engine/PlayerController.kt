@@ -1,0 +1,45 @@
+package com.vplayer.core.player.engine
+
+import androidx.media3.common.Player
+import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.player.model.PlayerUiState
+import com.vplayer.core.player.model.RepeatModeState
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Clean UI-facing contract isolating feature modules from ExoPlayer and MediaController internals.
+ * Designed so a future :feature:video module can share the same service via [attachVideoPlayerSink].
+ */
+interface PlayerController {
+    val uiState: StateFlow<PlayerUiState>
+
+    fun playTrack(track: MediaTrack, queue: List<MediaTrack> = listOf(track))
+    fun togglePlayPause()
+    fun seekTo(positionMs: Long)
+    fun seekForward15s()
+    fun seekBackward15s()
+    fun skipToNext()
+    fun skipToPrevious()
+    fun setRepeatMode(mode: RepeatModeState)
+    fun toggleShuffle()
+    fun setPlaybackSpeed(speed: Float)
+    fun moveQueueItem(fromIndex: Int, toIndex: Int)
+    fun playQueueIndex(index: Int)
+    fun removeQueueItem(index: Int)
+
+    /**
+     * Signals whether a playback-displaying UI surface is currently visible.
+     * Position ticks only run while UI is visible and playback is active.
+     */
+    fun setUiVisible(visible: Boolean)
+
+    /**
+     * Future video extension hook: passes the underlying Media3 [Player] reference only when
+     * rendering video frames on a PlayerView / Compose Surface.
+     */
+    fun attachVideoPlayerSink(onPlayerReady: (Player?) -> Unit) {}
+
+    fun clearError() {}
+
+    fun release()
+}

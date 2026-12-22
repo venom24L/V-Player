@@ -1,0 +1,35 @@
+package com.vplayer.feature.library
+
+import androidx.annotation.StringRes
+import com.vplayer.core.data.model.MediaFolder
+import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.Playlist
+import com.vplayer.core.data.model.TrackSortOption
+import com.vplayer.core.designsystem.R as DsR
+
+enum class LibraryTab(@param:StringRes val labelRes: Int, val isComingSoon: Boolean = false) {
+    TRACKS(DsR.string.lib_tab_tracks),
+    PLAYLISTS(DsR.string.lib_tab_playlists),
+    FOLDERS(DsR.string.lib_tab_folders),
+    VIDEOS(DsR.string.lib_tab_videos, isComingSoon = true),
+}
+
+sealed interface LibraryUiState {
+    data object Loading : LibraryUiState
+    data object PermissionDenied : LibraryUiState
+    data object Empty : LibraryUiState
+    data class NoSearchResults(val query: String) : LibraryUiState
+    data class Content(
+        val selectedTab: LibraryTab = LibraryTab.TRACKS,
+        val sortOption: TrackSortOption = TrackSortOption(),
+        val searchQuery: String = "",
+        val tracks: List<MediaTrack> = emptyList(),
+        val folders: List<MediaFolder> = emptyList(),
+        val playlists: List<Playlist> = emptyList(),
+        val selectedFolder: MediaFolder? = null,
+        val folderTracks: List<MediaTrack> = emptyList(),
+        val isRefreshing: Boolean = false,
+    ) : LibraryUiState
+
+    data class Error(val message: String) : LibraryUiState
+}

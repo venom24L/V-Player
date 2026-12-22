@@ -1,0 +1,6 @@
+{
+  "name": "V-Player",
+  "description": "مشغل صوتيات محلي بستايل Nothing OS مع معمارية Clean Architecture متعددة الوحدات وواجهة عربية RTL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

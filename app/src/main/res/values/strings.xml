@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">V-Player</string>
+    <string name="app_tagline">مشغل صوتيات محلي</string>
+    <string name="status_ready">جاهز</string>
+    <string name="status_engine_label">المحرك الصوتي</string>
+    <string name="status_library_label">المكتبة المحلية</string>
+    <string name="status_architecture_label">البنية المعمارية</string>
+    <string name="status_engine_value">MEDIA3</string>
+    <string name="status_library_value">ROOM</string>
+    <string name="status_architecture_value">RTL · OLED</string>
+    <string name="empty_start_title">مساحة جاهزة للتشغيل</string>
+    <string name="empty_start_subtitle">تم تأسيس الهيكل المعماري ومحرك الصوت ونظام التصميم بنجاح. جاهز لإضافة مسح الملفات وقوائم التشغيل والمشغل الكامل.</string>
+    <string name="notification_channel_name">تشغيل الصوت</string>
+    <string name="notification_channel_description">إشعارات التحكم في تشغيل الصوتيات بالخلفية</string>
+    <string name="cd_status_indicator">مؤشر حالة V-Player</string>
+    <string name="cd_app_emblem">شعار V-Player النقطي</string>
+</resources>

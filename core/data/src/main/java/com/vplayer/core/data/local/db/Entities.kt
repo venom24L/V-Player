@@ -1,0 +1,148 @@
+package com.vplayer.core.data.local.db
+
+import androidx.room.Embedded
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Junction
+import androidx.room.PrimaryKey
+import androidx.room.Relation
+import com.vplayer.core.data.model.MediaFolder
+import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MediaType
+import com.vplayer.core.data.model.Playlist
+
+/**
+ * Cached MediaStore track row enabling fast, offline-first library queries on low-RAM devices.
+ * User-owned fields (playCount, isFavorite, lastPlayedPosition) are strictly preserved during sync.
+ */
+@Entity(
+    tableName = "tracks",
+    indices = [
+        Index(value = ["mediaType"]),
+        Index(value = ["title"]),
+        Index(value = ["artist"]),
+        Index(value = ["folderName"]),
+        Index(value = ["folderPath"]),
+        Index(value = ["isFavorite"]),
+        Index(value = ["playCount"]),
+        Index(value = ["dateAdded"]),
+    ],
+)
+data class TrackEntity(
+    @PrimaryKey val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val folderName: String,
+    val folderPath: String,
+    val duration: Long,
+    val size: Long,
+    val mimeType: String,
+    val dateAdded: Long,
+    val uri: String,
+    val albumArtUri: String?,
+    val playCount: Int = 0,
+    val isFavorite: Boolean = false,
+    val lastPlayedPosition: Long = 0L,
+    val mediaType: String = MediaType.AUDIO.name,
+)
+
+/**
+ * User-created local playlist stored in Room.
+ */
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Many-to-Many join table linking playlists and indexed tracks.
+ * Deleting either side cascades cleanly without leaving orphaned references.
+ */
+@Entity(
+    tableName = "playlist_track_cross_ref",
+    primaryKeys = ["playlistId", "trackId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlistId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["trackId"])],
+)
+data class PlaylistTrackCrossRef(
+    val playlistId: Long,
+    val trackId: Long,
+    val position: Int = 0,
+)
+
+/**
+ * Room relation projection returning a playlist along with its tracks.
+ */
+data class PlaylistWithTracks(
+    @Embedded val playlist: PlaylistEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "id",
+        associateBy = Junction(
+            value = PlaylistTrackCrossRef::class,
+            parentColumn = "playlistId",
+            entityColumn = "trackId",
+        ),
+    )
+    val tracks: List<TrackEntity>,
+)
+
+/**
+ * SQL aggregate projection returning folder grouping summary directly from Room.
+ */
+data class TrackFolderSummary(
+    val folderName: String,
+    val folderPath: String,
+    val trackCount: Int,
+    val totalDuration: Long,
+)
+
+fun TrackEntity.toDomain(): MediaTrack = MediaTrack(
+    id = id,
+    title = title,
+    artist = artist,
+    album = album,
+    folderName = folderName,
+    folderPath = folderPath,
+    durationMs = duration,
+    sizeBytes = size,
+    mimeType = mimeType,
+    dateAddedSec = dateAdded,
+    contentUri = uri,
+    albumArtUri = albumArtUri,
+    playCount = playCount,
+    isFavorite = isFavorite,
+    lastPlayedPositionMs = lastPlayedPosition,
+    mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO),
+)
+
+fun TrackFolderSummary.toDomain(): MediaFolder = MediaFolder(
+    name = folderName,
+    path = folderPath,
+    trackCount = trackCount,
+    totalDurationMs = totalDuration,
+)
+
+fun PlaylistWithTracks.toDomain(): Playlist = Playlist(
+    id = playlist.id,
+    name = playlist.name,
+    createdAtMs = playlist.createdAtMs,
+    trackCount = tracks.size,
+)

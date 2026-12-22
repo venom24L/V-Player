@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- General / Brand -->
+    <string name="ui_brand_title">في بلاير</string>
+    <string name="ui_close">إغلاق</string>
+    <string name="ui_cancel">إلغاء</string>
+    <string name="ui_save">حفظ</string>
+    <string name="ui_retry">إعادة المحاولة</string>
+    <string name="ui_back">رجوع</string>
+    <string name="ui_source_local">محلي</string>
+    <string name="ui_unit_kbps">%1$d ك.ب/ث</string>
+    <string name="ui_unit_mb">%1$.2f م.ب</string>
+    <string name="ui_unit_kb">%1$.0f ك.ب</string>
+    <string name="ui_unknown_artist">فنان غير معروف</string>
+    <string name="ui_unknown_album">الألبوم المحلي</string>
+
+    <!-- Library Tabs -->
+    <string name="lib_tab_tracks">المقاطع</string>
+    <string name="lib_tab_playlists">القوائم</string>
+    <string name="lib_tab_folders">المجلدات</string>
+    <string name="lib_tab_videos">الفيديو</string>
+    <string name="lib_coming_soon_suffix">قريباً</string>
+    <string name="lib_tab_coming_soon_fmt">%1$s · %2$s</string>
+
+    <!-- Library Header & Actions -->
+    <string name="lib_cd_playback_status">حالة التشغيل</string>
+    <string name="lib_cd_refresh">تحديث المكتبة</string>
+    <string name="lib_cd_sort">فرز المقاطع</string>
+    <string name="lib_search_placeholder">ابحث عن مقطع أو فنان أو مجلد…</string>
+    <string name="lib_cd_search">بحث</string>
+    <string name="lib_cd_clear_search">مسح البحث</string>
+    <string name="lib_cd_more_options">خيارات %1$s</string>
+    <string name="lib_cd_back_folders">العودة للمجلدات</string>
+    <string name="lib_cd_create_playlist">إنشاء قائمة جديدة</string>
+    <string name="lib_cd_delete_playlist">حذف %1$s</string>
+    <string name="lib_playlists_header">قوائم التشغيل</string>
+    <string name="lib_folder_meta_fmt">%1$d ملفات · %2$s</string>
+    <string name="lib_playlist_count_fmt">%1$d مقاطع</string>
+
+    <!-- Library States -->
+    <string name="lib_state_loading">جارٍ فحص الملفات الصوتية…</string>
+    <string name="lib_state_permission_title">يلزم إذن الوصول للصوتيات</string>
+    <string name="lib_state_permission_subtitle">اسمح للتطبيق بقراءة ملفات الصوت المحلية على جهازك لعرضها وتشغيلها.</string>
+    <string name="lib_state_permission_action">منح الصلاحية</string>
+    <string name="lib_state_empty_title">المكتبة فارغة</string>
+    <string name="lib_state_empty_subtitle">لم يتم العثور على ملفات صوتية أطول من ١٥ ثانية على جهازك.</string>
+    <string name="lib_state_empty_action">إعادة المسح</string>
+    <string name="lib_state_no_results_title">لا توجد نتائج</string>
+    <string name="lib_state_no_results_subtitle">لم نجد أي تطابق لـ «%1$s» في العنوان أو الفنان أو المجلد.</string>
+    <string name="lib_state_error_title">تعذّر تحميل المكتبة</string>
+    <string name="lib_state_folders_empty_title">لا توجد مجلدات صوتية</string>
+    <string name="lib_state_folders_empty_subtitle">ستظهر مجلدات الصوت تلقائياً بعد فحص الملفات.</string>
+    <string name="lib_state_playlists_empty_title">لا توجد قوائم تشغيل</string>
+    <string name="lib_state_playlists_empty_subtitle">اضغط على + لإنشاء أول قائمة تشغيل محلية.</string>
+    <string name="lib_state_playlists_empty_action">إنشاء قائمة</string>
+    <string name="lib_state_videos_title">الفيديو · قريباً</string>
+    <string name="lib_state_videos_subtitle">البنية التحتية لمشغل الفيديو جاهزة وسيتم تفعيل هذا القسم في المرحلة القادمة.</string>
+
+    <!-- Library Snackbars & Errors -->
+    <string name="lib_msg_deleted">تم حذف الملف بنجاح</string>
+    <string name="lib_msg_delete_failed">تعذّر حذف الملف</string>
+    <string name="lib_msg_playlist_created">تم إنشاء القائمة: %1$s</string>
+    <string name="lib_msg_added_to_playlist">أُضيفت إلى %1$s</string>
+    <string name="lib_msg_playlist_deleted">تم حذف القائمة</string>
+    <string name="lib_msg_share_failed">تعذّرت مشاركة الملف</string>
+    <string name="lib_msg_ringtone_set">تم تعيين نغمة الرنين</string>
+    <string name="lib_msg_ringtone_permission">يرجى منح صلاحية تعديل إعدادات النظام أولاً</string>
+    <string name="lib_msg_ringtone_invalid_uri">رابط الملف غير صالح</string>
+    <string name="lib_msg_ringtone_failed">تعذّر تعيين الملف كنغمة رنين</string>
+    <string name="lib_msg_scan_error">حدث خطأ أثناء فحص الملفات</string>
+    <string name="lib_chooser_share_title">مشاركة المقطع الصوتي</string>
+
+    <!-- Sort Sheet -->
+    <string name="sort_title">فرز القائمة</string>
+    <string name="sort_by_name">الاسم</string>
+    <string name="sort_by_date">التاريخ</string>
+    <string name="sort_by_duration">المدة</string>
+    <string name="sort_by_size">الحجم</string>
+    <string name="sort_dir_asc">تصاعدي</string>
+    <string name="sort_dir_desc">تنازلي</string>
+
+    <!-- Track Actions Sheet & Dialogs -->
+    <string name="action_add_playlist">إضافة إلى قائمة تشغيل</string>
+    <string name="action_share">مشاركة الملف</string>
+    <string name="action_file_info">معلومات الملف</string>
+    <string name="action_set_ringtone">تعيين كنغمة رنين</string>
+    <string name="action_delete_device">حذف من الجهاز</string>
+    <string name="info_title">معلومات الملف</string>
+    <string name="info_field_title">العنوان</string>
+    <string name="info_field_artist">الفنان</string>
+    <string name="info_field_album">الألبوم</string>
+    <string name="info_field_folder">المجلد</string>
+    <string name="info_field_path">المسار</string>
+    <string name="info_field_duration">المدة</string>
+    <string name="info_field_size">الحجم</string>
+    <string name="info_field_format">الصيغة</string>
+    <string name="info_field_bitrate">معدل البت</string>
+    <string name="info_field_play_count">مرات التشغيل</string>
+    <string name="playlist_picker_title">إضافة لقائمة تشغيل</string>
+    <string name="playlist_picker_empty">لا توجد قوائم تشغيل بعد. أنشئ قائمة جديدة الآن.</string>
+    <string name="playlist_picker_new">قائمة جديدة</string>
+    <string name="playlist_create_title">إنشاء قائمة تشغيل</string>
+    <string name="playlist_create_hint">اسم القائمة</string>
+
+    <!-- Mini Player & Transport -->
+    <string name="player_cd_play">تشغيل</string>
+    <string name="player_cd_pause">إيقاف مؤقت</string>
+    <string name="player_cd_next">التالي</string>
+    <string name="player_cd_previous">السابق</string>
+    <string name="player_cd_shuffle">تشغيل عشوائي</string>
+    <string name="player_cd_repeat">تكرار</string>
+    <string name="player_cd_seek_back_15">رجوع ١٥ ثانية</string>
+    <string name="player_cd_seek_forward_15">تقديم ١٥ ثانية</string>
+    <string name="player_seek_back_label">-١٥ ث</string>
+    <string name="player_seek_forward_label">+١٥ ث</string>
+
+    <!-- Now Playing Screen -->
+    <string name="np_header_title">يعمل الآن</string>
+    <string name="np_cd_close">إغلاق المشغل</string>
+    <string name="np_cd_quick_menu">القائمة السريعة</string>
+    <string name="np_no_track_title">لا يوجد مقطع قيد التشغيل</string>
+    <string name="np_no_track_subtitle">اختر مقطعاً من المكتبة</string>
+    <string name="np_cd_album_art">غلاف الألبوم</string>
+    <string name="np_filter_halftone_on">نقطي رمادي</string>
+    <string name="np_filter_halftone_off">ألوان أصلية</string>
+    <string name="np_cd_toggle_halftone">تبديل فلتر الغلاف الرمادي النقطي</string>
+    <string name="np_menu_favorite_add">إضافة إلى المفضلة</string>
+    <string name="np_menu_favorite_remove">إزالة من المفضلة</string>
+    <string name="np_menu_halftone">فلتر رمادي نقطي</string>
+    <string name="np_elapsed_label">المنقضي</string>
+    <string name="np_remaining_label">المتبقي</string>
+    <string name="np_progress_cd">شريط تقدم التشغيل</string>
+    <string name="np_meta_separator">•</string>
+
+    <!-- Bottom Toolbar Tabs -->
+    <string name="np_tool_lyrics">كلمات</string>
+    <string name="np_tool_equalizer">معادل</string>
+    <string name="np_tool_speed">السرعة</string>
+    <string name="np_tool_sleep">المؤقت</string>
+    <string name="np_tool_queue">الانتظار</string>
+
+    <!-- Lyrics Sheet -->
+    <string name="lyrics_title">كلمات المقطع</string>
+    <string name="lyrics_loading">جارٍ البحث عن ملف الكلمات…</string>
+    <string name="lyrics_empty_title">لا توجد كلمات متزامنة</string>
+    <string name="lyrics_empty_subtitle">اختر ملف LRC يدوياً أو امنح التطبيق الوصول لمجلد الكلمات لعرضها تلقائياً.</string>
+    <string name="lyrics_pick_manual_button">اختيار ملف LRC يدوياً</string>
+    <string name="lyrics_grant_folder_button">الوصول لمجلد الكلمات</string>
+    <string name="lyrics_cd_pick_manual">اختيار ملف كلمات يدوياً</string>
+    <string name="lyrics_cd_grant_folder">إضافة مجلد كلمات محفوظ</string>
+    <string name="lyrics_auto_scroll_paused">تم إيقاف التمرير التلقائي مؤقتاً</string>
+    <string name="lyrics_active_dot_cd">السطر النشط حالياً</string>
+    <string name="lyrics_pick_failed">تعذّرت قراءة ملف الكلمات المحدد</string>
+
+    <!-- Equalizer Sheet -->
+    <string name="eq_title">معادل الصوت</string>
+    <string name="eq_toggle_label">تفعيل المعادل</string>
+    <string name="eq_unsupported">جهازك لا يدعم معادل الصوت البرمجي.</string>
+    <string name="eq_bass_boost_label">تعزيز الباس</string>
+    <string name="eq_bass_value_fmt">%1$d%%</string>
+    <string name="eq_preset_flat">مسطح</string>
+    <string name="eq_preset_bass_boost">تعزيز الباس</string>
+    <string name="eq_preset_rock">روك</string>
+    <string name="eq_preset_pop">بوب</string>
+    <string name="eq_preset_vocal">صوتي</string>
+    <string name="eq_preset_night">ليلي</string>
+    <string name="eq_preset_custom">مخصص</string>
+    <string name="eq_freq_khz_fmt">%1$.1f ك.ه</string>
+    <string name="eq_freq_hz_fmt">%1$d هـ</string>
+    <string name="eq_db_fmt">%1$+d ديسيبل</string>
+
+    <!-- Speed Sheet -->
+    <string name="speed_title">سرعة التشغيل</string>
+    <string name="speed_subtitle">يتم الحفاظ على نبرة الصوت الطبيعية تلقائياً عند تغيير السرعة.</string>
+    <string name="speed_value_fmt">%1$s×</string>
+
+    <!-- Sleep Timer Sheet -->
+    <string name="sleep_title">مؤقت النوم</string>
+    <string name="sleep_subtitle">سيتم خفض الصوت تدريجياً قبل الإيقاف بـ ١٠ ثوانٍ.</string>
+    <string name="sleep_option_15">١٥ دقيقة</string>
+    <string name="sleep_option_30">٣٠ دقيقة</string>
+    <string name="sleep_option_45">٤٥ دقيقة</string>
+    <string name="sleep_option_60">٦٠ دقيقة</string>
+    <string name="sleep_option_end_of_track">نهاية المقطع الحالي</string>
+    <string name="sleep_active_remaining">المتبقي للإيقاف</string>
+    <string name="sleep_active_end_track">سيتوقف عند نهاية المقطع الحالي</string>
+    <string name="sleep_fading_out">جارٍ خفض الصوت تدريجياً…</string>
+    <string name="sleep_cancel">إلغاء المؤقت</string>
+
+    <!-- Queue Sheet -->
+    <string name="queue_title">قائمة الانتظار</string>
+    <string name="queue_hint">اسحب المقبض لإعادة الترتيب</string>
+    <string name="queue_count_fmt">%1$d مقاطع</string>
+    <string name="queue_empty">قائمة الانتظار فارغة حالياً.</string>
+    <string name="queue_cd_drag">سحب لإعادة ترتيب %1$s</string>
+    <string name="queue_cd_remove">إزالة %1$s من قائمة الانتظار</string>
+
+    <!-- Home Screen Widget -->
+    <string name="widget_description">أداة تحكم سريعة في التشغيل بتصميم نقطي داكن</string>
+    <string name="widget_empty_title">لا يوجد مقطع حالياً</string>
+    <string name="widget_empty_artist">اضغط لفتح المكتبة</string>
+
+    <!-- Lazy Video Player -->
+    <string name="video_open_local_button">اختيار فيديو للتشغيل</string>
+    <string name="video_default_title">فيديو محلي</string>
+    <string name="video_cd_back">إغلاق مشغل الفيديو</string>
+    <string name="video_gesture_volume">الصوت</string>
+    <string name="video_gesture_brightness">السطوع</string>
+    <string name="video_gesture_percent_fmt">%1$d%%</string>
+    <string name="video_gesture_seek_fmt">%1$s / %2$s</string>
+    <string name="video_resume_badge">تم الاستكمال من %1$s</string>
+    <string name="video_hint_gestures">يمين: الصوت · يسار: السطوع · أفقي: تقديم/ترجيع</string>
+
+    <!-- Settings Sheet & Layout Direction -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_cd_open">فتح الإعدادات</string>
+    <string name="settings_direction_label">اتجاه الواجهة</string>
+    <string name="settings_direction_subtitle">تبقى أشرطة التقدم وأزرار التحكم من اليسار لليمين دائماً.</string>
+    <string name="settings_direction_rtl">من اليمين لليسار (RTL)</string>
+    <string name="settings_direction_ltr">من اليسار لليمين (LTR)</string>
+
+    <!-- Play Time Statistics -->
+    <string name="settings_playtime_title">وقت التشغيل</string>
+    <string name="settings_playtime_subtitle">يحسب وقت التشغيل الفعلي فقط بدون الإيقاف المؤقت أو الانتظار.</string>
+    <string name="settings_playtime_total">الإجمالي</string>
+    <string name="settings_playtime_music">الموسيقى</string>
+    <string name="settings_playtime_video">الفيديو</string>
+
+    <!-- Clear Playback Errors -->
+    <string name="player_error_file_not_found">الملف غير موجود أو تم حذفه من الجهاز</string>
+    <string name="player_error_corrupted">تعذّر تشغيل الملف — قد يكون تالفاً أو غير مدعوم</string>
+    <string name="player_error_connection">تعذّر الاتصال بخدمة التشغيل</string>
+    <string name="player_error_generic">تعذّر تشغيل هذا المقطع</string>
+    <string name="player_error_dismiss">إخفاء</string>
+</resources>
