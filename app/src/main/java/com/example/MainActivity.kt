@@ -14,8 +14,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -24,8 +26,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
+import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
+import com.vplayer.feature.library.HiddenFilesRoute
 import com.vplayer.feature.library.LibraryRoute
 import com.vplayer.feature.library.LibraryViewModel
+import com.vplayer.feature.library.RecentlyDeletedRoute
+import com.vplayer.feature.library.SettingsRoute
+import com.vplayer.feature.library.ThemeSettingsRoute
+import com.vplayer.feature.library.toThemeSpec
 import com.vplayer.feature.player.PlayerRoute
 import com.vplayer.feature.player.PlayerViewModel
 import com.vplayer.feature.video.VideoPlayerRoute
@@ -49,12 +57,36 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val appPreferences by libraryViewModel.appPreferences.collectAsStateWithLifecycle()
+            val themeSpec = remember(appPreferences.theme) { appPreferences.theme.toThemeSpec() }
+            val resolvedIsLight = remember(themeSpec) {
+                resolveVPlayerTheme(themeSpec).isLightBackground
+            }
+            LaunchedEffect(resolvedIsLight) {
+                val barStyle = if (resolvedIsLight) {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT,
+                    )
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
             VPlayerTheme(
-                darkTheme = true,
+                darkTheme = !resolvedIsLight,
                 layoutDirection = if (appPreferences.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                languageTag = appPreferences.language.languageTag,
+                themeSpec = themeSpec,
             ) {
                 val animationsEnabled = LocalAnimationsEnabled.current
                 var showFullPlayer by rememberSaveable { mutableStateOf(false) }
+                var showSettings by rememberSaveable { mutableStateOf(false) }
+                var showThemeSettings by rememberSaveable { mutableStateOf(false) }
+                var showHiddenFiles by rememberSaveable { mutableStateOf(false) }
+                var showRecentlyDeleted by rememberSaveable { mutableStateOf(false) }
                 // Held as a URI string only; zero video player/surface resources exist until non-null.
                 var activeVideoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
@@ -62,9 +94,106 @@ class MainActivity : ComponentActivity() {
                     LibraryRoute(
                         viewModel = libraryViewModel,
                         onOpenFullPlayer = { showFullPlayer = true },
+                        onOpenSettings = { showSettings = true },
                         onOpenLocalVideo = { uri -> activeVideoUri = uri },
-                        suppressPlaybackErrorSnackbar = showFullPlayer,
+                        suppressPlaybackErrorSnackbar = showFullPlayer ||
+                            showSettings ||
+                            showThemeSettings ||
+                            showHiddenFiles ||
+                            showRecentlyDeleted,
                     )
+
+                    AnimatedVisibility(
+                        visible = showSettings,
+                        enter = slideInVertically(
+                            animationSpec = VPlayerMotion.screenEnterOffsetSpec(animationsEnabled),
+                            initialOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeIn(
+                            animationSpec = VPlayerMotion.screenEnterFloatSpec(animationsEnabled),
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = VPlayerMotion.screenExitOffsetSpec(animationsEnabled),
+                            targetOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeOut(
+                            animationSpec = VPlayerMotion.screenExitFloatSpec(animationsEnabled),
+                        ),
+                    ) {
+                        SettingsRoute(
+                            viewModel = libraryViewModel,
+                            onOpenThemeSettings = { showThemeSettings = true },
+                            onOpenHiddenFiles = { showHiddenFiles = true },
+                            onOpenRecentlyDeleted = { showRecentlyDeleted = true },
+                            onDismiss = {
+                                showThemeSettings = false
+                                showHiddenFiles = false
+                                showRecentlyDeleted = false
+                                showSettings = false
+                            },
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showThemeSettings,
+                        enter = slideInVertically(
+                            animationSpec = VPlayerMotion.screenEnterOffsetSpec(animationsEnabled),
+                            initialOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeIn(
+                            animationSpec = VPlayerMotion.screenEnterFloatSpec(animationsEnabled),
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = VPlayerMotion.screenExitOffsetSpec(animationsEnabled),
+                            targetOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeOut(
+                            animationSpec = VPlayerMotion.screenExitFloatSpec(animationsEnabled),
+                        ),
+                    ) {
+                        ThemeSettingsRoute(
+                            viewModel = libraryViewModel,
+                            onDismiss = { showThemeSettings = false },
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showHiddenFiles,
+                        enter = slideInVertically(
+                            animationSpec = VPlayerMotion.screenEnterOffsetSpec(animationsEnabled),
+                            initialOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeIn(
+                            animationSpec = VPlayerMotion.screenEnterFloatSpec(animationsEnabled),
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = VPlayerMotion.screenExitOffsetSpec(animationsEnabled),
+                            targetOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeOut(
+                            animationSpec = VPlayerMotion.screenExitFloatSpec(animationsEnabled),
+                        ),
+                    ) {
+                        HiddenFilesRoute(
+                            viewModel = libraryViewModel,
+                            onDismiss = { showHiddenFiles = false },
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showRecentlyDeleted,
+                        enter = slideInVertically(
+                            animationSpec = VPlayerMotion.screenEnterOffsetSpec(animationsEnabled),
+                            initialOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeIn(
+                            animationSpec = VPlayerMotion.screenEnterFloatSpec(animationsEnabled),
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = VPlayerMotion.screenExitOffsetSpec(animationsEnabled),
+                            targetOffsetY = { (it * VPlayerMotion.SCREEN_SLIDE_OFFSET_FRACTION).toInt() },
+                        ) + fadeOut(
+                            animationSpec = VPlayerMotion.screenExitFloatSpec(animationsEnabled),
+                        ),
+                    ) {
+                        RecentlyDeletedRoute(
+                            viewModel = libraryViewModel,
+                            onDismiss = { showRecentlyDeleted = false },
+                        )
+                    }
 
                     AnimatedVisibility(
                         visible = showFullPlayer,

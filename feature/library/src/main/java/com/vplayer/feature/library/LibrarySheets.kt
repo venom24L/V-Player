@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -151,6 +152,7 @@ fun TrackActionsBottomSheet(
     onShare: () -> Unit,
     onShowInfo: () -> Unit,
     onSetRingtone: () -> Unit,
+    onHide: () -> Unit = {},
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -224,10 +226,24 @@ fun TrackActionsBottomSheet(
                 },
                 testTag = "action_ringtone",
             )
+            SheetActionItem(
+                icon = Icons.Rounded.VisibilityOff,
+                label = stringResource(DsR.string.action_hide),
+                onClick = {
+                    onDismiss()
+                    onHide()
+                },
+                testTag = "action_hide",
+            )
             DottedDivider(modifier = Modifier.padding(vertical = 6.dp))
+            val deleteLabelRes = if (LibraryMediaActions.checkTrashSupport(track) == TrashSupport.SUPPORTED) {
+                DsR.string.action_move_to_trash
+            } else {
+                DsR.string.action_delete_device
+            }
             SheetActionItem(
                 icon = Icons.Rounded.DeleteOutline,
-                label = stringResource(DsR.string.action_delete_device),
+                label = stringResource(deleteLabelRes),
                 tint = MaterialTheme.colorScheme.primary,
                 onClick = {
                     onDismiss()

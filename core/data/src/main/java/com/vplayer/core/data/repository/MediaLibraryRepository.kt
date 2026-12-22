@@ -1,5 +1,10 @@
 package com.vplayer.core.data.repository
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.PlaylistDao
 import com.vplayer.core.data.local.db.PlaylistEntity
@@ -9,9 +14,12 @@ import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.local.db.toDomain
 import com.vplayer.core.data.local.mediastore.AudioScanResult
 import com.vplayer.core.data.local.mediastore.AudioScanner
+import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
+import com.vplayer.core.data.local.mediastore.SafScanResult
 import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.SortDirection
@@ -29,31 +37,72 @@ import javax.inject.Singleton
  * Abstraction layer shielding UI/ViewModels from MediaStore and Room implementation details.
  */
 interface MediaLibraryRepository {
-    fun observeAudioTracks(sortOption: TrackSortOption = TrackSortOption()): Flow<List<MediaTrack>>
-    fun observeFolders(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaFolder>>
+    fun observeAudioTracks(
+        sortOption: TrackSortOption = TrackSortOption(),
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MediaTrack>>
+
+    fun observeFolders(
+        mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MediaFolder>>
+
     fun observeTracksByFolder(
         folderPath: String,
         mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
     ): Flow<List<MediaTrack>>
+
     fun observeTracksGroupedByFolder(
         mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
     ): Flow<Map<MediaFolder, List<MediaTrack>>>
-    fun observeFavoriteTracks(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaTrack>>
+
+    fun observeFavoriteTracks(
+        mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MediaTrack>>
+
     fun observeMostPlayedTracks(
         limit: Int = 50,
         mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
     ): Flow<List<MediaTrack>>
+
     fun observeRecentlyAddedTracks(
         limit: Int = 50,
         mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
     ): Flow<List<MediaTrack>>
+
     fun searchTracks(
         query: String,
         mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
     ): Flow<List<MediaTrack>>
+
+    fun observeHiddenTracks(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaTrack>>
+    suspend fun setTrackHidden(trackId: Long, isHidden: Boolean)
+
+    fun observeTrashedTracks(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaTrack>>
+    suspend fun markTrackTrashed(trackId: Long, trashedAtMs: Long, expiresAtMs: Long?)
+    suspend fun restoreTrashedTrack(trackId: Long)
+    suspend fun deleteTrackRecord(trackId: Long)
+    suspend fun refreshTrashedMetadata() {}
+
     fun observePlaylists(): Flow<List<Playlist>>
 
-    suspend fun refreshAudioLibrary(): LibrarySyncResult
+    suspend fun refreshAudioLibrary(includeShortAudio: Boolean = false): LibrarySyncResult
+    suspend fun refreshSafHiddenAudio(treeUris: Set<String>): LibrarySyncResult
+    suspend fun refreshCachedVideoTracks() {}
     suspend fun ensureVideoTrackAndGetLastPosition(track: MediaTrack): Long
     suspend fun getLastPlayedPosition(trackId: Long): Long
     suspend fun updateLastPlayedPosition(trackId: Long, positionMs: Long)
@@ -72,34 +121,40 @@ class LocalMediaLibraryRepository @Inject constructor(
     private val trackDao: TrackDao,
     private val playlistDao: PlaylistDao,
     private val audioScanner: AudioScanner,
+    private val safHiddenAudioScanner: SafHiddenAudioScanner,
+    private val contentResolver: ContentResolver,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : MediaLibraryRepository {
 
-    override fun observeAudioTracks(sortOption: TrackSortOption): Flow<List<MediaTrack>> {
+    override fun observeAudioTracks(
+        sortOption: TrackSortOption,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<MediaTrack>> {
         val type = MediaType.AUDIO.name
         val source = when (sortOption.sortBy) {
             TrackSortBy.NAME -> if (sortOption.direction == SortDirection.ASC) {
-                trackDao.observeTracksByNameAsc(type)
+                trackDao.observeTracksByNameAsc(type, includeShortAudio, includeSystemHidden)
             } else {
-                trackDao.observeTracksByNameDesc(type)
+                trackDao.observeTracksByNameDesc(type, includeShortAudio, includeSystemHidden)
             }
 
             TrackSortBy.DATE_ADDED -> if (sortOption.direction == SortDirection.ASC) {
-                trackDao.observeTracksByDateAsc(type)
+                trackDao.observeTracksByDateAsc(type, includeShortAudio, includeSystemHidden)
             } else {
-                trackDao.observeTracksByDateDesc(type)
+                trackDao.observeTracksByDateDesc(type, includeShortAudio, includeSystemHidden)
             }
 
             TrackSortBy.DURATION -> if (sortOption.direction == SortDirection.ASC) {
-                trackDao.observeTracksByDurationAsc(type)
+                trackDao.observeTracksByDurationAsc(type, includeShortAudio, includeSystemHidden)
             } else {
-                trackDao.observeTracksByDurationDesc(type)
+                trackDao.observeTracksByDurationDesc(type, includeShortAudio, includeSystemHidden)
             }
 
             TrackSortBy.SIZE -> if (sortOption.direction == SortDirection.ASC) {
-                trackDao.observeTracksBySizeAsc(type)
+                trackDao.observeTracksBySizeAsc(type, includeShortAudio, includeSystemHidden)
             } else {
-                trackDao.observeTracksBySizeDesc(type)
+                trackDao.observeTracksBySizeDesc(type, includeShortAudio, includeSystemHidden)
             }
         }
         return source
@@ -107,23 +162,36 @@ class LocalMediaLibraryRepository @Inject constructor(
             .flowOn(ioDispatcher)
     }
 
-    override fun observeFolders(mediaType: MediaType): Flow<List<MediaFolder>> =
-        trackDao.observeFolderSummaries(mediaType.name)
+    override fun observeFolders(
+        mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<MediaFolder>> =
+        trackDao.observeFolderSummaries(mediaType.name, includeShortAudio, includeSystemHidden)
             .map { rows -> rows.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
     override fun observeTracksByFolder(
         folderPath: String,
         mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
     ): Flow<List<MediaTrack>> =
-        trackDao.observeTracksByFolder(mediaType.name, folderPath)
+        trackDao.observeTracksByFolder(
+            mediaType = mediaType.name,
+            folderPath = folderPath,
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
             .map { entities -> entities.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
     override fun observeTracksGroupedByFolder(
         mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
     ): Flow<Map<MediaFolder, List<MediaTrack>>> =
-        trackDao.observeTracksByNameAsc(mediaType.name)
+        trackDao.observeTracksByNameAsc(mediaType.name, includeShortAudio, includeSystemHidden)
             .map { entities ->
                 val domainTracks = entities.map { it.toDomain() }
                 domainTracks
@@ -141,41 +209,153 @@ class LocalMediaLibraryRepository @Inject constructor(
             }
             .flowOn(ioDispatcher)
 
-    override fun observeFavoriteTracks(mediaType: MediaType): Flow<List<MediaTrack>> =
-        trackDao.observeFavoriteTracks(mediaType.name)
+    override fun observeFavoriteTracks(
+        mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<MediaTrack>> =
+        trackDao.observeFavoriteTracks(mediaType.name, includeShortAudio, includeSystemHidden)
             .map { entities -> entities.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
     override fun observeMostPlayedTracks(
         limit: Int,
         mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
     ): Flow<List<MediaTrack>> =
-        trackDao.observeMostPlayedTracks(mediaType.name, limit.coerceAtLeast(1))
+        trackDao.observeMostPlayedTracks(
+            mediaType = mediaType.name,
+            limit = limit.coerceAtLeast(1),
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
             .map { entities -> entities.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
     override fun observeRecentlyAddedTracks(
         limit: Int,
         mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
     ): Flow<List<MediaTrack>> =
-        trackDao.observeRecentlyAddedTracks(mediaType.name, limit.coerceAtLeast(1))
+        trackDao.observeRecentlyAddedTracks(
+            mediaType = mediaType.name,
+            limit = limit.coerceAtLeast(1),
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
             .map { entities -> entities.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
     override fun searchTracks(
         query: String,
         mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
     ): Flow<List<MediaTrack>> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
-            return trackDao.observeTracksByNameAsc(mediaType.name)
+            return trackDao.observeTracksByNameAsc(mediaType.name, includeShortAudio, includeSystemHidden)
                 .map { entities -> entities.map { it.toDomain() } }
                 .flowOn(ioDispatcher)
         }
         val escaped = escapeLikeQuery(trimmed)
-        return trackDao.searchTracks(escaped, mediaType.name)
+        return trackDao.searchTracks(
+            escapedQuery = escaped,
+            mediaType = mediaType.name,
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
             .map { entities -> entities.map { it.toDomain() } }
             .flowOn(ioDispatcher)
+    }
+
+    override fun observeHiddenTracks(mediaType: MediaType): Flow<List<MediaTrack>> =
+        trackDao.observeHiddenTracks(mediaType.name)
+            .map { entities -> entities.map { it.toDomain() } }
+            .flowOn(ioDispatcher)
+
+    override suspend fun setTrackHidden(trackId: Long, isHidden: Boolean) = withContext(ioDispatcher) {
+        trackDao.setHidden(trackId, isHidden)
+    }
+
+    override fun observeTrashedTracks(mediaType: MediaType): Flow<List<MediaTrack>> =
+        trackDao.observeTrashedTracks(mediaType.name)
+            .map { entities -> entities.map { it.toDomain() } }
+            .flowOn(ioDispatcher)
+
+    override suspend fun markTrackTrashed(
+        trackId: Long,
+        trashedAtMs: Long,
+        expiresAtMs: Long?,
+    ) = withContext(ioDispatcher) {
+        trackDao.setTrashed(
+            trackId = trackId,
+            isTrashed = true,
+            trashedAtMs = trashedAtMs,
+            trashExpiresAtMs = expiresAtMs,
+        )
+    }
+
+    override suspend fun restoreTrashedTrack(trackId: Long) = withContext(ioDispatcher) {
+        trackDao.setTrashed(
+            trackId = trackId,
+            isTrashed = false,
+            trashedAtMs = null,
+            trashExpiresAtMs = null,
+        )
+    }
+
+    override suspend fun deleteTrackRecord(trackId: Long) = withContext(ioDispatcher) {
+        trackDao.deleteTrackById(trackId)
+    }
+
+    /**
+     * On Android 11+ (API 30+), reads [MediaStore.MediaColumns.DATE_EXPIRES] for trashed
+     * MediaStore tracks using [MediaStore.QUERY_ARG_MATCH_TRASHED] = [MediaStore.MATCH_ONLY].
+     * Never deletes rows on query failure or missing entries so user data stays safe.
+     */
+    override suspend fun refreshTrashedMetadata(): Unit = withContext(ioDispatcher) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext
+        val trashed = trackDao.getTrashedTracksByType(MediaType.AUDIO.name)
+            .filter { it.source == MediaTrackSource.MEDIASTORE.name }
+        if (trashed.isEmpty()) return@withContext
+
+        val queryArgs = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+        }
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DATE_EXPIRES,
+        )
+        runCatching {
+            contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                queryArgs,
+                null,
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                val expiresIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_EXPIRES)
+                if (idIdx < 0 || expiresIdx < 0) return@use
+                val expiresById = HashMap<Long, Long>()
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(idIdx) || cursor.isNull(expiresIdx)) continue
+                    val id = cursor.getLong(idIdx)
+                    val expiresSec = cursor.getLong(expiresIdx)
+                    if (expiresSec > 0L) {
+                        expiresById[id] = expiresSec * 1_000L
+                    }
+                }
+                for (track in trashed) {
+                    val updatedExpiresMs = expiresById[track.id] ?: continue
+                    if (updatedExpiresMs != track.trashExpiresAtMs) {
+                        trackDao.updateTrashExpiresAt(track.id, updatedExpiresMs)
+                    }
+                }
+            }
+        }
     }
 
     override fun observePlaylists(): Flow<List<Playlist>> =
@@ -183,35 +363,192 @@ class LocalMediaLibraryRepository @Inject constructor(
             .map { rows -> rows.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
-    override suspend fun refreshAudioLibrary(): LibrarySyncResult = withContext(ioDispatcher) {
-        when (val scanResult = audioScanner.scanAudioTracks()) {
-            is AudioScanResult.PermissionDenied -> {
-                // Permission denied: leave cached Room database untouched.
-                LibrarySyncResult.PermissionDenied
-            }
+    override suspend fun refreshAudioLibrary(includeShortAudio: Boolean): LibrarySyncResult =
+        withContext(ioDispatcher) {
+            when (val scanResult = audioScanner.scanAudioTracks(includeShortAudio = includeShortAudio)) {
+                is AudioScanResult.PermissionDenied -> {
+                    // Permission denied: leave cached Room database untouched.
+                    LibrarySyncResult.PermissionDenied
+                }
 
-            is AudioScanResult.Failure -> {
-                // Scan failed: leave cached Room database untouched.
-                LibrarySyncResult.Error(
-                    message = scanResult.message,
-                    cause = scanResult.cause,
-                )
-            }
-
-            is AudioScanResult.Success -> {
-                try {
-                    trackDao.syncTracksPreservingUserData(
-                        mediaType = MediaType.AUDIO.name,
-                        scannedTracks = scanResult.tracks,
-                    )
-                    LibrarySyncResult.Success(syncedTrackCount = scanResult.tracks.size)
-                } catch (throwable: Throwable) {
+                is AudioScanResult.Failure -> {
+                    // Scan failed: leave cached Room database untouched.
                     LibrarySyncResult.Error(
-                        message = throwable.localizedMessage ?: "تعذّرت مزامنة قاعدة البيانات المحلية",
-                        cause = throwable,
+                        message = scanResult.message,
+                        cause = scanResult.cause,
                     )
                 }
+
+                is AudioScanResult.Success -> {
+                    try {
+                        trackDao.syncTracksPreservingUserData(
+                            mediaType = MediaType.AUDIO.name,
+                            scannedTracks = scanResult.tracks,
+                            source = MediaTrackSource.MEDIASTORE.name,
+                        )
+                        // If a previously trashed track was restored externally via the system app,
+                        // normal MediaStore queries return it again — clear isTrashed while keeping user data.
+                        val trashedIds = trackDao.getTrashedTracksByType(MediaType.AUDIO.name)
+                            .filter { it.source == MediaTrackSource.MEDIASTORE.name }
+                            .mapTo(HashSet()) { it.id }
+                        if (trashedIds.isNotEmpty()) {
+                            for (track in scanResult.tracks) {
+                                if (track.id in trashedIds) {
+                                    trackDao.setTrashed(
+                                        trackId = track.id,
+                                        isTrashed = false,
+                                        trashedAtMs = null,
+                                        trashExpiresAtMs = null,
+                                    )
+                                }
+                            }
+                        }
+                        LibrarySyncResult.Success(syncedTrackCount = scanResult.tracks.size)
+                    } catch (throwable: Throwable) {
+                        LibrarySyncResult.Error(
+                            message = throwable.localizedMessage ?: "تعذّرت مزامنة قاعدة البيانات المحلية",
+                            cause = throwable,
+                        )
+                    }
+                }
             }
+        }
+
+    override suspend fun refreshSafHiddenAudio(treeUris: Set<String>): LibrarySyncResult =
+        withContext(ioDispatcher) {
+            when (val scanResult = safHiddenAudioScanner.scanTreeUris(treeUris)) {
+                is SafScanResult.Failure -> {
+                    LibrarySyncResult.Error(
+                        message = scanResult.message,
+                        cause = scanResult.cause,
+                    )
+                }
+
+                is SafScanResult.Success -> {
+                    try {
+                        if (scanResult.hadPermissionError) {
+                            // Preserve previously cached SAF rows when a folder grant was revoked.
+                            if (scanResult.tracks.isNotEmpty()) {
+                                val insertResults = trackDao.insertNewTracks(scanResult.tracks)
+                                scanResult.tracks.forEachIndexed { index, track ->
+                                    if (insertResults.getOrNull(index) == -1L) {
+                                        trackDao.updateTrackMetadata(
+                                            id = track.id,
+                                            title = track.title,
+                                            artist = track.artist,
+                                            album = track.album,
+                                            folderName = track.folderName,
+                                            folderPath = track.folderPath,
+                                            duration = track.duration,
+                                            size = track.size,
+                                            mimeType = track.mimeType,
+                                            dateAdded = track.dateAdded,
+                                            uri = track.uri,
+                                            albumArtUri = track.albumArtUri,
+                                        )
+                                    }
+                                }
+                            }
+                            LibrarySyncResult.PermissionDenied
+                        } else {
+                            trackDao.syncTracksPreservingUserData(
+                                mediaType = MediaType.AUDIO.name,
+                                scannedTracks = scanResult.tracks,
+                                source = MediaTrackSource.SAF_HIDDEN.name,
+                            )
+                            LibrarySyncResult.Success(syncedTrackCount = scanResult.tracks.size)
+                        }
+                    } catch (throwable: Throwable) {
+                        LibrarySyncResult.Error(
+                            message = throwable.localizedMessage ?: "تعذّرت مزامنة المجلدات المخفية",
+                            cause = throwable,
+                        )
+                    }
+                }
+            }
+        }
+
+    /**
+     * Checks already-cached VIDEO rows whose URIs are readable without requesting READ_MEDIA_VIDEO.
+     * - Updates renamed title/duration/size while preserving playCount, isFavorite, and lastPlayedPosition.
+     * - Never deletes rows on SecurityException or expired Photo Picker grants.
+     */
+    override suspend fun refreshCachedVideoTracks(): Unit = withContext(ioDispatcher) {
+        val cachedVideos = trackDao.getTracksByType(MediaType.VIDEO.name)
+        if (cachedVideos.isEmpty()) return@withContext
+
+        val projection = arrayOf(
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.TITLE,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.SIZE,
+        )
+
+        val deletedIds = mutableListOf<Long>()
+        for (video in cachedVideos) {
+            val uri = runCatching { Uri.parse(video.uri) }.getOrNull() ?: continue
+            val isPickerUri = uri.path?.startsWith("/picker") == true
+            runCatching {
+                val cursor = contentResolver.query(uri, projection, null, null, null)
+                if (cursor == null) {
+                    return@runCatching
+                }
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        // Only remove confirmed-deleted non-picker MediaStore URIs.
+                        if (!isPickerUri && uri.authority == MediaStore.AUTHORITY) {
+                            deletedIds.add(video.id)
+                        }
+                        return@use
+                    }
+                    val displayNameIdx = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                    val titleIdx = c.getColumnIndex(MediaStore.Video.Media.TITLE)
+                    val durationIdx = c.getColumnIndex(MediaStore.Video.Media.DURATION)
+                    val sizeIdx = c.getColumnIndex(MediaStore.Video.Media.SIZE)
+
+                    val rawDisplayName = if (displayNameIdx >= 0 && !c.isNull(displayNameIdx)) {
+                        c.getString(displayNameIdx).orEmpty().substringBeforeLast('.')
+                    } else {
+                        ""
+                    }
+                    val rawTitle = if (titleIdx >= 0 && !c.isNull(titleIdx)) {
+                        c.getString(titleIdx).orEmpty()
+                    } else {
+                        ""
+                    }
+                    val nextTitle = rawTitle.ifBlank { rawDisplayName }.trim().ifBlank { video.title }
+                    val nextDuration = if (durationIdx >= 0 && !c.isNull(durationIdx)) {
+                        c.getLong(durationIdx).coerceAtLeast(0L)
+                    } else {
+                        video.duration
+                    }
+                    val nextSize = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                        c.getLong(sizeIdx).coerceAtLeast(0L)
+                    } else {
+                        video.size
+                    }
+
+                    if (nextTitle != video.title || nextDuration != video.duration || nextSize != video.size) {
+                        trackDao.updateTrackMetadata(
+                            id = video.id,
+                            title = nextTitle,
+                            artist = video.artist,
+                            album = video.album,
+                            folderName = video.folderName,
+                            folderPath = video.folderPath,
+                            duration = nextDuration,
+                            size = nextSize,
+                            mimeType = video.mimeType,
+                            dateAdded = video.dateAdded,
+                            uri = video.uri,
+                            albumArtUri = video.albumArtUri,
+                        )
+                    }
+                }
+            }
+        }
+        if (deletedIds.isNotEmpty()) {
+            trackDao.deleteTracksByIds(deletedIds)
         }
     }
 

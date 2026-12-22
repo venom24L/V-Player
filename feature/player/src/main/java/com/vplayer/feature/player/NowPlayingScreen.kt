@@ -192,20 +192,17 @@ fun NowPlayingScreen(
         artworkPair?.original
     }
 
-    val headerAlbumText = track?.album?.takeIf { it.isNotBlank() }
-        ?: stringResource(DsR.string.np_header_title)
+    val headerTitleText = stringResource(DsR.string.np_header_title)
 
-    // Assemble metadata line strictly from real available file values (hide unavailable fields).
-    val localSourceLabel = stringResource(DsR.string.ui_source_local)
+    // Assemble metadata line strictly from real available audio specs (no source/folder labels).
     val metaSeparator = stringResource(DsR.string.np_meta_separator)
     val bitrateText = uiState.audioDetails.bitrateKbps?.let {
         stringResource(DsR.string.ui_unit_kbps, it)
     }
     val formatText = uiState.audioDetails.formatLabel
-    val metadataLine = remember(bitrateText, formatText, localSourceLabel, metaSeparator) {
+    val metadataLine = remember(bitrateText, formatText, metaSeparator) {
         buildList {
             if (bitrateText != null) add(bitrateText)
-            add(localSourceLabel)
             if (formatText != null) add(formatText)
         }.joinToString(" $metaSeparator ")
     }
@@ -243,7 +240,7 @@ fun NowPlayingScreen(
                 )
 
                 Text(
-                    text = headerAlbumText,
+                    text = headerTitleText,
                     style = VPlayerMonoDetailStyle.copy(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -255,7 +252,8 @@ fun NowPlayingScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 8.dp)
+                        .testTag("np_header_title"),
                 )
 
                 Box {
@@ -455,7 +453,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            if (track != null) {
+            if (track != null && metadataLine.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = metadataLine,
@@ -570,20 +568,21 @@ fun NowPlayingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Compact -15s / +15s controls for stories & podcasts
+                    // Compact dynamic -Ns / +Ns controls for stories & podcasts
+                    val seekSeconds = playerState.seekIntervalSeconds.coerceIn(1, 600)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SmallSeekPill(
-                            label = stringResource(DsR.string.player_seek_back_label),
-                            contentDescription = stringResource(DsR.string.player_cd_seek_back_15),
+                            label = stringResource(DsR.string.player_seek_back_label_fmt, seekSeconds),
+                            contentDescription = stringResource(DsR.string.player_cd_seek_back_fmt, seekSeconds),
                             onClick = onSeekBackward15s,
                             testTag = "np_seek_back_15",
                         )
                         SmallSeekPill(
-                            label = stringResource(DsR.string.player_seek_forward_label),
-                            contentDescription = stringResource(DsR.string.player_cd_seek_forward_15),
+                            label = stringResource(DsR.string.player_seek_forward_label_fmt, seekSeconds),
+                            contentDescription = stringResource(DsR.string.player_cd_seek_forward_fmt, seekSeconds),
                             onClick = onSeekForward15s,
                             testTag = "np_seek_forward_15",
                         )
@@ -761,7 +760,7 @@ private fun DottedArtworkFrame(
     } else {
         MaterialTheme.colorScheme.outline
     }
-    val innerShape = RoundedCornerShape(20.dp)
+    val innerShape = MaterialTheme.shapes.large
 
     Box(
         modifier = modifier

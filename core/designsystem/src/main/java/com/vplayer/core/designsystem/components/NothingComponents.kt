@@ -3,6 +3,7 @@ package com.vplayer.core.designsystem.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -21,12 +23,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
+import com.vplayer.core.designsystem.theme.ThemeBackgroundCache
 import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
@@ -45,7 +52,8 @@ import java.util.Locale
 
 /**
  * Lightweight dot-matrix background texture inspired by Nothing OS.
- * Uses a single Canvas draw pass with no heavy allocations, ideal for low-RAM devices.
+ * When the user selects a custom wallpaper photo, renders the downscaled cached bitmap
+ * behind a configurable dim scrim (0%–100%, ZERO live blur for smooth 4GB RAM performance).
  */
 @Composable
 fun NothingDotGridBackground(
@@ -53,24 +61,60 @@ fun NothingDotGridBackground(
     dotSpacing: Dp = 24.dp,
     dotRadius: Dp = 1.dp,
     dotColor: Color = VPlayerThemeExtras.colors.dotGrid,
+    backgroundImagePath: String? = VPlayerThemeExtras.themeSpec.backgroundImagePath,
+    dimPercent: Int = VPlayerThemeExtras.themeSpec.safeDimPercent,
+    enableBackgroundPhoto: Boolean = true,
 ) {
-    Canvas(modifier = modifier.background(MaterialTheme.colorScheme.background)) {
-        val stepPx = dotSpacing.toPx()
-        val radiusPx = dotRadius.toPx()
-        if (stepPx <= 0f) return@Canvas
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val effectivePath = if (enableBackgroundPhoto) backgroundImagePath else null
+    val backgroundBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = effectivePath) {
+        value = ThemeBackgroundCache.load(effectivePath)
+    }
 
-        var y = stepPx / 2f
-        while (y < size.height) {
-            var x = stepPx / 2f
-            while (x < size.width) {
-                drawCircle(
-                    color = dotColor,
-                    radius = radiusPx,
-                    center = Offset(x, y),
+    Box(modifier = modifier.background(backgroundColor)) {
+        val bitmap = backgroundBitmap
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            val dimAlpha = (dimPercent.coerceIn(0, 100) / 100f)
+            if (dimAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(backgroundColor.copy(alpha = dimAlpha)),
                 )
-                x += stepPx
             }
-            y += stepPx
+        }
+
+        val resolvedDotColor = if (bitmap != null) {
+            dotColor.copy(alpha = (dimPercent.coerceIn(0, 100) / 100f) * 0.55f)
+        } else {
+            dotColor
+        }
+        if (resolvedDotColor.alpha > 0.02f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stepPx = dotSpacing.toPx()
+                val radiusPx = dotRadius.toPx()
+                if (stepPx <= 0f) return@Canvas
+
+                var y = stepPx / 2f
+                while (y < size.height) {
+                    var x = stepPx / 2f
+                    while (x < size.width) {
+                        drawCircle(
+                            color = resolvedDotColor,
+                            radius = radiusPx,
+                            center = Offset(x, y),
+                        )
+                        x += stepPx
+                    }
+                    y += stepPx
+                }
+            }
         }
     }
 }

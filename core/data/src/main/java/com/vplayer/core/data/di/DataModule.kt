@@ -44,7 +44,7 @@ object DataModule {
             VPlayerDatabase::class.java,
             "vplayer_local.db",
         )
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(VPlayerDatabase.MIGRATION_2_3, VPlayerDatabase.MIGRATION_3_4)
             .build()
 
     @Provides

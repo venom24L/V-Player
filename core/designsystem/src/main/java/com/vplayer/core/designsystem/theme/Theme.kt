@@ -1,15 +1,25 @@
 package com.vplayer.core.designsystem.theme
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.os.LocaleList
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.LayoutDirection
+import java.util.Locale
 
 @Immutable
 data class VPlayerExtendedColors(
@@ -20,82 +30,87 @@ data class VPlayerExtendedColors(
 )
 
 val LocalVPlayerExtendedColors = staticCompositionLocalOf { VPlayerExtendedColors() }
+val LocalVPlayerThemeSpec = staticCompositionLocalOf { VPlayerThemeSpec.Default }
 
-private val VPlayerDarkColorScheme = darkColorScheme(
-    primary = VPlayerColors.NothingRed,
-    onPrimary = Color.White,
-    primaryContainer = VPlayerColors.DarkSurface,
-    onPrimaryContainer = Color.White,
-    secondary = VPlayerColors.DarkTextPrimary,
-    onSecondary = VPlayerColors.DarkBackground,
-    secondaryContainer = VPlayerColors.DarkSurface,
-    onSecondaryContainer = VPlayerColors.DarkTextPrimary,
-    background = VPlayerColors.DarkBackground,
-    onBackground = VPlayerColors.DarkTextPrimary,
-    surface = VPlayerColors.DarkSurface,
-    onSurface = VPlayerColors.DarkTextPrimary,
-    surfaceVariant = VPlayerColors.DarkSurface,
-    onSurfaceVariant = VPlayerColors.DarkTextSecondary,
-    outline = VPlayerColors.DarkOutline,
-    outlineVariant = VPlayerColors.DarkOutlineSubtle,
-)
+/**
+ * Context wrapper that overrides [getResources] with a configuration-localized [Resources]
+ * instance while keeping [baseContext] intact so `findActivity()` and ActivityResult launchers
+ * continue to resolve the host Activity without recreation.
+ */
+private class LocalizedContextWrapper(
+    base: Context,
+    private val localizedResources: Resources,
+) : ContextWrapper(base) {
+    override fun getResources(): Resources = localizedResources
+}
 
-private val VPlayerLightColorScheme = lightColorScheme(
-    primary = VPlayerColors.NothingRed,
-    onPrimary = Color.White,
-    secondary = VPlayerColors.LightTextPrimary,
-    onSecondary = VPlayerColors.LightSurface,
-    secondaryContainer = VPlayerColors.LightSurfaceElevated,
-    onSecondaryContainer = VPlayerColors.LightTextPrimary,
-    background = VPlayerColors.LightBackground,
-    onBackground = VPlayerColors.LightTextPrimary,
-    surface = VPlayerColors.LightSurface,
-    onSurface = VPlayerColors.LightTextPrimary,
-    surfaceVariant = VPlayerColors.LightSurfaceElevated,
-    onSurfaceVariant = VPlayerColors.LightTextSecondary,
-    outline = VPlayerColors.LightOutline,
-    outlineVariant = VPlayerColors.LightOutlineSubtle,
-)
+/**
+ * Produces a [Configuration] clone targeting [languageTag], or the real Android system locale list
+ * when [languageTag] is `null`.
+ */
+fun resolveLocalizedConfiguration(
+    baseConfiguration: Configuration,
+    languageTag: String?,
+): Configuration {
+    val config = Configuration(baseConfiguration)
+    val locales = if (languageTag.isNullOrBlank()) {
+        Resources.getSystem().configuration.locales
+    } else {
+        LocaleList(Locale.forLanguageTag(languageTag))
+    }
+    config.setLocales(locales)
+    return config
+}
 
 /**
  * Root theme for V-Player.
- * Defaults to pure OLED dark mode and enforces RTL layout direction across the UI
- * (including song rows with English titles, per product specification).
+ * Defaults to pure OLED Nothing black mode and enforces [layoutDirection] independently of
+ * [languageTag] so users can mix RTL/LTR, language, presets, custom colors, corner rounding,
+ * font scale, and background images live without recreating the Activity or stopping playback.
  */
 @Composable
 fun VPlayerTheme(
     darkTheme: Boolean = true,
     layoutDirection: LayoutDirection = LayoutDirection.Rtl,
+    languageTag: String? = null,
+    themeSpec: VPlayerThemeSpec = if (darkTheme) {
+        VPlayerThemeSpec.Default
+    } else {
+        VPlayerThemeSpec(presetId = VPlayerThemePresets.ID_LIGHT)
+    },
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) VPlayerDarkColorScheme else VPlayerLightColorScheme
-    val extendedColors = if (darkTheme) {
-        VPlayerExtendedColors(
-            dotGrid = VPlayerColors.DarkDotGrid,
-            outlineSubtle = VPlayerColors.DarkOutlineSubtle,
-            textMuted = VPlayerColors.DarkTextMuted,
-            accentRed = VPlayerColors.NothingRed,
-        )
-    } else {
-        VPlayerExtendedColors(
-            dotGrid = VPlayerColors.LightDotGrid,
-            outlineSubtle = VPlayerColors.LightOutlineSubtle,
-            textMuted = VPlayerColors.LightTextMuted,
-            accentRed = VPlayerColors.NothingRed,
-        )
+    val baseContext = LocalContext.current
+    val baseConfiguration = LocalConfiguration.current
+    val localizedConfiguration = remember(baseConfiguration, languageTag) {
+        resolveLocalizedConfiguration(baseConfiguration, languageTag)
+    }
+    val localizedResources = remember(baseContext, localizedConfiguration) {
+        baseContext.createConfigurationContext(localizedConfiguration).resources
+    }
+    val localizedContext = remember(baseContext, localizedResources) {
+        LocalizedContextWrapper(baseContext, localizedResources)
+    }
+
+    val resolved = remember(themeSpec) {
+        resolveVPlayerTheme(themeSpec)
     }
 
     val animationsEnabled = rememberAnimationsEnabled()
 
     CompositionLocalProvider(
+        LocalContext provides localizedContext,
+        LocalConfiguration provides localizedConfiguration,
+        LocalResources provides localizedResources,
         LocalLayoutDirection provides layoutDirection,
-        LocalVPlayerExtendedColors provides extendedColors,
+        LocalVPlayerExtendedColors provides resolved.extendedColors,
+        LocalVPlayerThemeSpec provides themeSpec,
         LocalAnimationsEnabled provides animationsEnabled,
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
-            typography = VPlayerTypography,
-            shapes = VPlayerShapes,
+            colorScheme = resolved.colorScheme,
+            typography = resolved.typography,
+            shapes = resolved.shapes,
             content = content,
         )
     }
@@ -104,4 +119,7 @@ fun VPlayerTheme(
 object VPlayerThemeExtras {
     val colors: VPlayerExtendedColors
         @Composable get() = LocalVPlayerExtendedColors.current
+
+    val themeSpec: VPlayerThemeSpec
+        @Composable get() = LocalVPlayerThemeSpec.current
 }

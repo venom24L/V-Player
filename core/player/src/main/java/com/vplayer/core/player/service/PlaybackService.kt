@@ -2,29 +2,39 @@ package com.vplayer.core.player.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.LocaleList
 import android.os.SystemClock
+import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.vplayer.core.player.R as PlayerR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.repository.MediaLibraryRepository
+import com.vplayer.core.player.engine.AppLanguage
+import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppPreferencesStore
 import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
 import com.vplayer.core.player.engine.EqualizerManager
@@ -48,10 +58,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import javax.inject.Inject
 
 /**
@@ -107,6 +120,11 @@ class PlaybackService : MediaSessionService() {
     private var countedPlayForTrackId: Long? = null
     private var lastPublishedSnapshot: WidgetPlaybackSnapshot? = null
 
+    @Volatile
+    private var currentSeekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS
+    private var currentLanguage: AppLanguage = AppLanguage.SYSTEM
+
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         shutdownPersister = PlaybackShutdownPersister(ioDispatcher)
@@ -119,13 +137,21 @@ class PlaybackService : MediaSessionService() {
         val exoPlayer = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(currentSeekIntervalSeconds * 1_000L)
+            .setSeekForwardIncrementMs(currentSeekIntervalSeconds * 1_000L)
             .build()
             .also { player ->
                 player.addListener(playbackListener)
             }
 
-        mediaSession = MediaSession.Builder(this, exoPlayer)
+        val forwardingPlayer = SeekIntervalForwardingPlayer(
+            player = exoPlayer,
+            seekIntervalMsProvider = { currentSeekIntervalSeconds * 1_000L },
+        )
+
+        mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setCallback(mediaSessionCallback)
+            .setCustomLayout(buildSeekCustomLayout(currentSeekIntervalSeconds, currentLanguage))
             .build()
 
         // Bind sleep timer callbacks strictly on the Main thread.
@@ -153,13 +179,40 @@ class PlaybackService : MediaSessionService() {
                 PlaybackParameters(savedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
             )
         }
+
+        // Keep seek interval and localized notification labels synchronized live without restarting playback.
+        serviceScope.launch {
+            appPreferencesStore.preferencesFlow
+                .map { prefs -> prefs.seekIntervalSeconds to prefs.language }
+                .distinctUntilChanged()
+                .collect { (seconds, language) ->
+                    val clamped = AppPreferences.clampSeekIntervalSeconds(seconds)
+                    val intervalChanged = currentSeekIntervalSeconds != clamped
+                    currentSeekIntervalSeconds = clamped
+                    currentLanguage = language
+                    mediaSession?.setCustomLayout(buildSeekCustomLayout(clamped, language))
+                    if (intervalChanged) {
+                        val updatedSnapshot = withContext(ioDispatcher) {
+                            runCatching { widgetPlaybackStore.saveSeekIntervalSeconds(clamped) }.getOrNull()
+                        }
+                        if (updatedSnapshot != null) {
+                            lastPublishedSnapshot = updatedSnapshot
+                            serviceScope.launch(ioDispatcher) {
+                                runCatching { playbackWidgetUpdater.onPlaybackSnapshotChanged(updatedSnapshot) }
+                            }
+                        }
+                    }
+                }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == WidgetColdStartResolver.ACTION_PLAY_PAUSE ||
             action == WidgetColdStartResolver.ACTION_NEXT ||
-            action == WidgetColdStartResolver.ACTION_PREVIOUS
+            action == WidgetColdStartResolver.ACTION_PREVIOUS ||
+            action == WidgetColdStartResolver.ACTION_SEEK_BACK ||
+            action == WidgetColdStartResolver.ACTION_SEEK_FORWARD
         ) {
             handleWidgetCommand(action)
         }
@@ -485,6 +538,16 @@ class PlaybackService : MediaSessionService() {
                         player.play()
                     }
                 }
+
+                WidgetColdStartResolver.ACTION_SEEK_BACK -> {
+                    player.seekBack()
+                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                }
+
+                WidgetColdStartResolver.ACTION_SEEK_FORWARD -> {
+                    player.seekForward()
+                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                }
             }
             publishWidgetSnapshotIfChanged(player)
             return
@@ -576,12 +639,14 @@ class PlaybackService : MediaSessionService() {
                 ?: activeTrackDurationMs,
             mimeType = currentItem.localConfiguration?.mimeType.orEmpty(),
             isPlaying = player.isPlaying,
+            seekIntervalSeconds = currentSeekIntervalSeconds,
         )
 
         if (snapshot.trackId == lastPublishedSnapshot?.trackId &&
             snapshot.title == lastPublishedSnapshot?.title &&
             snapshot.artist == lastPublishedSnapshot?.artist &&
-            snapshot.isPlaying == lastPublishedSnapshot?.isPlaying
+            snapshot.isPlaying == lastPublishedSnapshot?.isPlaying &&
+            snapshot.seekIntervalSeconds == lastPublishedSnapshot?.seekIntervalSeconds
         ) {
             return
         }
@@ -623,6 +688,8 @@ class PlaybackService : MediaSessionService() {
             val sessionCommands = baseResult.availableSessionCommands.buildUpon()
                 .add(SessionCommand(COMMAND_SKIP_NEXT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SKIP_PREVIOUS, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SEEK_BACK, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SEEK_FORWARD, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.accept(
                 sessionCommands,
@@ -648,9 +715,50 @@ class PlaybackService : MediaSessionService() {
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
+                COMMAND_SEEK_BACK -> {
+                    player.seekBack()
+                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_SEEK_FORWARD -> {
+                    player.seekForward()
+                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
                 else -> super.onCustomCommand(session, controller, customCommand, args)
             }
         }
+    }
+
+    private fun buildSeekCustomLayout(
+        seekSeconds: Int,
+        language: AppLanguage,
+    ): List<CommandButton> {
+        val localizedContext = createLocalizedContext(this, language)
+        val backLabel = localizedContext.getString(PlayerR.string.notif_seek_back_label_fmt, seekSeconds)
+        val forwardLabel = localizedContext.getString(PlayerR.string.notif_seek_forward_label_fmt, seekSeconds)
+        val backButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(PlayerR.drawable.ic_notif_seek_back)
+            .setDisplayName(backLabel)
+            .setSessionCommand(SessionCommand(COMMAND_SEEK_BACK, Bundle.EMPTY))
+            .build()
+        val forwardButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(PlayerR.drawable.ic_notif_seek_forward)
+            .setDisplayName(forwardLabel)
+            .setSessionCommand(SessionCommand(COMMAND_SEEK_FORWARD, Bundle.EMPTY))
+            .build()
+        return listOf(backButton, forwardButton)
+    }
+
+    private fun createLocalizedContext(base: Context, language: AppLanguage): Context {
+        val tag = language.languageTag ?: return base
+        val locale = Locale.forLanguageTag(tag)
+        val config = Configuration(base.resources.configuration).apply {
+            setLocales(LocaleList(locale))
+        }
+        return base.createConfigurationContext(config)
     }
 
     /**
@@ -748,7 +856,37 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
         const val COMMAND_SKIP_NEXT: String = "com.vplayer.command.SKIP_NEXT"
         const val COMMAND_SKIP_PREVIOUS: String = "com.vplayer.command.SKIP_PREVIOUS"
+        const val COMMAND_SEEK_BACK: String = "com.vplayer.command.SEEK_BACK"
+        const val COMMAND_SEEK_FORWARD: String = "com.vplayer.command.SEEK_FORWARD"
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
+    }
+}
+
+/**
+ * Lightweight [ForwardingPlayer] applying the user's live configurable seek interval (`1..600s`)
+ * to Media3 notification controls, Bluetooth/system seek commands, and widget actions without
+ * recreating ExoPlayer or interrupting playback.
+ */
+@OptIn(UnstableApi::class)
+private class SeekIntervalForwardingPlayer(
+    player: Player,
+    private val seekIntervalMsProvider: () -> Long,
+) : ForwardingPlayer(player) {
+
+    override fun getSeekBackIncrement(): Long = seekIntervalMsProvider().coerceAtLeast(1_000L)
+
+    override fun getSeekForwardIncrement(): Long = seekIntervalMsProvider().coerceAtLeast(1_000L)
+
+    override fun seekBack() {
+        val target = (currentPosition - seekBackIncrement).coerceAtLeast(0L)
+        seekTo(target)
+    }
+
+    override fun seekForward() {
+        val maxDuration = duration.takeIf { it > 0L && it != C.TIME_UNSET }
+        val raw = currentPosition + seekForwardIncrement
+        val target = if (maxDuration != null) raw.coerceIn(0L, maxDuration) else raw.coerceAtLeast(0L)
+        seekTo(target)
     }
 }

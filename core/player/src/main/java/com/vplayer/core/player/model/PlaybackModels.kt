@@ -75,6 +75,7 @@ data class PlayerUiState(
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val isShuffleEnabled: Boolean = false,
     val queue: List<MediaTrack> = emptyList(),
+    val seekIntervalSeconds: Int = 15,
     val errorMessage: String? = null,
     val errorCode: PlaybackErrorCode? = null,
 )

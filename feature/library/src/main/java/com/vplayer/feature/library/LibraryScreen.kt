@@ -85,6 +85,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
+import com.vplayer.core.data.model.MediaAlbum
+import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.Playlist
@@ -101,7 +103,6 @@ import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
-import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
 import kotlinx.coroutines.launch
@@ -113,6 +114,7 @@ import kotlinx.coroutines.launch
 fun LibraryRoute(
     viewModel: LibraryViewModel,
     onOpenFullPlayer: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onOpenLocalVideo: (Uri) -> Unit = {},
     suppressPlaybackErrorSnackbar: Boolean = false,
     modifier: Modifier = Modifier,
@@ -123,12 +125,15 @@ fun LibraryRoute(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
-    val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
 
-    // Pause position polling automatically whenever the screen leaves resumed state.
+    // Pause position polling and unregister MediaStore observer whenever the screen leaves resumed state.
     LifecycleResumeEffect(viewModel) {
         viewModel.setUiVisible(true)
-        onPauseOrDispose { viewModel.setUiVisible(false) }
+        viewModel.onForegroundResumed()
+        onPauseOrDispose {
+            viewModel.setUiVisible(false)
+            viewModel.onForegroundPaused()
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -137,12 +142,26 @@ fun LibraryRoute(
         viewModel.onPermissionResult(granted)
     }
 
-    val deleteLauncher = rememberLauncherForActivityResult(
+    var pendingTrashTrack by remember { mutableStateOf<MediaTrack?>(null) }
+    var confirmPermanentDelete by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
+
+    val trashLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onTrackDeletedFromDevice()
-            scope.launch { snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_deleted)) }
+        val track = pendingTrashTrack
+        pendingTrashTrack = null
+        if (result.resultCode == Activity.RESULT_OK && track != null) {
+            scope.launch {
+                val nowMs = System.currentTimeMillis()
+                val expiresAtMs = LibraryMediaActions.queryTrashExpiresAtMs(context, track)
+                    ?: (nowMs + LibraryMediaActions.DEFAULT_TRASH_RETENTION_MS)
+                viewModel.markTrackTrashed(
+                    trackId = track.id,
+                    trashedAtMs = nowMs,
+                    expiresAtMs = expiresAtMs,
+                )
+                snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_moved_to_trash))
+            }
         }
     }
 
@@ -158,9 +177,8 @@ fun LibraryRoute(
     LibraryScreen(
         uiState = uiState,
         playerState = playerState,
-        appPreferences = appPreferences,
         snackbarHostState = snackbarHostState,
-        onSelectLayoutDirection = viewModel::setLayoutDirection,
+        onOpenSettings = onOpenSettings,
         onClearPlayerError = viewModel::clearPlayerError,
         suppressPlaybackErrorSnackbar = suppressPlaybackErrorSnackbar,
         onRequestPermission = {
@@ -170,7 +188,28 @@ fun LibraryRoute(
         onSelectTab = viewModel::selectTab,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onSelectSort = viewModel::updateSortOption,
-        onPlayTrack = viewModel::playTrack,
+        onPlayTrack = { tracks, index ->
+            if (tracks.getOrNull(index) != null) {
+                viewModel.playTrack(tracks, index)
+                onOpenFullPlayer()
+            }
+        },
+        onPlayAll = { tracks ->
+            if (tracks.isNotEmpty()) {
+                viewModel.playAll(tracks)
+                onOpenFullPlayer()
+            }
+        },
+        onShufflePlay = { tracks ->
+            if (tracks.isNotEmpty()) {
+                viewModel.shufflePlay(tracks)
+                onOpenFullPlayer()
+            }
+        },
+        onOpenArtist = viewModel::openArtist,
+        onCloseArtist = viewModel::closeArtist,
+        onOpenAlbum = viewModel::openAlbum,
+        onCloseAlbum = viewModel::closeAlbum,
         onOpenFolder = viewModel::openFolder,
         onCloseFolder = viewModel::closeFolder,
         onCreatePlaylist = { name ->
@@ -223,19 +262,43 @@ fun LibraryRoute(
                 }
             }
         },
+        onHideTrack = { track ->
+            viewModel.hideTrack(track.id)
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_track_hidden))
+            }
+        },
         onDeleteTrack = { track ->
-            val request = LibraryMediaActions.createDeleteRequest(context, track)
-            if (request != null) {
-                deleteLauncher.launch(request)
-            } else {
-                scope.launch {
-                    val deleted = LibraryMediaActions.deleteTrackLegacy(context, track)
-                    if (deleted) {
-                        viewModel.onTrackDeletedFromDevice()
-                        snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_deleted))
+            when (val support = LibraryMediaActions.checkTrashSupport(track)) {
+                TrashSupport.SUPPORTED -> {
+                    val request = LibraryMediaActions.createTrashRequest(
+                        context = context,
+                        track = track,
+                        moveToTrash = true,
+                    )
+                    if (request != null) {
+                        pendingTrashTrack = track
+                        trashLauncher.launch(request)
                     } else {
-                        snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                        }
                     }
+                }
+
+                TrashSupport.UNSUPPORTED_SAF -> {
+                    scope.launch {
+                        val capability = LibraryMediaActions.inspectSafDeleteCapability(context, track)
+                        if (capability.supportsDelete) {
+                            confirmPermanentDelete = track to support
+                        } else {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                        }
+                    }
+                }
+
+                TrashSupport.UNSUPPORTED_LEGACY_ANDROID -> {
+                    confirmPermanentDelete = track to support
                 }
             }
         },
@@ -249,6 +312,34 @@ fun LibraryRoute(
         },
         modifier = modifier,
     )
+
+    confirmPermanentDelete?.let { (track, support) ->
+        PermanentDeleteWarningDialog(
+            trackTitle = track.title,
+            isSafUnsupported = support == TrashSupport.UNSUPPORTED_SAF,
+            onConfirm = {
+                confirmPermanentDelete = null
+                scope.launch {
+                    val deleted = if (support == TrashSupport.UNSUPPORTED_SAF) {
+                        LibraryMediaActions.deleteSafDocument(context, track)
+                    } else {
+                        LibraryMediaActions.deleteTrackLegacy(context, track)
+                    }
+                    if (deleted) {
+                        viewModel.deleteTrackRecord(track.id)
+                        snackbarHostState.showSnackbar(
+                            context.getString(DsR.string.lib_msg_deleted_permanently),
+                        )
+                    } else {
+                        snackbarHostState.showSnackbar(
+                            context.getString(DsR.string.lib_msg_delete_failed),
+                        )
+                    }
+                }
+            },
+            onDismiss = { confirmPermanentDelete = null },
+        )
+    }
 }
 
 /**
@@ -266,6 +357,12 @@ fun LibraryScreen(
     onSearchQueryChange: (String) -> Unit,
     onSelectSort: (TrackSortOption) -> Unit,
     onPlayTrack: (List<MediaTrack>, Int) -> Unit,
+    onPlayAll: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(tracks, 0) },
+    onShufflePlay: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(tracks.shuffled(), 0) },
+    onOpenArtist: (MediaArtist) -> Unit = {},
+    onCloseArtist: () -> Unit = {},
+    onOpenAlbum: (MediaAlbum) -> Unit = {},
+    onCloseAlbum: () -> Unit = {},
     onOpenFolder: (MediaFolder) -> Unit,
     onCloseFolder: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
@@ -273,20 +370,19 @@ fun LibraryScreen(
     onDeletePlaylist: (Playlist) -> Unit,
     onShareTrack: (MediaTrack) -> Unit,
     onSetRingtone: (MediaTrack) -> Unit,
+    onHideTrack: (MediaTrack) -> Unit = {},
     onDeleteTrack: (MediaTrack) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onOpenFullPlayer: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onPickLocalVideo: () -> Unit = {},
-    appPreferences: AppPreferences = AppPreferences(isRtl = true),
-    onSelectLayoutDirection: (Boolean) -> Unit = {},
     onClearPlayerError: () -> Unit = {},
     suppressPlaybackErrorSnackbar: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var showSortSheet by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
     var activeTrackMenu by remember { mutableStateOf<MediaTrack?>(null) }
     var trackForInfo by remember { mutableStateOf<MediaTrack?>(null) }
     var trackForPlaylist by remember { mutableStateOf<MediaTrack?>(null) }
@@ -320,8 +416,16 @@ fun LibraryScreen(
         ?: (uiState as? LibraryUiState.NoSearchResults)?.query.orEmpty()
     val playlists = contentState?.playlists.orEmpty()
 
-    BackHandler(enabled = contentState?.selectedFolder != null) {
-        onCloseFolder()
+    BackHandler(
+        enabled = contentState?.selectedFolder != null ||
+            contentState?.selectedArtist != null ||
+            contentState?.selectedAlbum != null,
+    ) {
+        when {
+            contentState?.selectedArtist != null -> onCloseArtist()
+            contentState?.selectedAlbum != null -> onCloseAlbum()
+            contentState?.selectedFolder != null -> onCloseFolder()
+        }
     }
 
     Scaffold(
@@ -398,7 +502,7 @@ fun LibraryScreen(
                             contentDescription = stringResource(DsR.string.settings_cd_open),
                             visualSize = 40.dp,
                             iconSize = 20.dp,
-                            onClick = { showSettingsSheet = true },
+                            onClick = onOpenSettings,
                             testTag = "library_settings_button",
                         )
                     }
@@ -545,6 +649,34 @@ fun LibraryScreen(
                                 onMoreClick = { track -> activeTrackMenu = track },
                             )
 
+                            LibraryTab.ARTISTS -> ArtistsContent(
+                                artists = uiState.artists,
+                                selectedArtist = uiState.selectedArtist,
+                                artistTracks = uiState.artistTracks,
+                                activeTrackId = playerState.currentTrack?.id,
+                                isPlaying = playerState.isPlaying,
+                                onOpenArtist = onOpenArtist,
+                                onCloseArtist = onCloseArtist,
+                                onPlayAll = onPlayAll,
+                                onShufflePlay = onShufflePlay,
+                                onTrackClick = { idx -> onPlayTrack(uiState.artistTracks, idx) },
+                                onMoreClick = { track -> activeTrackMenu = track },
+                            )
+
+                            LibraryTab.ALBUMS -> AlbumsContent(
+                                albums = uiState.albums,
+                                selectedAlbum = uiState.selectedAlbum,
+                                albumTracks = uiState.albumTracks,
+                                activeTrackId = playerState.currentTrack?.id,
+                                isPlaying = playerState.isPlaying,
+                                onOpenAlbum = onOpenAlbum,
+                                onCloseAlbum = onCloseAlbum,
+                                onPlayAll = onPlayAll,
+                                onShufflePlay = onShufflePlay,
+                                onTrackClick = { idx -> onPlayTrack(uiState.albumTracks, idx) },
+                                onMoreClick = { track -> activeTrackMenu = track },
+                            )
+
                             LibraryTab.FOLDERS -> FoldersContent(
                                 folders = uiState.folders,
                                 selectedFolder = uiState.selectedFolder,
@@ -588,6 +720,7 @@ fun LibraryScreen(
             onShare = { onShareTrack(track) },
             onShowInfo = { trackForInfo = track },
             onSetRingtone = { onSetRingtone(track) },
+            onHide = { onHideTrack(track) },
             onDelete = { onDeleteTrack(track) },
             onDismiss = { activeTrackMenu = null },
         )
@@ -606,14 +739,6 @@ fun LibraryScreen(
         )
     }
 
-    if (showSettingsSheet) {
-        SettingsBottomSheet(
-            appPreferences = appPreferences,
-            onSelectLayoutDirection = onSelectLayoutDirection,
-            onDismiss = { showSettingsSheet = false },
-        )
-    }
-
     if (showCreatePlaylistDialog) {
         CreatePlaylistDialog(
             onConfirm = onCreatePlaylist,
@@ -623,7 +748,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun TracksListContent(
+internal fun TracksListContent(
     tracks: List<MediaTrack>,
     activeTrackId: Long?,
     isPlaying: Boolean,
@@ -961,7 +1086,7 @@ private fun VideosComingSoonStateView(
 }
 
 @Composable
-private fun CenteredStateCard(
+internal fun CenteredStateCard(
     icon: ImageVector,
     title: String,
     subtitle: String,

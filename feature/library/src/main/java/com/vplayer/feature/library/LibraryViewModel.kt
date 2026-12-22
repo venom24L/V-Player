@@ -1,22 +1,32 @@
 package com.vplayer.feature.library
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
+import com.vplayer.core.data.local.mediastore.MediaStoreChangeObserver
 import com.vplayer.core.data.model.LibrarySyncResult
+import com.vplayer.core.data.model.MediaAlbum
+import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
+import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppPreferencesStore
 import com.vplayer.core.player.engine.PlayerController
 import com.vplayer.core.player.model.PlayerUiState
+import com.vplayer.core.player.widget.PlaybackWidgetUpdater
+import com.vplayer.core.player.widget.WidgetPlaybackStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,12 +34,14 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * MVVM ViewModel driving LibraryScreen, Mini Player sync, sorting, search, folders, and playlists.
+ * MVVM ViewModel driving LibraryScreen, Mini Player sync, sorting, search,
+ * artists, albums, folders, and playlists.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -38,13 +50,22 @@ class LibraryViewModel @Inject constructor(
     private val mediaLibraryRepository: MediaLibraryRepository,
     private val playerController: PlayerController,
     private val appPreferencesStore: AppPreferencesStore,
+    private val mediaStoreChangeObserver: MediaStoreChangeObserver,
+    private val widgetPlaybackStore: WidgetPlaybackStore,
+    private val playbackWidgetUpdater: PlaybackWidgetUpdater,
 ) : ViewModel() {
+
+    private var refreshJob: Job? = null
+    private var pendingFollowUpRefresh = false
+    private var hasCompletedInitialResume = false
 
     private val hasPermission = MutableStateFlow(MediaPermissionHelper.hasAudioReadPermission(context))
     private val isLoading = MutableStateFlow(true)
     private val selectedTab = MutableStateFlow(LibraryTab.TRACKS)
     private val sortOption = MutableStateFlow(TrackSortOption())
     private val searchQuery = MutableStateFlow("")
+    private val selectedArtistKey = MutableStateFlow<String?>(null)
+    private val selectedAlbumKey = MutableStateFlow<String?>(null)
     private val selectedFolder = MutableStateFlow<MediaFolder?>(null)
     private val isRefreshing = MutableStateFlow(false)
     private val syncError = MutableStateFlow<String?>(null)
@@ -58,22 +79,96 @@ class LibraryViewModel @Inject constructor(
             initialValue = AppPreferences(isRtl = true),
         )
 
-    private val visibleTracks = combine(sortOption, searchQuery) { sort, query ->
-        sort to query
-    }.flatMapLatest { (sort, query) ->
+    private val filterFlags = appPreferences
+        .map { it.showShortAudio to it.showSystemHiddenFiles }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false to false,
+        )
+
+    val hiddenTracks: StateFlow<List<MediaTrack>> = mediaLibraryRepository.observeHiddenTracks()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    val trashedTracks: StateFlow<List<MediaTrack>> = mediaLibraryRepository.observeTrashedTracks()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    private val visibleTracks = combine(sortOption, searchQuery, filterFlags) { sort, query, flags ->
+        Triple(sort, query, flags)
+    }.flatMapLatest { (sort, query, flags) ->
+        val (includeShort, includeSystemHidden) = flags
         if (query.isBlank()) {
-            mediaLibraryRepository.observeAudioTracks(sort)
+            mediaLibraryRepository.observeAudioTracks(
+                sortOption = sort,
+                includeShortAudio = includeShort,
+                includeSystemHidden = includeSystemHidden,
+            )
         } else {
-            mediaLibraryRepository.searchTracks(query)
+            mediaLibraryRepository.searchTracks(
+                query = query,
+                includeShortAudio = includeShort,
+                includeSystemHidden = includeSystemHidden,
+            )
         }
     }
 
-    private val activeFolderTracks = selectedFolder.flatMapLatest { folder ->
+    private data class CollectionData(
+        val artists: List<MediaArtist>,
+        val artistTracksMap: Map<String, List<MediaTrack>>,
+        val albums: List<MediaAlbum>,
+        val albumTracksMap: Map<String, List<MediaTrack>>,
+    )
+
+    // Single Room subscription for both Artists and Albums grouping (zero extra DB queries/migrations).
+    private val collectionDataFlow = filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
+        mediaLibraryRepository.observeAudioTracks(
+            sortOption = TrackSortOption(),
+            includeShortAudio = includeShort,
+            includeSystemHidden = includeSystemHidden,
+        )
+    }.map { allTracks ->
+        val (artists, artistMap) = MediaGrouping.groupByArtist(allTracks)
+        val (albums, albumMap) = MediaGrouping.groupByAlbum(allTracks)
+        CollectionData(
+            artists = artists,
+            artistTracksMap = artistMap,
+            albums = albums,
+            albumTracksMap = albumMap,
+        )
+    }
+
+    private val activeFolderTracks = combine(selectedFolder, filterFlags) { folder, flags ->
+        folder to flags
+    }.flatMapLatest { (folder, flags) ->
         if (folder == null) {
             flowOf(emptyList())
         } else {
-            mediaLibraryRepository.observeTracksByFolder(folder.path)
+            mediaLibraryRepository.observeTracksByFolder(
+                folderPath = folder.path,
+                includeShortAudio = flags.first,
+                includeSystemHidden = flags.second,
+            )
         }
+    }
+
+    private val foldersAndPlaylists = combine(
+        filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
+            mediaLibraryRepository.observeFolders(
+                includeShortAudio = includeShort,
+                includeSystemHidden = includeSystemHidden,
+            )
+        },
+        mediaLibraryRepository.observePlaylists(),
+    ) { folders, playlists ->
+        folders to playlists
     }
 
     private data class CoreMeta(
@@ -106,13 +201,29 @@ class LibraryViewModel @Inject constructor(
         )
     }
 
+    private val selectionFlow = combine(
+        selectedArtistKey,
+        selectedAlbumKey,
+        selectedFolder,
+        activeFolderTracks,
+    ) { artistKey, albumKey, folder, folderTracks ->
+        SelectionState(artistKey, albumKey, folder, folderTracks)
+    }
+
+    private data class SelectionState(
+        val artistKey: String?,
+        val albumKey: String?,
+        val folder: MediaFolder?,
+        val folderTracks: List<MediaTrack>,
+    )
+
     val uiState: StateFlow<LibraryUiState> = combine(
         metaFlow,
         visibleTracks,
-        mediaLibraryRepository.observeFolders(),
-        mediaLibraryRepository.observePlaylists(),
-        combine(selectedFolder, activeFolderTracks) { f, t -> f to t },
-    ) { meta, tracks, folders, playlists, (folder, folderTracks) ->
+        collectionDataFlow,
+        foldersAndPlaylists,
+        selectionFlow,
+    ) { meta, tracks, collections, (folders, playlists), selection ->
         when {
             !meta.permitted && tracks.isEmpty() -> LibraryUiState.PermissionDenied
             meta.loading -> LibraryUiState.Loading
@@ -123,17 +234,39 @@ class LibraryViewModel @Inject constructor(
             meta.tab == LibraryTab.TRACKS && tracks.isEmpty() && folders.isEmpty() && playlists.isEmpty() ->
                 LibraryUiState.Empty
 
-            else -> LibraryUiState.Content(
-                selectedTab = meta.tab,
-                sortOption = meta.sort,
-                searchQuery = meta.query,
-                tracks = tracks,
-                folders = folders,
-                playlists = playlists,
-                selectedFolder = folder,
-                folderTracks = folderTracks,
-                isRefreshing = meta.refreshing,
-            )
+            else -> {
+                val activeArtist = selection.artistKey?.let { key ->
+                    collections.artists.firstOrNull { it.key == key }
+                }
+                val activeArtistTracks = activeArtist?.let {
+                    collections.artistTracksMap[it.key].orEmpty()
+                }.orEmpty()
+
+                val activeAlbum = selection.albumKey?.let { key ->
+                    collections.albums.firstOrNull { it.key == key }
+                }
+                val activeAlbumTracks = activeAlbum?.let {
+                    collections.albumTracksMap[it.key].orEmpty()
+                }.orEmpty()
+
+                LibraryUiState.Content(
+                    selectedTab = meta.tab,
+                    sortOption = meta.sort,
+                    searchQuery = meta.query,
+                    tracks = tracks,
+                    artists = collections.artists,
+                    albums = collections.albums,
+                    folders = folders,
+                    playlists = playlists,
+                    selectedArtist = activeArtist,
+                    artistTracks = activeArtistTracks,
+                    selectedAlbum = activeAlbum,
+                    albumTracks = activeAlbumTracks,
+                    selectedFolder = selection.folder,
+                    folderTracks = selection.folderTracks,
+                    isRefreshing = meta.refreshing,
+                )
+            }
         }
     }
         .catch { throwable ->
@@ -166,30 +299,93 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun refreshLibrary(initial: Boolean = false) {
-        val permittedNow = MediaPermissionHelper.hasAudioReadPermission(context)
-        hasPermission.value = permittedNow
-        if (!permittedNow) {
-            isLoading.value = false
+    fun onForegroundResumed() {
+        mediaStoreChangeObserver.start(viewModelScope) {
+            refreshLibrary(initial = false, silent = true)
+        }
+        if (!hasCompletedInitialResume) {
+            hasCompletedInitialResume = true
             return
         }
-        viewModelScope.launch {
-            if (initial) isLoading.value = true else isRefreshing.value = true
-            syncError.value = null
-            when (val result = mediaLibraryRepository.refreshAudioLibrary()) {
-                is LibrarySyncResult.Success -> Unit
-                is LibrarySyncResult.PermissionDenied -> hasPermission.value = false
-                is LibrarySyncResult.Error -> syncError.value = result.message
-            }
+        // Check for files added, deleted, or renamed while the app was in background.
+        refreshLibrary(initial = false, silent = true)
+    }
+
+    fun onForegroundPaused() {
+        mediaStoreChangeObserver.stop()
+    }
+
+    override fun onCleared() {
+        mediaStoreChangeObserver.stop()
+        super.onCleared()
+    }
+
+    fun refreshLibrary(
+        initial: Boolean = false,
+        silent: Boolean = false,
+        includeShortOverride: Boolean? = null,
+        includeSystemHiddenOverride: Boolean? = null,
+        safTreeUrisOverride: Set<String>? = null,
+    ) {
+        val permittedNow = MediaPermissionHelper.hasAudioReadPermission(context)
+        hasPermission.value = permittedNow
+        val prefsSnapshot = appPreferences.value
+        val includeShort = includeShortOverride ?: prefsSnapshot.showShortAudio
+        val includeSystemHidden = includeSystemHiddenOverride ?: prefsSnapshot.showSystemHiddenFiles
+        val safTreeUris = safTreeUrisOverride ?: prefsSnapshot.safHiddenTreeUris
+
+        if (!permittedNow) {
             isLoading.value = false
-            isRefreshing.value = false
+            // Still check any cached video URIs and SAF hidden folders safely even without audio permission.
+            viewModelScope.launch {
+                if (includeSystemHidden && safTreeUris.isNotEmpty()) {
+                    mediaLibraryRepository.refreshSafHiddenAudio(safTreeUris)
+                }
+                mediaLibraryRepository.refreshCachedVideoTracks()
+            }
+            return
+        }
+        if (refreshJob?.isActive == true) {
+            pendingFollowUpRefresh = true
+            return
+        }
+        refreshJob = viewModelScope.launch {
+            var runInitial = initial
+            var runSilent = silent
+            var runIncludeShort = includeShort
+            var runIncludeSystemHidden = includeSystemHidden
+            var runSafTreeUris = safTreeUris
+            do {
+                pendingFollowUpRefresh = false
+                if (!runSilent) {
+                    if (runInitial) isLoading.value = true else isRefreshing.value = true
+                    syncError.value = null
+                }
+                when (val result = mediaLibraryRepository.refreshAudioLibrary(includeShortAudio = runIncludeShort)) {
+                    is LibrarySyncResult.Success -> Unit
+                    is LibrarySyncResult.PermissionDenied -> hasPermission.value = false
+                    is LibrarySyncResult.Error -> if (!runSilent) syncError.value = result.message
+                }
+                if (runIncludeSystemHidden && runSafTreeUris.isNotEmpty()) {
+                    mediaLibraryRepository.refreshSafHiddenAudio(runSafTreeUris)
+                }
+                mediaLibraryRepository.refreshCachedVideoTracks()
+                isLoading.value = false
+                isRefreshing.value = false
+                runInitial = false
+                runSilent = true
+                val latestPrefs = appPreferences.value
+                runIncludeShort = latestPrefs.showShortAudio
+                runIncludeSystemHidden = latestPrefs.showSystemHiddenFiles
+                runSafTreeUris = latestPrefs.safHiddenTreeUris
+            } while (pendingFollowUpRefresh)
         }
     }
 
     fun selectTab(tab: LibraryTab) {
-        if (tab != LibraryTab.FOLDERS) {
-            selectedFolder.value = null
-        }
+        if (tab != LibraryTab.FOLDERS) selectedFolder.value = null
+        if (tab != LibraryTab.ARTISTS) selectedArtistKey.value = null
+        if (tab != LibraryTab.ALBUMS) selectedAlbumKey.value = null
         selectedTab.value = tab
     }
 
@@ -199,6 +395,22 @@ class LibraryViewModel @Inject constructor(
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
+    }
+
+    fun openArtist(artist: MediaArtist) {
+        selectedArtistKey.value = artist.key
+    }
+
+    fun closeArtist() {
+        selectedArtistKey.value = null
+    }
+
+    fun openAlbum(album: MediaAlbum) {
+        selectedAlbumKey.value = album.key
+    }
+
+    fun closeAlbum() {
+        selectedAlbumKey.value = null
     }
 
     fun openFolder(folder: MediaFolder) {
@@ -214,6 +426,19 @@ class LibraryViewModel @Inject constructor(
         playerController.playTrack(track = selected, queue = tracks)
     }
 
+    fun playAll(tracks: List<MediaTrack>) {
+        if (tracks.isEmpty()) return
+        playerController.setShuffleEnabled(false)
+        playerController.playTrack(track = tracks.first(), queue = tracks)
+    }
+
+    fun shufflePlay(tracks: List<MediaTrack>) {
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        playerController.setShuffleEnabled(true)
+        playerController.playTrack(track = shuffled.first(), queue = shuffled)
+    }
+
     fun togglePlayPause() = playerController.togglePlayPause()
 
     fun skipToNext() = playerController.skipToNext()
@@ -225,6 +450,150 @@ class LibraryViewModel @Inject constructor(
     fun setLayoutDirection(isRtl: Boolean) {
         viewModelScope.launch {
             appPreferencesStore.setRtl(isRtl)
+        }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            appPreferencesStore.setLanguage(language)
+            val snapshot = widgetPlaybackStore.getSnapshot()
+            runCatching { playbackWidgetUpdater.onPlaybackSnapshotChanged(snapshot) }
+        }
+    }
+
+    fun setSeekIntervalSeconds(seconds: Int) {
+        val clamped = AppPreferences.clampSeekIntervalSeconds(seconds)
+        viewModelScope.launch {
+            appPreferencesStore.setSeekIntervalSeconds(clamped)
+            val updated = widgetPlaybackStore.saveSeekIntervalSeconds(clamped)
+            runCatching { playbackWidgetUpdater.onPlaybackSnapshotChanged(updated) }
+        }
+    }
+
+    fun applyThemePreset(presetId: String) {
+        viewModelScope.launch {
+            appPreferencesStore.applyThemePreset(presetId)
+        }
+    }
+
+    fun setCustomAccentColor(argb: Long?) {
+        viewModelScope.launch {
+            appPreferencesStore.setCustomAccentColor(argb)
+        }
+    }
+
+    fun setCustomBackgroundColor(argb: Long?) {
+        viewModelScope.launch {
+            appPreferencesStore.setCustomBackgroundColor(argb)
+        }
+    }
+
+    fun setCustomCardColor(argb: Long?) {
+        viewModelScope.launch {
+            appPreferencesStore.setCustomCardColor(argb)
+        }
+    }
+
+    fun setThemeCornerStyle(styleKey: String) {
+        viewModelScope.launch {
+            appPreferencesStore.setThemeCornerStyle(styleKey)
+        }
+    }
+
+    fun setThemeFontScale(scale: Float) {
+        viewModelScope.launch {
+            appPreferencesStore.setThemeFontScale(scale)
+        }
+    }
+
+    suspend fun importThemeBackgroundImage(uri: Uri): Boolean {
+        val copiedPath = BackgroundImageStorage.copyAndDownscale(context, uri) ?: return false
+        appPreferencesStore.setThemeBackgroundImage(copiedPath)
+        return true
+    }
+
+    fun clearThemeBackgroundImage() {
+        viewModelScope.launch {
+            BackgroundImageStorage.deleteStoredBackground(context)
+            appPreferencesStore.setThemeBackgroundImage(null)
+        }
+    }
+
+    fun setThemeBackgroundDimPercent(percent: Int) {
+        viewModelScope.launch {
+            appPreferencesStore.setThemeBackgroundDimPercent(percent)
+        }
+    }
+
+    fun resetThemeToDefault() {
+        viewModelScope.launch {
+            BackgroundImageStorage.deleteStoredBackground(context)
+            appPreferencesStore.resetThemeToDefault()
+        }
+    }
+
+    fun setShowShortAudio(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferencesStore.setShowShortAudio(enabled)
+        }
+        if (enabled) {
+            refreshLibrary(initial = false, silent = true, includeShortOverride = true)
+        }
+    }
+
+    fun setShowSystemHiddenFiles(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferencesStore.setShowSystemHiddenFiles(enabled)
+        }
+        val uris = appPreferences.value.safHiddenTreeUris
+        if (enabled && uris.isNotEmpty()) {
+            viewModelScope.launch {
+                mediaLibraryRepository.refreshSafHiddenAudio(uris)
+            }
+        }
+    }
+
+    fun addSafHiddenFolder(treeUri: Uri): Boolean {
+        val persisted = runCatching {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
+            true
+        }.getOrDefault(false)
+        if (!persisted) return false
+
+        val uriString = treeUri.toString()
+        val updatedUris = appPreferences.value.safHiddenTreeUris + uriString
+        viewModelScope.launch {
+            appPreferencesStore.addSafHiddenTreeUri(uriString)
+            appPreferencesStore.setShowSystemHiddenFiles(true)
+            mediaLibraryRepository.refreshSafHiddenAudio(updatedUris)
+        }
+        return true
+    }
+
+    fun removeSafHiddenFolder(uriString: String) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                Uri.parse(uriString),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        val updatedUris = appPreferences.value.safHiddenTreeUris - uriString
+        viewModelScope.launch {
+            appPreferencesStore.removeSafHiddenTreeUri(uriString)
+            mediaLibraryRepository.refreshSafHiddenAudio(updatedUris)
+        }
+    }
+
+    fun hideTrack(trackId: Long) {
+        viewModelScope.launch {
+            mediaLibraryRepository.setTrackHidden(trackId, true)
+        }
+    }
+
+    fun unhideTrack(trackId: Long) {
+        viewModelScope.launch {
+            mediaLibraryRepository.setTrackHidden(trackId, false)
         }
     }
 
@@ -251,6 +620,38 @@ class LibraryViewModel @Inject constructor(
     fun deletePlaylist(playlistId: Long) {
         viewModelScope.launch {
             mediaLibraryRepository.deletePlaylist(playlistId)
+        }
+    }
+
+    fun markTrackTrashed(
+        trackId: Long,
+        trashedAtMs: Long = System.currentTimeMillis(),
+        expiresAtMs: Long? = null,
+    ) {
+        viewModelScope.launch {
+            mediaLibraryRepository.markTrackTrashed(
+                trackId = trackId,
+                trashedAtMs = trashedAtMs,
+                expiresAtMs = expiresAtMs,
+            )
+        }
+    }
+
+    fun restoreTrashedTrack(trackId: Long) {
+        viewModelScope.launch {
+            mediaLibraryRepository.restoreTrashedTrack(trackId)
+        }
+    }
+
+    fun deleteTrackRecord(trackId: Long) {
+        viewModelScope.launch {
+            mediaLibraryRepository.deleteTrackRecord(trackId)
+        }
+    }
+
+    fun refreshTrashedMetadata() {
+        viewModelScope.launch {
+            mediaLibraryRepository.refreshTrashedMetadata()
         }
     }
 

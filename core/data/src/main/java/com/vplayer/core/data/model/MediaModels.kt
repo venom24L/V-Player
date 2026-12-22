@@ -10,6 +10,15 @@ enum class MediaType {
 }
 
 /**
+ * Origin of an indexed track row so MediaStore reconciliation and SAF hidden-folder scanning
+ * never overwrite or delete each other's rows.
+ */
+enum class MediaTrackSource {
+    MEDIASTORE,
+    SAF_HIDDEN,
+}
+
+/**
  * Supported sort fields for local track queries.
  */
 enum class TrackSortBy {
@@ -55,6 +64,11 @@ data class MediaTrack(
     val isFavorite: Boolean = false,
     val lastPlayedPositionMs: Long = 0L,
     val mediaType: MediaType = MediaType.AUDIO,
+    val isHidden: Boolean = false,
+    val source: MediaTrackSource = MediaTrackSource.MEDIASTORE,
+    val isTrashed: Boolean = false,
+    val trashedAtMs: Long? = null,
+    val trashExpiresAtMs: Long? = null,
 )
 
 /**

@@ -16,6 +16,8 @@
 
     <!-- Library Tabs -->
     <string name="lib_tab_tracks">المقاطع</string>
+    <string name="lib_tab_artists">الفنانون</string>
+    <string name="lib_tab_albums">الألبومات</string>
     <string name="lib_tab_playlists">القوائم</string>
     <string name="lib_tab_folders">المجلدات</string>
     <string name="lib_tab_videos">الفيديو</string>
@@ -31,10 +33,16 @@
     <string name="lib_cd_clear_search">مسح البحث</string>
     <string name="lib_cd_more_options">خيارات %1$s</string>
     <string name="lib_cd_back_folders">العودة للمجلدات</string>
+    <string name="lib_cd_back_artists">العودة للفنانين</string>
+    <string name="lib_cd_back_albums">العودة للألبومات</string>
     <string name="lib_cd_create_playlist">إنشاء قائمة جديدة</string>
     <string name="lib_cd_delete_playlist">حذف %1$s</string>
     <string name="lib_playlists_header">قوائم التشغيل</string>
     <string name="lib_folder_meta_fmt">%1$d ملفات · %2$s</string>
+    <string name="lib_collection_meta_fmt">%1$d مقاطع · %2$s</string>
+    <string name="lib_unknown_label">غير معروف</string>
+    <string name="lib_play_all">تشغيل الكل</string>
+    <string name="lib_shuffle_play">عشوائي</string>
     <string name="lib_playlist_count_fmt">%1$d مقاطع</string>
 
     <!-- Library States -->
@@ -50,6 +58,10 @@
     <string name="lib_state_error_title">تعذّر تحميل المكتبة</string>
     <string name="lib_state_folders_empty_title">لا توجد مجلدات صوتية</string>
     <string name="lib_state_folders_empty_subtitle">ستظهر مجلدات الصوت تلقائياً بعد فحص الملفات.</string>
+    <string name="lib_state_artists_empty_title">لا يوجد فنانون</string>
+    <string name="lib_state_artists_empty_subtitle">سيظهر الفنانون تلقائياً بعد فحص الملفات الصوتية.</string>
+    <string name="lib_state_albums_empty_title">لا توجد ألبومات</string>
+    <string name="lib_state_albums_empty_subtitle">ستظهر الألبومات تلقائياً بعد فحص الملفات الصوتية.</string>
     <string name="lib_state_playlists_empty_title">لا توجد قوائم تشغيل</string>
     <string name="lib_state_playlists_empty_subtitle">اضغط على + لإنشاء أول قائمة تشغيل محلية.</string>
     <string name="lib_state_playlists_empty_action">إنشاء قائمة</string>
@@ -68,6 +80,8 @@
     <string name="lib_msg_ringtone_invalid_uri">رابط الملف غير صالح</string>
     <string name="lib_msg_ringtone_failed">تعذّر تعيين الملف كنغمة رنين</string>
     <string name="lib_msg_scan_error">حدث خطأ أثناء فحص الملفات</string>
+    <string name="lib_msg_track_hidden">تم إخفاء الملف</string>
+    <string name="lib_msg_track_restored">تم إرجاع الملف للمكتبة</string>
     <string name="lib_chooser_share_title">مشاركة المقطع الصوتي</string>
 
     <!-- Sort Sheet -->
@@ -84,6 +98,7 @@
     <string name="action_share">مشاركة الملف</string>
     <string name="action_file_info">معلومات الملف</string>
     <string name="action_set_ringtone">تعيين كنغمة رنين</string>
+    <string name="action_hide">إخفاء</string>
     <string name="action_delete_device">حذف من الجهاز</string>
     <string name="info_title">معلومات الملف</string>
     <string name="info_field_title">العنوان</string>
@@ -113,6 +128,10 @@
     <string name="player_cd_seek_forward_15">تقديم ١٥ ثانية</string>
     <string name="player_seek_back_label">-١٥ ث</string>
     <string name="player_seek_forward_label">+١٥ ث</string>
+    <string name="player_cd_seek_back_fmt">رجوع %1$d ثانية</string>
+    <string name="player_cd_seek_forward_fmt">تقديم %1$d ثانية</string>
+    <string name="player_seek_back_label_fmt">-%1$d ث</string>
+    <string name="player_seek_forward_label_fmt">+%1$d ث</string>
 
     <!-- Now Playing Screen -->
     <string name="np_header_title">يعمل الآن</string>
@@ -211,13 +230,26 @@
     <string name="video_resume_badge">تم الاستكمال من %1$s</string>
     <string name="video_hint_gestures">يمين: الصوت · يسار: السطوع · أفقي: تقديم/ترجيع</string>
 
-    <!-- Settings Sheet & Layout Direction -->
+    <!-- Settings Screen, Sections, Layout Direction & Language -->
     <string name="settings_title">الإعدادات</string>
     <string name="settings_cd_open">فتح الإعدادات</string>
+    <string name="settings_cd_back">العودة للمكتبة</string>
+    <string name="settings_section_interface">المظهر والواجهة</string>
+    <string name="settings_section_stats">الإحصائيات</string>
     <string name="settings_direction_label">اتجاه الواجهة</string>
     <string name="settings_direction_subtitle">تبقى أشرطة التقدم وأزرار التحكم من اليسار لليمين دائماً.</string>
     <string name="settings_direction_rtl">من اليمين لليسار (RTL)</string>
     <string name="settings_direction_ltr">من اليسار لليمين (LTR)</string>
+    <string name="settings_direction_rtl_badge">RTL</string>
+    <string name="settings_direction_ltr_badge">LTR</string>
+    <string name="settings_language_label">اللغة</string>
+    <string name="settings_language_subtitle">تتغير لغة الواجهة فوراً دون إيقاف التشغيل.</string>
+    <string name="settings_language_arabic">عربي</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_system">لغة الجهاز</string>
+    <string name="settings_language_arabic_badge">AR</string>
+    <string name="settings_language_english_badge">EN</string>
+    <string name="settings_language_system_badge">SYS</string>
 
     <!-- Play Time Statistics -->
     <string name="settings_playtime_title">وقت التشغيل</string>
@@ -225,6 +257,97 @@
     <string name="settings_playtime_total">الإجمالي</string>
     <string name="settings_playtime_music">الموسيقى</string>
     <string name="settings_playtime_video">الفيديو</string>
+
+    <!-- Playback Settings -->
+    <string name="settings_section_playback">التشغيل</string>
+    <string name="settings_seek_interval_label">مدة التقديم والترجيع</string>
+    <string name="settings_seek_interval_subtitle">اختر أي رقم من 1 إلى 600 ثانية للمشغل والإشعار والودجت.</string>
+    <string name="settings_seek_interval_badge_fmt">%1$d ث</string>
+    <string name="settings_seek_interval_dialog_title">تحديد مدة التقديم والترجيع</string>
+    <string name="settings_seek_interval_hint">عدد الثواني (1 – 600)</string>
+    <string name="settings_seek_interval_error_range">أدخل رقماً صحيحاً بين 1 و 600</string>
+
+    <!-- Library & Hidden Files Settings -->
+    <string name="settings_section_library">المكتبة والملفات</string>
+    <string name="settings_short_audio_label">إظهار الملفات الأقل من 15 ثانية</string>
+    <string name="settings_short_audio_subtitle">يظهر المقاطع القصيرة مثل التنبيهات والتسجيلات السريعة فوراً.</string>
+    <string name="settings_hidden_files_label">الملفات المخفية</string>
+    <string name="settings_hidden_files_subtitle">عرض الملفات التي أخفيتها وإرجاعها للمكتبة.</string>
+    <string name="settings_hidden_files_count_fmt">%1$d</string>
+    <string name="settings_system_hidden_label">إظهار ملفات النظام المخفية</string>
+    <string name="settings_system_hidden_subtitle">ملفات .nomedia والأسماء التي تبدأ بنقطة عبر اختيار المجلد بـ SAF بدون صلاحية الوصول الكامل للملفات.</string>
+    <string name="settings_saf_pick_folder">اختيار مجلد عبر SAF</string>
+    <string name="settings_saf_folders_count_fmt">المجلدات المختارة: %1$d</string>
+    <string name="settings_saf_remove_folder_cd">إزالة المجلد %1$s</string>
+    <string name="settings_saf_permission_error">تعذّر حفظ صلاحية الوصول لهذا المجلد</string>
+    <string name="settings_saf_folder_added">تمت إضافة المجلد وجارٍ فحصه</string>
+
+    <!-- Hidden Files Screen -->
+    <string name="hidden_files_title">الملفات المخفية</string>
+    <string name="hidden_files_cd_back">العودة للإعدادات</string>
+    <string name="hidden_files_unhide">إرجاع</string>
+    <string name="hidden_files_empty_title">لا توجد ملفات مخفية</string>
+    <string name="hidden_files_empty_subtitle">يمكنك إخفاء أي مقطع من قائمة خياراته وستجده هنا لإرجاعه في أي وقت.</string>
+
+    <!-- Trash & Recently Deleted -->
+    <string name="action_move_to_trash">نقل إلى سلة المهملات</string>
+    <string name="lib_msg_moved_to_trash">تم نقل الملف إلى سلة المهملات</string>
+    <string name="lib_msg_restored_from_trash">تم استرجاع الملف مع المفضلة والقوائم</string>
+    <string name="lib_msg_deleted_permanently">تم حذف الملف نهائياً</string>
+    <string name="dialog_legacy_delete_title">تنبيه: حذف نهائي</string>
+    <string name="dialog_legacy_delete_message">إصدار أندرويد على جهازك لا يدعم سلة المهملات. حذف «%1$s» سيكون نهائياً ولا يمكن التراجع عنه.</string>
+    <string name="dialog_saf_delete_title">الملف لا يدعم سلة المهملات</string>
+    <string name="dialog_saf_delete_message">هذا المجلد المختار عبر SAF لا يدعم سلة المهملات. حذف «%1$s» سيكون نهائياً ولا يمكن التراجع عنه.</string>
+    <string name="dialog_permanent_delete_confirm">حذف نهائي</string>
+    <string name="settings_recently_deleted_label">المحذوفة مؤخراً</string>
+    <string name="settings_recently_deleted_subtitle">عرض الملفات المنقولة لسلة المهملات واسترجاعها أو حذفها نهائياً.</string>
+    <string name="settings_recently_deleted_count_fmt">%1$d</string>
+    <string name="trash_title">المحذوفة مؤخراً</string>
+    <string name="trash_cd_back">العودة للإعدادات</string>
+    <string name="trash_days_remaining_fmt">متبقي %1$d يوم</string>
+    <string name="trash_restore">استرجاع</string>
+    <string name="trash_delete_forever">حذف نهائي</string>
+    <string name="trash_empty_title">سلة المهملات فارغة</string>
+    <string name="trash_empty_subtitle">الملفات التي تحذفها ستظهر هنا مؤقتاً مع إمكانية استرجاعها مع المفضلة والقوائم.</string>
+    <string name="trash_action_failed">تعذّر تنفيذ الإجراء على الملف</string>
+
+    <!-- Theme Customization -->
+    <string name="settings_section_theme">السمة والمظهر</string>
+    <string name="settings_theme_label">السمة</string>
+    <string name="settings_theme_subtitle">سمات جاهزة، تخصيص الألوان، شكل الحواف، حجم الخط، وخلفية من صورك.</string>
+    <string name="theme_title">السمة</string>
+    <string name="theme_cd_back">العودة للإعدادات</string>
+    <string name="theme_preview_label">معاينة مباشرة</string>
+    <string name="theme_preview_track_title">نغمة الليل الهادئة</string>
+    <string name="theme_preview_track_artist">فنان تجريبي</string>
+    <string name="theme_preview_now_playing">قيد التشغيل الآن</string>
+    <string name="theme_presets_title">السمات الجاهزة</string>
+    <string name="theme_preset_nothing_black">Nothing الأسود</string>
+    <string name="theme_preset_charcoal">رمادي</string>
+    <string name="theme_preset_light">فاتح</string>
+    <string name="theme_preset_navy">كحلي</string>
+    <string name="theme_preset_dark_red">أحمر داكن</string>
+    <string name="theme_custom_colors_title">تخصيص الألوان</string>
+    <string name="theme_color_accent">لون التمييز</string>
+    <string name="theme_color_background">لون الخلفية</string>
+    <string name="theme_color_cards">لون البطاقات</string>
+    <string name="theme_color_swatch_cd">اختيار اللون %1$d</string>
+    <string name="theme_corners_title">شكل الحواف</string>
+    <string name="theme_corner_sharp">حاد</string>
+    <string name="theme_corner_rounded">دائري</string>
+    <string name="theme_corner_soft">ناعم</string>
+    <string name="theme_font_scale_title">حجم الخط</string>
+    <string name="theme_font_scale_value_fmt">%1$d%%</string>
+    <string name="theme_background_title">خلفية من صورك</string>
+    <string name="theme_background_subtitle">تُنسخ الصورة لمساحة التطبيق وتُصغّر لحجم الشاشة بدون blur حي. يُضاف ظل خفيف للنص تلقائياً عند التعتيم القليل.</string>
+    <string name="theme_background_pick">اختيار صورة</string>
+    <string name="theme_background_remove">إزالة الصورة</string>
+    <string name="theme_background_dim_label">التعتيم</string>
+    <string name="theme_background_dim_value_fmt">%1$d%%</string>
+    <string name="theme_background_saved">تم تطبيق صورة الخلفية</string>
+    <string name="theme_background_error">تعذّر حفظ الصورة المختارة</string>
+    <string name="theme_reset_default">رجوع للافتراضي</string>
+    <string name="theme_reset_done">تمت استعادة السمة الافتراضية</string>
 
     <!-- Clear Playback Errors -->
     <string name="player_error_file_not_found">الملف غير موجود أو تم حذفه من الجهاز</string>

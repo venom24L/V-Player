@@ -38,10 +38,12 @@ class AudioScanner @Inject constructor(
     private val contentResolver: ContentResolver,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    suspend fun scanAudioTracks(): AudioScanResult = withContext(ioDispatcher) {
+    suspend fun scanAudioTracks(includeShortAudio: Boolean = false): AudioScanResult = withContext(ioDispatcher) {
         if (!MediaPermissionHelper.hasAudioReadPermission(context)) {
             return@withContext AudioScanResult.PermissionDenied
         }
+
+        val minDurationMs = if (includeShortAudio) 0L else MIN_AUDIO_DURATION_MS
 
         val collectionUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -71,7 +73,7 @@ class AudioScanner @Inject constructor(
         )
 
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= ?"
-        val selectionArgs = arrayOf(MIN_AUDIO_DURATION_MS.toString())
+        val selectionArgs = arrayOf(minDurationMs.toString())
         val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
 
         try {
@@ -109,8 +111,8 @@ class AudioScanner @Inject constructor(
                     // Guard each row individually so a corrupted tag never aborts the whole scan.
                     runCatching {
                         val id = c.getLong(idIdx)
-                        val duration = c.getLong(durationIdx)
-                        if (id <= 0L || duration < MIN_AUDIO_DURATION_MS) return@runCatching
+                        val duration = c.getLong(durationIdx).coerceAtLeast(0L)
+                        if (id <= 0L || duration < minDurationMs) return@runCatching
 
                         val displayName = safeString(c, displayNameIdx)
                             .substringBeforeLast('.')
@@ -186,6 +188,7 @@ class AudioScanner @Inject constructor(
                                 uri = contentUri,
                                 albumArtUri = albumArtUri,
                                 mediaType = MediaType.AUDIO.name,
+                                source = com.vplayer.core.data.model.MediaTrackSource.MEDIASTORE.name,
                             ),
                         )
                     }

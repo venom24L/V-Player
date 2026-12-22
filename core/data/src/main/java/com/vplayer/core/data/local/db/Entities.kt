@@ -1,5 +1,6 @@
 package com.vplayer.core.data.local.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -9,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Relation
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.model.Playlist
 
@@ -27,6 +29,9 @@ import com.vplayer.core.data.model.Playlist
         Index(value = ["isFavorite"]),
         Index(value = ["playCount"]),
         Index(value = ["dateAdded"]),
+        Index(value = ["isHidden"]),
+        Index(value = ["source"]),
+        Index(value = ["isTrashed"]),
     ],
 )
 data class TrackEntity(
@@ -46,6 +51,11 @@ data class TrackEntity(
     val isFavorite: Boolean = false,
     val lastPlayedPosition: Long = 0L,
     val mediaType: String = MediaType.AUDIO.name,
+    @ColumnInfo(defaultValue = "0") val isHidden: Boolean = false,
+    @ColumnInfo(defaultValue = "MEDIASTORE") val source: String = MediaTrackSource.MEDIASTORE.name,
+    @ColumnInfo(defaultValue = "0") val isTrashed: Boolean = false,
+    val trashedAtMs: Long? = null,
+    val trashExpiresAtMs: Long? = null,
 )
 
 /**
@@ -131,6 +141,11 @@ fun TrackEntity.toDomain(): MediaTrack = MediaTrack(
     isFavorite = isFavorite,
     lastPlayedPositionMs = lastPlayedPosition,
     mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO),
+    isHidden = isHidden,
+    source = runCatching { MediaTrackSource.valueOf(source) }.getOrDefault(MediaTrackSource.MEDIASTORE),
+    isTrashed = isTrashed,
+    trashedAtMs = trashedAtMs,
+    trashExpiresAtMs = trashExpiresAtMs,
 )
 
 fun TrackFolderSummary.toDomain(): MediaFolder = MediaFolder(
@@ -144,5 +159,5 @@ fun PlaylistWithTracks.toDomain(): Playlist = Playlist(
     id = playlist.id,
     name = playlist.name,
     createdAtMs = playlist.createdAtMs,
-    trackCount = tracks.size,
+    trackCount = tracks.count { !it.isTrashed },
 )

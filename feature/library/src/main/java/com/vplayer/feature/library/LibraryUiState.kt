@@ -1,6 +1,8 @@
 package com.vplayer.feature.library
 
 import androidx.annotation.StringRes
+import com.vplayer.core.data.model.MediaAlbum
+import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.Playlist
@@ -11,6 +13,8 @@ enum class LibraryTab(@param:StringRes val labelRes: Int, val isComingSoon: Bool
     TRACKS(DsR.string.lib_tab_tracks),
     PLAYLISTS(DsR.string.lib_tab_playlists),
     FOLDERS(DsR.string.lib_tab_folders),
+    ARTISTS(DsR.string.lib_tab_artists),
+    ALBUMS(DsR.string.lib_tab_albums),
     VIDEOS(DsR.string.lib_tab_videos, isComingSoon = true),
 }
 
@@ -24,8 +28,14 @@ sealed interface LibraryUiState {
         val sortOption: TrackSortOption = TrackSortOption(),
         val searchQuery: String = "",
         val tracks: List<MediaTrack> = emptyList(),
+        val artists: List<MediaArtist> = emptyList(),
+        val albums: List<MediaAlbum> = emptyList(),
         val folders: List<MediaFolder> = emptyList(),
         val playlists: List<Playlist> = emptyList(),
+        val selectedArtist: MediaArtist? = null,
+        val artistTracks: List<MediaTrack> = emptyList(),
+        val selectedAlbum: MediaAlbum? = null,
+        val albumTracks: List<MediaTrack> = emptyList(),
         val selectedFolder: MediaFolder? = null,
         val folderTracks: List<MediaTrack> = emptyList(),
         val isRefreshing: Boolean = false,

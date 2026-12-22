@@ -38,6 +38,11 @@ import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
 import com.example.R
 import com.vplayer.core.designsystem.R as DsR
+import android.content.res.Configuration
+import android.os.LocaleList
+import com.vplayer.core.player.engine.AppLanguage
+import com.vplayer.core.player.engine.AppPreferences
+import com.vplayer.core.player.engine.AppPreferencesStore
 import com.vplayer.core.player.service.PlaybackService
 import com.vplayer.core.player.widget.WidgetColdStartResolver
 import com.vplayer.core.player.widget.WidgetPlaybackSnapshot
@@ -46,21 +51,24 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.flow.first
+import java.util.Locale
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface WidgetStoreEntryPoint {
     fun widgetPlaybackStore(): WidgetPlaybackStore
+    fun appPreferencesStore(): AppPreferencesStore
 }
 
 /**
  * Nothing OS Home Screen Widget built with Jetpack Glance and [SizeMode.Responsive].
  *
  * - Pure OLED `#000000` background with thin `#262626` rounded border.
- * - Supports compact horizontal (`4x1`) and square (`2x2`) layouts.
+ * - Supports compact horizontal (`4x1`) and square (`2x2`) layouts with dynamic `-Ns` / `+Ns` seek pills.
  * - Controls dispatch directly to [PlaybackService] as foreground intents so playback works even
  *   when the app process was killed or after device reboot.
- * - Updates strictly on track or play/pause changes — never every second.
+ * - Updates strictly on track, play/pause, language, or seek interval changes — never every second.
  */
 class VPlayerGlanceWidget : GlanceAppWidget() {
 
@@ -69,36 +77,52 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val store = EntryPointAccessors.fromApplication(
+        val entryPoint = EntryPointAccessors.fromApplication(
             context.applicationContext,
             WidgetStoreEntryPoint::class.java,
-        ).widgetPlaybackStore()
-        val snapshot = store.getSnapshot()
+        )
+        val snapshot = entryPoint.widgetPlaybackStore().getSnapshot()
+        val appPrefs = runCatching { entryPoint.appPreferencesStore().preferencesFlow.first() }
+            .getOrDefault(AppPreferences())
+        val effectiveSeekSeconds = AppPreferences.clampSeekIntervalSeconds(snapshot.seekIntervalSeconds)
+        val localizedContext = createLocalizedContext(context, appPrefs.language)
 
         provideContent {
             val currentSize = LocalSize.current
             val isSquare = currentSize.width < 220.dp && currentSize.height >= 96.dp
             if (isSquare) {
-                SquareWidgetContent(context = context, snapshot = snapshot)
+                SquareWidgetContent(
+                    serviceContext = context,
+                    textContext = localizedContext,
+                    snapshot = snapshot,
+                    seekSeconds = effectiveSeekSeconds,
+                )
             } else {
-                HorizontalWidgetContent(context = context, snapshot = snapshot)
+                HorizontalWidgetContent(
+                    serviceContext = context,
+                    textContext = localizedContext,
+                    snapshot = snapshot,
+                    seekSeconds = effectiveSeekSeconds,
+                )
             }
         }
     }
 
     @Composable
     private fun HorizontalWidgetContent(
-        context: Context,
+        serviceContext: Context,
+        textContext: Context,
         snapshot: WidgetPlaybackSnapshot,
+        seekSeconds: Int,
     ) {
-        val title = snapshot.title.ifBlank { context.getString(DsR.string.widget_empty_title) }
-        val artist = snapshot.artist.ifBlank { context.getString(DsR.string.widget_empty_artist) }
+        val title = snapshot.title.ifBlank { textContext.getString(DsR.string.widget_empty_title) }
+        val artist = snapshot.artist.ifBlank { textContext.getString(DsR.string.widget_empty_artist) }
 
         Box(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(ImageProvider(R.drawable.widget_nothing_bg))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Row(
@@ -110,11 +134,11 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                     provider = ImageProvider(
                         if (snapshot.isPlaying) R.drawable.widget_dot_active else R.drawable.widget_dot_idle,
                     ),
-                    contentDescription = context.getString(DsR.string.lib_cd_playback_status),
+                    contentDescription = textContext.getString(DsR.string.lib_cd_playback_status),
                     modifier = GlanceModifier.size(8.dp),
                 )
 
-                Spacer(modifier = GlanceModifier.width(10.dp))
+                Spacer(modifier = GlanceModifier.width(8.dp))
 
                 // Track title + artist (tapping opens MainActivity directly)
                 Column(
@@ -127,7 +151,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                         text = title,
                         style = TextStyle(
                             color = ColorProvider(Color.White),
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                         ),
                         maxLines = 1,
@@ -136,37 +160,49 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                         text = artist,
                         style = TextStyle(
                             color = ColorProvider(Color(0xFF8E8E93)),
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                         ),
                         maxLines = 1,
                     )
                 }
 
-                Spacer(modifier = GlanceModifier.width(8.dp))
+                Spacer(modifier = GlanceModifier.width(6.dp))
 
-                // Direct PlaybackService transport controls (cold-start safe)
-                WidgetTransportControls(
-                    context = context,
-                    isPlaying = snapshot.isPlaying,
-                    compact = true,
-                )
+                // Right column: compact transport row + dynamic seek pills stacked neatly to fit 4x1 height
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    WidgetTransportControls(
+                        serviceContext = serviceContext,
+                        textContext = textContext,
+                        isPlaying = snapshot.isPlaying,
+                        compact = true,
+                    )
+                    Spacer(modifier = GlanceModifier.height(2.dp))
+                    WidgetSeekControlsRow(
+                        serviceContext = serviceContext,
+                        textContext = textContext,
+                        seekSeconds = seekSeconds,
+                        compact = true,
+                    )
+                }
             }
         }
     }
 
     @Composable
     private fun SquareWidgetContent(
-        context: Context,
+        serviceContext: Context,
+        textContext: Context,
         snapshot: WidgetPlaybackSnapshot,
+        seekSeconds: Int,
     ) {
-        val title = snapshot.title.ifBlank { context.getString(DsR.string.widget_empty_title) }
-        val artist = snapshot.artist.ifBlank { context.getString(DsR.string.widget_empty_artist) }
+        val title = snapshot.title.ifBlank { textContext.getString(DsR.string.widget_empty_title) }
+        val artist = snapshot.artist.ifBlank { textContext.getString(DsR.string.widget_empty_artist) }
 
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(ImageProvider(R.drawable.widget_nothing_bg))
-                .padding(14.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Header row: localized brand label + status dot
@@ -177,7 +213,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = context.getString(DsR.string.ui_brand_title),
+                    text = textContext.getString(DsR.string.ui_brand_title),
                     style = TextStyle(
                         color = ColorProvider(Color(0xFF8E8E93)),
                         fontSize = 11.sp,
@@ -190,7 +226,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                     provider = ImageProvider(
                         if (snapshot.isPlaying) R.drawable.widget_dot_active else R.drawable.widget_dot_idle,
                     ),
-                    contentDescription = context.getString(DsR.string.lib_cd_playback_status),
+                    contentDescription = textContext.getString(DsR.string.lib_cd_playback_status),
                     modifier = GlanceModifier.size(8.dp),
                 )
             }
@@ -207,7 +243,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                     text = title,
                     style = TextStyle(
                         color = ColorProvider(Color.White),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                     ),
                     maxLines = 2,
@@ -223,7 +259,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 )
             }
 
-            Spacer(modifier = GlanceModifier.height(12.dp))
+            Spacer(modifier = GlanceModifier.height(8.dp))
 
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
@@ -231,8 +267,24 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WidgetTransportControls(
-                    context = context,
+                    serviceContext = serviceContext,
+                    textContext = textContext,
                     isPlaying = snapshot.isPlaying,
+                    compact = false,
+                )
+            }
+
+            Spacer(modifier = GlanceModifier.height(6.dp))
+
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WidgetSeekControlsRow(
+                    serviceContext = serviceContext,
+                    textContext = textContext,
+                    seekSeconds = seekSeconds,
                     compact = false,
                 )
             }
@@ -241,42 +293,105 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
 
     @Composable
     private fun WidgetTransportControls(
-        context: Context,
+        serviceContext: Context,
+        textContext: Context,
         isPlaying: Boolean,
         compact: Boolean,
     ) {
-        val secondarySize = if (compact) 34.dp else 36.dp
-        val primarySize = if (compact) 40.dp else 44.dp
+        val secondarySize = if (compact) 28.dp else 34.dp
+        val primarySize = if (compact) 32.dp else 40.dp
+        val iconSmall = if (compact) 14.dp else 17.dp
+        val iconMain = if (compact) 16.dp else 19.dp
         val gap = if (compact) 6.dp else 10.dp
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             WidgetControlButton(
                 iconRes = R.drawable.ic_widget_prev,
                 bgRes = R.drawable.widget_btn_outline,
-                contentDescription = context.getString(DsR.string.player_cd_previous),
+                contentDescription = textContext.getString(DsR.string.player_cd_previous),
                 buttonSize = secondarySize,
-                iconSize = 18.dp,
-                actionIntent = serviceCommandIntent(context, WidgetColdStartResolver.ACTION_PREVIOUS),
+                iconSize = iconSmall,
+                actionIntent = serviceCommandIntent(serviceContext, WidgetColdStartResolver.ACTION_PREVIOUS),
             )
             Spacer(modifier = GlanceModifier.width(gap))
             WidgetControlButton(
                 iconRes = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
                 bgRes = R.drawable.widget_btn_active,
-                contentDescription = context.getString(
+                contentDescription = textContext.getString(
                     if (isPlaying) DsR.string.player_cd_pause else DsR.string.player_cd_play,
                 ),
                 buttonSize = primarySize,
-                iconSize = 20.dp,
-                actionIntent = serviceCommandIntent(context, WidgetColdStartResolver.ACTION_PLAY_PAUSE),
+                iconSize = iconMain,
+                actionIntent = serviceCommandIntent(serviceContext, WidgetColdStartResolver.ACTION_PLAY_PAUSE),
             )
             Spacer(modifier = GlanceModifier.width(gap))
             WidgetControlButton(
                 iconRes = R.drawable.ic_widget_next,
                 bgRes = R.drawable.widget_btn_outline,
-                contentDescription = context.getString(DsR.string.player_cd_next),
+                contentDescription = textContext.getString(DsR.string.player_cd_next),
                 buttonSize = secondarySize,
-                iconSize = 18.dp,
-                actionIntent = serviceCommandIntent(context, WidgetColdStartResolver.ACTION_NEXT),
+                iconSize = iconSmall,
+                actionIntent = serviceCommandIntent(serviceContext, WidgetColdStartResolver.ACTION_NEXT),
+            )
+        }
+    }
+
+    @Composable
+    private fun WidgetSeekControlsRow(
+        serviceContext: Context,
+        textContext: Context,
+        seekSeconds: Int,
+        compact: Boolean,
+    ) {
+        val backLabel = textContext.getString(DsR.string.player_seek_back_label_fmt, seekSeconds)
+        val forwardLabel = textContext.getString(DsR.string.player_seek_forward_label_fmt, seekSeconds)
+        val gap = if (compact) 6.dp else 10.dp
+        val fontSize = if (compact) 9.sp else 10.sp
+        val horizontalPadding = if (compact) 7.dp else 10.dp
+        val verticalPadding = if (compact) 2.dp else 4.dp
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            WidgetSeekPillButton(
+                label = backLabel,
+                fontSize = fontSize,
+                horizontalPadding = horizontalPadding,
+                verticalPadding = verticalPadding,
+                actionIntent = serviceCommandIntent(serviceContext, WidgetColdStartResolver.ACTION_SEEK_BACK),
+            )
+            Spacer(modifier = GlanceModifier.width(gap))
+            WidgetSeekPillButton(
+                label = forwardLabel,
+                fontSize = fontSize,
+                horizontalPadding = horizontalPadding,
+                verticalPadding = verticalPadding,
+                actionIntent = serviceCommandIntent(serviceContext, WidgetColdStartResolver.ACTION_SEEK_FORWARD),
+            )
+        }
+    }
+
+    @Composable
+    private fun WidgetSeekPillButton(
+        label: String,
+        fontSize: androidx.compose.ui.unit.TextUnit,
+        horizontalPadding: androidx.compose.ui.unit.Dp,
+        verticalPadding: androidx.compose.ui.unit.Dp,
+        actionIntent: Intent,
+    ) {
+        Box(
+            modifier = GlanceModifier
+                .background(ImageProvider(R.drawable.widget_pill_outline))
+                .clickable(actionStartService(intent = actionIntent, isForegroundService = true))
+                .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = TextStyle(
+                    color = ColorProvider(Color.White),
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
             )
         }
     }
@@ -303,6 +418,15 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 modifier = GlanceModifier.size(iconSize),
             )
         }
+    }
+
+    private fun createLocalizedContext(base: Context, language: AppLanguage): Context {
+        val tag = language.languageTag ?: return base
+        val locale = Locale.forLanguageTag(tag)
+        val config = Configuration(base.resources.configuration).apply {
+            setLocales(LocaleList(locale))
+        }
+        return base.createConfigurationContext(config)
     }
 
     private fun serviceCommandIntent(context: Context, action: String): Intent = Intent().apply {

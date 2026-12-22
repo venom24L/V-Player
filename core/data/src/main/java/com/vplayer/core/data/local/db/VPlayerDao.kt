@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import com.vplayer.core.data.model.MediaTrackSource
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -15,32 +16,144 @@ import kotlinx.coroutines.flow.Flow
 interface TrackDao {
 
     // -------------------------------------------------------------------------
-    // Sorted track lists
+    // Sorted track lists (excluding hidden tracks and honoring user filters)
     // -------------------------------------------------------------------------
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY title COLLATE NOCASE ASC")
-    fun observeTracksByNameAsc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksByNameAsc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY title COLLATE NOCASE DESC")
-    fun observeTracksByNameDesc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY title COLLATE NOCASE DESC
+        """,
+    )
+    fun observeTracksByNameDesc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY dateAdded ASC, title COLLATE NOCASE ASC")
-    fun observeTracksByDateAsc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY dateAdded ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksByDateAsc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY dateAdded DESC, title COLLATE NOCASE ASC")
-    fun observeTracksByDateDesc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY dateAdded DESC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksByDateDesc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY duration ASC, title COLLATE NOCASE ASC")
-    fun observeTracksByDurationAsc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY duration ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksByDurationAsc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY duration DESC, title COLLATE NOCASE ASC")
-    fun observeTracksByDurationDesc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY duration DESC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksByDurationDesc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY size ASC, title COLLATE NOCASE ASC")
-    fun observeTracksBySizeAsc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY size ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksBySizeAsc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType ORDER BY size DESC, title COLLATE NOCASE ASC")
-    fun observeTracksBySizeDesc(mediaType: String): Flow<List<TrackEntity>>
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY size DESC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksBySizeDesc(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
     // -------------------------------------------------------------------------
     // Folder grouping & filtered collections
@@ -51,49 +164,149 @@ interface TrackDao {
         SELECT folderName, folderPath, COUNT(*) AS trackCount, COALESCE(SUM(duration), 0) AS totalDuration
         FROM tracks
         WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
         GROUP BY folderPath, folderName
         ORDER BY folderName COLLATE NOCASE ASC
         """,
     )
-    fun observeFolderSummaries(mediaType: String): Flow<List<TrackFolderSummary>>
-
-    @Query(
-        """
-        SELECT * FROM tracks
-        WHERE mediaType = :mediaType AND folderPath = :folderPath
-        ORDER BY title COLLATE NOCASE ASC
-        """,
-    )
-    fun observeTracksByFolder(mediaType: String, folderPath: String): Flow<List<TrackEntity>>
-
-    @Query(
-        """
-        SELECT * FROM tracks
-        WHERE mediaType = :mediaType AND isFavorite = 1
-        ORDER BY title COLLATE NOCASE ASC
-        """,
-    )
-    fun observeFavoriteTracks(mediaType: String): Flow<List<TrackEntity>>
-
-    @Query(
-        """
-        SELECT * FROM tracks
-        WHERE mediaType = :mediaType AND playCount > 0
-        ORDER BY playCount DESC, title COLLATE NOCASE ASC
-        LIMIT :limit
-        """,
-    )
-    fun observeMostPlayedTracks(mediaType: String, limit: Int = 50): Flow<List<TrackEntity>>
+    fun observeFolderSummaries(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackFolderSummary>>
 
     @Query(
         """
         SELECT * FROM tracks
         WHERE mediaType = :mediaType
+          AND folderPath = :folderPath
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksByFolder(
+        mediaType: String,
+        folderPath: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isFavorite = 1
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeFavoriteTracks(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND playCount > 0
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        ORDER BY playCount DESC, title COLLATE NOCASE ASC
+        LIMIT :limit
+        """,
+    )
+    fun observeMostPlayedTracks(
+        mediaType: String,
+        limit: Int = 50,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
         ORDER BY dateAdded DESC, title COLLATE NOCASE ASC
         LIMIT :limit
         """,
     )
-    fun observeRecentlyAddedTracks(mediaType: String, limit: Int = 50): Flow<List<TrackEntity>>
+    fun observeRecentlyAddedTracks(
+        mediaType: String,
+        limit: Int = 50,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
+
+    // -------------------------------------------------------------------------
+    // User-hidden tracks management
+    // -------------------------------------------------------------------------
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType AND isHidden = 1 AND isTrashed = 0
+        ORDER BY title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeHiddenTracks(mediaType: String): Flow<List<TrackEntity>>
+
+    @Query("UPDATE tracks SET isHidden = :isHidden WHERE id = :trackId")
+    suspend fun setHidden(trackId: Long, isHidden: Boolean)
+
+    // -------------------------------------------------------------------------
+    // Recently Deleted (Trash) management — preserves favorites, playlists & counts
+    // -------------------------------------------------------------------------
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE mediaType = :mediaType AND isTrashed = 1
+        ORDER BY trashedAtMs DESC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTrashedTracks(mediaType: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType AND isTrashed = 1")
+    suspend fun getTrashedTracksByType(mediaType: String): List<TrackEntity>
+
+    @Query(
+        """
+        UPDATE tracks
+        SET isTrashed = :isTrashed,
+            trashedAtMs = :trashedAtMs,
+            trashExpiresAtMs = :trashExpiresAtMs
+        WHERE id = :trackId
+        """,
+    )
+    suspend fun setTrashed(
+        trackId: Long,
+        isTrashed: Boolean,
+        trashedAtMs: Long?,
+        trashExpiresAtMs: Long?,
+    )
+
+    @Query("UPDATE tracks SET trashExpiresAtMs = :trashExpiresAtMs WHERE id = :trackId")
+    suspend fun updateTrashExpiresAt(trackId: Long, trashExpiresAtMs: Long?)
+
+    @Query("DELETE FROM tracks WHERE id = :trackId")
+    suspend fun deleteTrackById(trackId: Long)
 
     // -------------------------------------------------------------------------
     // Instant parameterized search across title, artist, and folderName
@@ -103,6 +316,10 @@ interface TrackDao {
         """
         SELECT * FROM tracks
         WHERE mediaType = :mediaType
+          AND isHidden = 0
+          AND isTrashed = 0
+          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
+          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
           AND (
             title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
             OR artist LIKE '%' || :escapedQuery || '%' ESCAPE '\'
@@ -111,7 +328,12 @@ interface TrackDao {
         ORDER BY title COLLATE NOCASE ASC
         """,
     )
-    fun searchTracks(escapedQuery: String, mediaType: String): Flow<List<TrackEntity>>
+    fun searchTracks(
+        escapedQuery: String,
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
 
     // -------------------------------------------------------------------------
     // Fast single-column playback & favorite updates
@@ -138,7 +360,7 @@ interface TrackDao {
     suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
 
     // -------------------------------------------------------------------------
-    // Atomic metadata-preserving MediaStore synchronization
+    // Atomic metadata-preserving MediaStore / SAF synchronization
     // -------------------------------------------------------------------------
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -176,25 +398,33 @@ interface TrackDao {
         albumArtUri: String?,
     )
 
-    @Query("SELECT id FROM tracks WHERE mediaType = :mediaType")
-    suspend fun getTrackIdsByType(mediaType: String): List<Long>
+    @Query("SELECT id FROM tracks WHERE mediaType = :mediaType AND source = :source AND isTrashed = 0")
+    suspend fun getTrackIdsByTypeAndSource(mediaType: String, source: String): List<Long>
+
+    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType")
+    suspend fun getTracksByType(mediaType: String): List<TrackEntity>
 
     @Query("DELETE FROM tracks WHERE id IN (:trackIds)")
     suspend fun deleteTracksByIds(trackIds: List<Long>)
 
-    @Query("DELETE FROM tracks WHERE mediaType = :mediaType")
-    suspend fun clearTracksByType(mediaType: String)
+    @Query("DELETE FROM tracks WHERE mediaType = :mediaType AND source = :source AND isTrashed = 0")
+    suspend fun clearTracksByTypeAndSource(mediaType: String, source: String)
 
     /**
-     * Synchronizes scanned MediaStore rows inside a SINGLE Room transaction:
+     * Synchronizes scanned tracks for a single [source] inside a SINGLE Room transaction:
      * - Inserts brand-new tracks using IGNORE (never REPLACE, to protect FK cascades).
-     * - Updates file metadata on existing tracks WITHOUT touching playCount, isFavorite, or lastPlayedPosition.
-     * - Removes only tracks no longer present on the device (chunked for SQLite parameter limits).
+     * - Updates file metadata on existing tracks WITHOUT touching playCount, isFavorite,
+     *   lastPlayedPosition, isHidden, or source.
+     * - Removes only tracks of the SAME [source] no longer present (chunked for SQLite parameter limits).
      */
     @Transaction
-    suspend fun syncTracksPreservingUserData(mediaType: String, scannedTracks: List<TrackEntity>) {
+    suspend fun syncTracksPreservingUserData(
+        mediaType: String,
+        scannedTracks: List<TrackEntity>,
+        source: String = MediaTrackSource.MEDIASTORE.name,
+    ) {
         if (scannedTracks.isEmpty()) {
-            clearTracksByType(mediaType)
+            clearTracksByTypeAndSource(mediaType, source)
             return
         }
 
@@ -220,7 +450,7 @@ interface TrackDao {
         }
 
         val scannedIds = scannedTracks.mapTo(HashSet(scannedTracks.size)) { it.id }
-        val existingIds = getTrackIdsByType(mediaType)
+        val existingIds = getTrackIdsByTypeAndSource(mediaType, source)
         val removedIds = existingIds.filter { it !in scannedIds }
         // Chunk deletions to stay safely under SQLite's 999 bound-variable limit on API 24-28.
         removedIds.chunked(SQLITE_MAX_BIND_PARAMS).forEach { chunk ->

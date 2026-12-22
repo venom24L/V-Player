@@ -16,6 +16,8 @@
 
     <!-- Library Tabs -->
     <string name="lib_tab_tracks">TRACKS</string>
+    <string name="lib_tab_artists">ARTISTS</string>
+    <string name="lib_tab_albums">ALBUMS</string>
     <string name="lib_tab_playlists">PLAYLISTS</string>
     <string name="lib_tab_folders">FOLDERS</string>
     <string name="lib_tab_videos">VIDEOS</string>
@@ -31,10 +33,16 @@
     <string name="lib_cd_clear_search">Clear search</string>
     <string name="lib_cd_more_options">Options for %1$s</string>
     <string name="lib_cd_back_folders">Back to folders</string>
+    <string name="lib_cd_back_artists">Back to artists</string>
+    <string name="lib_cd_back_albums">Back to albums</string>
     <string name="lib_cd_create_playlist">Create playlist</string>
     <string name="lib_cd_delete_playlist">Delete %1$s</string>
     <string name="lib_playlists_header">Playlists</string>
     <string name="lib_folder_meta_fmt">%1$d tracks · %2$s</string>
+    <string name="lib_collection_meta_fmt">%1$d tracks · %2$s</string>
+    <string name="lib_unknown_label">Unknown</string>
+    <string name="lib_play_all">Play all</string>
+    <string name="lib_shuffle_play">Shuffle</string>
     <string name="lib_playlist_count_fmt">%1$d tracks</string>
 
     <!-- Library States -->
@@ -50,6 +58,10 @@
     <string name="lib_state_error_title">Could not load library</string>
     <string name="lib_state_folders_empty_title">No audio folders</string>
     <string name="lib_state_folders_empty_subtitle">Audio folders appear automatically after scanning.</string>
+    <string name="lib_state_artists_empty_title">No artists</string>
+    <string name="lib_state_artists_empty_subtitle">Artists appear automatically after scanning audio files.</string>
+    <string name="lib_state_albums_empty_title">No albums</string>
+    <string name="lib_state_albums_empty_subtitle">Albums appear automatically after scanning audio files.</string>
     <string name="lib_state_playlists_empty_title">No playlists</string>
     <string name="lib_state_playlists_empty_subtitle">Tap + to create your first local playlist.</string>
     <string name="lib_state_playlists_empty_action">Create playlist</string>
@@ -68,6 +80,8 @@
     <string name="lib_msg_ringtone_invalid_uri">Invalid file URI</string>
     <string name="lib_msg_ringtone_failed">Could not set ringtone</string>
     <string name="lib_msg_scan_error">Error while scanning files</string>
+    <string name="lib_msg_track_hidden">Track hidden</string>
+    <string name="lib_msg_track_restored">Track restored to library</string>
     <string name="lib_chooser_share_title">Share audio track</string>
 
     <!-- Sort Sheet -->
@@ -84,6 +98,7 @@
     <string name="action_share">Share file</string>
     <string name="action_file_info">File info</string>
     <string name="action_set_ringtone">Set as ringtone</string>
+    <string name="action_hide">Hide</string>
     <string name="action_delete_device">Delete from device</string>
     <string name="info_title">File info</string>
     <string name="info_field_title">Title</string>
@@ -113,6 +128,10 @@
     <string name="player_cd_seek_forward_15">Forward 15 seconds</string>
     <string name="player_seek_back_label">-15s</string>
     <string name="player_seek_forward_label">+15s</string>
+    <string name="player_cd_seek_back_fmt">Back %1$d seconds</string>
+    <string name="player_cd_seek_forward_fmt">Forward %1$d seconds</string>
+    <string name="player_seek_back_label_fmt">-%1$ds</string>
+    <string name="player_seek_forward_label_fmt">+%1$ds</string>
 
     <!-- Now Playing Screen -->
     <string name="np_header_title">NOW PLAYING</string>
@@ -211,13 +230,26 @@
     <string name="video_resume_badge">Resumed from %1$s</string>
     <string name="video_hint_gestures">Right: Volume · Left: Brightness · Horizontal: Seek</string>
 
-    <!-- Settings Sheet & Layout Direction -->
+    <!-- Settings Screen, Sections, Layout Direction & Language -->
     <string name="settings_title">Settings</string>
     <string name="settings_cd_open">Open settings</string>
+    <string name="settings_cd_back">Back to library</string>
+    <string name="settings_section_interface">Display &amp; Interface</string>
+    <string name="settings_section_stats">Statistics</string>
     <string name="settings_direction_label">Layout direction</string>
     <string name="settings_direction_subtitle">Progress bars and playback controls always stay LTR.</string>
     <string name="settings_direction_rtl">Right to left (RTL)</string>
     <string name="settings_direction_ltr">Left to right (LTR)</string>
+    <string name="settings_direction_rtl_badge">RTL</string>
+    <string name="settings_direction_ltr_badge">LTR</string>
+    <string name="settings_language_label">Language</string>
+    <string name="settings_language_subtitle">Updates immediately without stopping playback.</string>
+    <string name="settings_language_arabic">Arabic</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_system">System default</string>
+    <string name="settings_language_arabic_badge">AR</string>
+    <string name="settings_language_english_badge">EN</string>
+    <string name="settings_language_system_badge">SYS</string>
 
     <!-- Play Time Statistics -->
     <string name="settings_playtime_title">Play time</string>
@@ -225,6 +257,97 @@
     <string name="settings_playtime_total">Total</string>
     <string name="settings_playtime_music">Music</string>
     <string name="settings_playtime_video">Video</string>
+
+    <!-- Playback Settings -->
+    <string name="settings_section_playback">Playback</string>
+    <string name="settings_seek_interval_label">Seek interval</string>
+    <string name="settings_seek_interval_subtitle">Choose any number from 1 to 600 seconds for player, notification, and widget.</string>
+    <string name="settings_seek_interval_badge_fmt">%1$ds</string>
+    <string name="settings_seek_interval_dialog_title">Set seek interval</string>
+    <string name="settings_seek_interval_hint">Seconds (1 – 600)</string>
+    <string name="settings_seek_interval_error_range">Enter a whole number between 1 and 600</string>
+
+    <!-- Library & Hidden Files Settings -->
+    <string name="settings_section_library">Library &amp; Files</string>
+    <string name="settings_short_audio_label">Show files shorter than 15 seconds</string>
+    <string name="settings_short_audio_subtitle">Shows short clips like alerts and quick voice notes immediately.</string>
+    <string name="settings_hidden_files_label">Hidden files</string>
+    <string name="settings_hidden_files_subtitle">View tracks you hid and restore them to your library.</string>
+    <string name="settings_hidden_files_count_fmt">%1$d</string>
+    <string name="settings_system_hidden_label">Show hidden system files</string>
+    <string name="settings_system_hidden_subtitle">Access .nomedia folders and dot-prefixed files via SAF folder picker without All Files Access.</string>
+    <string name="settings_saf_pick_folder">Pick folder via SAF</string>
+    <string name="settings_saf_folders_count_fmt">Selected folders: %1$d</string>
+    <string name="settings_saf_remove_folder_cd">Remove folder %1$s</string>
+    <string name="settings_saf_permission_error">Could not persist access for this folder</string>
+    <string name="settings_saf_folder_added">Folder added and scanning</string>
+
+    <!-- Hidden Files Screen -->
+    <string name="hidden_files_title">Hidden files</string>
+    <string name="hidden_files_cd_back">Back to settings</string>
+    <string name="hidden_files_unhide">Restore</string>
+    <string name="hidden_files_empty_title">No hidden files</string>
+    <string name="hidden_files_empty_subtitle">Hide any track from its options menu and it will appear here so you can restore it anytime.</string>
+
+    <!-- Trash & Recently Deleted -->
+    <string name="action_move_to_trash">Move to trash</string>
+    <string name="lib_msg_moved_to_trash">Moved to trash</string>
+    <string name="lib_msg_restored_from_trash">Restored with favorites and playlists</string>
+    <string name="lib_msg_deleted_permanently">Deleted permanently</string>
+    <string name="dialog_legacy_delete_title">Permanent delete warning</string>
+    <string name="dialog_legacy_delete_message">Your Android version does not support Trash. Deleting "%1$s" is permanent and cannot be undone.</string>
+    <string name="dialog_saf_delete_title">Trash not supported</string>
+    <string name="dialog_saf_delete_message">This SAF folder does not support Trash. Deleting "%1$s" is permanent and cannot be undone.</string>
+    <string name="dialog_permanent_delete_confirm">Delete permanently</string>
+    <string name="settings_recently_deleted_label">Recently deleted</string>
+    <string name="settings_recently_deleted_subtitle">View trashed tracks, restore them, or delete permanently.</string>
+    <string name="settings_recently_deleted_count_fmt">%1$d</string>
+    <string name="trash_title">Recently deleted</string>
+    <string name="trash_cd_back">Back to settings</string>
+    <string name="trash_days_remaining_fmt">%1$d days left</string>
+    <string name="trash_restore">Restore</string>
+    <string name="trash_delete_forever">Delete permanently</string>
+    <string name="trash_empty_title">Trash is empty</string>
+    <string name="trash_empty_subtitle">Tracks you delete appear here temporarily so you can restore them with favorites and playlists.</string>
+    <string name="trash_action_failed">Could not complete this action</string>
+
+    <!-- Theme Customization -->
+    <string name="settings_section_theme">Theme &amp; Appearance</string>
+    <string name="settings_theme_label">Theme</string>
+    <string name="settings_theme_subtitle">Presets, custom colors, corner shapes, font size, and photo background.</string>
+    <string name="theme_title">Theme</string>
+    <string name="theme_cd_back">Back to settings</string>
+    <string name="theme_preview_label">Live preview</string>
+    <string name="theme_preview_track_title">Midnight Echo</string>
+    <string name="theme_preview_track_artist">Sample Artist</string>
+    <string name="theme_preview_now_playing">NOW PLAYING</string>
+    <string name="theme_presets_title">Presets</string>
+    <string name="theme_preset_nothing_black">Nothing Black</string>
+    <string name="theme_preset_charcoal">Charcoal</string>
+    <string name="theme_preset_light">Light</string>
+    <string name="theme_preset_navy">Navy</string>
+    <string name="theme_preset_dark_red">Dark Red</string>
+    <string name="theme_custom_colors_title">Custom colors</string>
+    <string name="theme_color_accent">Accent color</string>
+    <string name="theme_color_background">Background color</string>
+    <string name="theme_color_cards">Card color</string>
+    <string name="theme_color_swatch_cd">Select color %1$d</string>
+    <string name="theme_corners_title">Corner shape</string>
+    <string name="theme_corner_sharp">Sharp</string>
+    <string name="theme_corner_rounded">Rounded</string>
+    <string name="theme_corner_soft">Soft</string>
+    <string name="theme_font_scale_title">Font size</string>
+    <string name="theme_font_scale_value_fmt">%1$d%%</string>
+    <string name="theme_background_title">Photo background</string>
+    <string name="theme_background_subtitle">Copied inside app storage and downscaled to screen size with no live blur. Subtle text shadow activates at low dim.</string>
+    <string name="theme_background_pick">Pick photo</string>
+    <string name="theme_background_remove">Remove photo</string>
+    <string name="theme_background_dim_label">Dim</string>
+    <string name="theme_background_dim_value_fmt">%1$d%%</string>
+    <string name="theme_background_saved">Background photo applied</string>
+    <string name="theme_background_error">Could not save selected photo</string>
+    <string name="theme_reset_default">Reset to default</string>
+    <string name="theme_reset_done">Default theme restored</string>
 
     <!-- Clear Playback Errors -->
     <string name="player_error_file_not_found">File was deleted or is no longer available</string>

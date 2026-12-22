@@ -34,6 +34,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,6 +53,7 @@ import javax.inject.Singleton
 class Media3PlayerController @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val preferencesStore: AudioEffectsPreferencesStore,
+    private val appPreferencesStore: AppPreferencesStore,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : PlayerController {
 
@@ -68,6 +71,14 @@ class Media3PlayerController @Inject constructor(
         controllerScope.launch {
             val savedSpeed = preferencesStore.getSavedPreferences().playbackSpeed
             _uiState.update { it.copy(playbackSpeed = savedSpeed) }
+        }
+        controllerScope.launch {
+            appPreferencesStore.preferencesFlow
+                .map { it.seekIntervalSeconds }
+                .distinctUntilChanged()
+                .collect { seconds ->
+                    _uiState.update { it.copy(seekIntervalSeconds = seconds) }
+                }
         }
     }
 
@@ -161,15 +172,22 @@ class Media3PlayerController @Inject constructor(
         }
     }
 
-    override fun seekForward15s() {
+    private val seekStepMs: Long
+        get() = AppPreferences.clampSeekIntervalSeconds(_uiState.value.seekIntervalSeconds) * 1_000L
+
+    override fun seekForward() {
         val currentPos = mediaController?.currentPosition ?: _uiState.value.positionMs
-        seekTo(currentPos + SEEK_STEP_MS)
+        seekTo(currentPos + seekStepMs)
     }
 
-    override fun seekBackward15s() {
+    override fun seekBackward() {
         val currentPos = mediaController?.currentPosition ?: _uiState.value.positionMs
-        seekTo((currentPos - SEEK_STEP_MS).coerceAtLeast(0L))
+        seekTo((currentPos - seekStepMs).coerceAtLeast(0L))
     }
+
+    override fun seekForward15s() = seekForward()
+
+    override fun seekBackward15s() = seekBackward()
 
     override fun skipToNext() {
         withControllerOnMain { controller ->
@@ -239,6 +257,14 @@ class Media3PlayerController @Inject constructor(
     override fun toggleShuffle() {
         withControllerOnMain { controller ->
             controller.shuffleModeEnabled = !controller.shuffleModeEnabled
+            syncFromController()
+        }
+    }
+
+    override fun setShuffleEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isShuffleEnabled = enabled) }
+        withControllerOnMain { controller ->
+            controller.shuffleModeEnabled = enabled
             syncFromController()
         }
     }
@@ -498,7 +524,6 @@ class Media3PlayerController @Inject constructor(
     }
 
     companion object {
-        private const val SEEK_STEP_MS: Long = 15_000L
         private const val UI_POSITION_POLL_INTERVAL_MS: Long = 500L
     }
 }

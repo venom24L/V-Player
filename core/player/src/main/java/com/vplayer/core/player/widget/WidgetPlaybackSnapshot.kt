@@ -5,11 +5,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.PlaybackResumePolicy
 import com.vplayer.core.player.engine.RepeatModeLogic
 import com.vplayer.core.player.model.RepeatModeState
@@ -39,6 +41,7 @@ data class WidgetPlaybackSnapshot(
     val durationMs: Long = 0L,
     val mimeType: String = "",
     val isPlaying: Boolean = false,
+    val seekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
 )
 
 /**
@@ -66,6 +69,7 @@ class WidgetPlaybackStore @Inject constructor(
     private val keyDurationMs = longPreferencesKey("duration_ms")
     private val keyMimeType = stringPreferencesKey("mime_type")
     private val keyIsPlaying = booleanPreferencesKey("is_playing")
+    private val keySeekIntervalSeconds = intPreferencesKey("seek_interval_seconds")
 
     val snapshotFlow: Flow<WidgetPlaybackSnapshot> = context.widgetPlaybackDataStore.data.map { prefs ->
         prefs.toSnapshot()
@@ -93,7 +97,18 @@ class WidgetPlaybackStore @Inject constructor(
             prefs[keyDurationMs] = snapshot.durationMs.coerceAtLeast(0L)
             prefs[keyMimeType] = snapshot.mimeType
             prefs[keyIsPlaying] = snapshot.isPlaying
+            prefs[keySeekIntervalSeconds] = AppPreferences.clampSeekIntervalSeconds(snapshot.seekIntervalSeconds)
         }
+    }
+
+    suspend fun saveSeekIntervalSeconds(seconds: Int): WidgetPlaybackSnapshot = withContext(ioDispatcher) {
+        val clamped = AppPreferences.clampSeekIntervalSeconds(seconds)
+        var updated = WidgetPlaybackSnapshot(seekIntervalSeconds = clamped)
+        context.widgetPlaybackDataStore.edit { prefs ->
+            prefs[keySeekIntervalSeconds] = clamped
+            updated = prefs.toSnapshot()
+        }
+        updated
     }
 
     suspend fun markPausedAfterReboot(): WidgetPlaybackSnapshot = withContext(ioDispatcher) {
@@ -114,6 +129,9 @@ class WidgetPlaybackStore @Inject constructor(
         durationMs = this[keyDurationMs] ?: 0L,
         mimeType = this[keyMimeType].orEmpty(),
         isPlaying = this[keyIsPlaying] ?: false,
+        seekIntervalSeconds = AppPreferences.clampSeekIntervalSeconds(
+            this[keySeekIntervalSeconds] ?: AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
+        ),
     )
 }
 
@@ -135,6 +153,8 @@ object WidgetColdStartResolver {
     const val ACTION_PLAY_PAUSE = "com.vplayer.action.PLAY_PAUSE"
     const val ACTION_NEXT = "com.vplayer.action.NEXT"
     const val ACTION_PREVIOUS = "com.vplayer.action.PREVIOUS"
+    const val ACTION_SEEK_BACK = "com.vplayer.action.SEEK_BACK"
+    const val ACTION_SEEK_FORWARD = "com.vplayer.action.SEEK_FORWARD"
 
     fun resolvePlan(
         action: String,
@@ -185,13 +205,30 @@ object WidgetColdStartResolver {
         }
 
         val targetTrack = effectiveQueue[targetIndex]
-        val startPos = if (action == ACTION_PLAY_PAUSE && targetTrack.id == snapshot.trackId) {
-            PlaybackResumePolicy.resolveStartPosition(
-                durationMs = targetTrack.durationMs,
-                lastPlayedPositionMs = savedPositionForCurrentMs,
-            )
-        } else {
-            0L
+        val seekDeltaMs = AppPreferences.clampSeekIntervalSeconds(snapshot.seekIntervalSeconds) * 1_000L
+        val startPos = when {
+            (action == ACTION_SEEK_BACK || action == ACTION_SEEK_FORWARD) && targetTrack.id == snapshot.trackId -> {
+                val basePos = savedPositionForCurrentMs.coerceAtLeast(0L)
+                val rawTarget = if (action == ACTION_SEEK_FORWARD) {
+                    basePos + seekDeltaMs
+                } else {
+                    basePos - seekDeltaMs
+                }
+                if (targetTrack.durationMs > 0L) {
+                    rawTarget.coerceIn(0L, targetTrack.durationMs)
+                } else {
+                    rawTarget.coerceAtLeast(0L)
+                }
+            }
+
+            action == ACTION_PLAY_PAUSE && targetTrack.id == snapshot.trackId -> {
+                PlaybackResumePolicy.resolveStartPosition(
+                    durationMs = targetTrack.durationMs,
+                    lastPlayedPositionMs = savedPositionForCurrentMs,
+                )
+            }
+
+            else -> 0L
         }
 
         return ColdStartPlaybackPlan(

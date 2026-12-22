@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -71,6 +73,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -579,74 +582,82 @@ fun MiniPlayerBar(
 
                 Spacer(modifier = Modifier.width(4.dp))
 
-                // Crossfade Play/Pause button with subtle red dot reveal & 0.94 press scale
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .pressScale(interactionSource = playButtonInteraction)
-                        .clip(CircleShape)
-                        .semantics { contentDescription = playPauseCd }
-                        .clickable(
-                            role = Role.Button,
-                            interactionSource = playButtonInteraction,
-                            indication = ripple(bounded = true),
-                            onClick = onTogglePlayPause,
-                        )
-                        .testTag("mini_player_play_pause"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = 1.dp,
-                                color = if (playerState.isPlaying) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                },
-                                shape = CircleShape,
-                            ),
-                        contentAlignment = Alignment.Center,
+                // Transport buttons stay strictly LTR regardless of UI layout direction.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("mini_player_transport"),
                     ) {
-                        CrossfadePlayPauseIcon(
-                            isPlaying = playerState.isPlaying,
-                            contentDescription = null,
-                            tint = if (playerState.isPlaying) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onBackground
-                            },
+                        // Crossfade Play/Pause button with subtle red dot reveal & 0.94 press scale
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .pressScale(interactionSource = playButtonInteraction)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = playPauseCd }
+                                .clickable(
+                                    role = Role.Button,
+                                    interactionSource = playButtonInteraction,
+                                    indication = ripple(bounded = true),
+                                    onClick = onTogglePlayPause,
+                                )
+                                .testTag("mini_player_play_pause"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (playerState.isPlaying) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outline
+                                        },
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CrossfadePlayPauseIcon(
+                                    isPlaying = playerState.isPlaying,
+                                    contentDescription = null,
+                                    tint = if (playerState.isPlaying) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    },
+                                    iconSize = 20.dp,
+                                )
+                            }
+                            val dotColor = MaterialTheme.colorScheme.primary
+                            Canvas(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(6.dp)
+                                    .graphicsLayer {
+                                        val p = activeDotState.value
+                                        alpha = p
+                                        val s = 0.5f + 0.5f * p
+                                        scaleX = s
+                                        scaleY = s
+                                    },
+                            ) {
+                                drawCircle(color = dotColor)
+                            }
+                        }
+
+                        NothingIconButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(DsR.string.player_cd_next),
+                            visualSize = 42.dp,
                             iconSize = 20.dp,
+                            onClick = onSkipNext,
+                            testTag = "mini_player_next",
                         )
-                    }
-                    val dotColor = MaterialTheme.colorScheme.primary
-                    Canvas(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .size(6.dp)
-                            .graphicsLayer {
-                                val p = activeDotState.value
-                                alpha = p
-                                val s = 0.5f + 0.5f * p
-                                scaleX = s
-                                scaleY = s
-                            },
-                    ) {
-                        drawCircle(color = dotColor)
                     }
                 }
-
-                NothingIconButton(
-                    icon = Icons.Rounded.SkipNext,
-                    contentDescription = stringResource(DsR.string.player_cd_next),
-                    visualSize = 42.dp,
-                    iconSize = 20.dp,
-                    onClick = onSkipNext,
-                    testTag = "mini_player_next",
-                )
             }
         }
     }
