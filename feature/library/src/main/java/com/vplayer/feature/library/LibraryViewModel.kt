@@ -7,12 +7,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.MediaStoreChangeObserver
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaAlbum
 import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.SortDirection
+import com.vplayer.core.data.model.TrackSortBy
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.designsystem.R as DsR
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -277,6 +281,11 @@ class LibraryViewModel @Inject constructor(
         }
     }
         .catch { throwable ->
+            AppErrorLog.record(
+                tag = "LibraryViewModel.uiState",
+                message = "Library UI flow error",
+                throwable = throwable,
+            )
             emit(
                 LibraryUiState.Error(
                     throwable.localizedMessage ?: context.getString(DsR.string.lib_state_error_title),
@@ -290,6 +299,20 @@ class LibraryViewModel @Inject constructor(
         )
 
     init {
+        viewModelScope.launch {
+            val saved = runCatching { appPreferencesStore.preferencesFlow.first() }.getOrNull()
+            if (saved != null) {
+                val restoredSortBy = TrackSortBy.entries.firstOrNull { it.name == saved.sortByKey }
+                    ?: TrackSortBy.NAME
+                val restoredDirection = SortDirection.entries.firstOrNull { it.name == saved.sortDirectionKey }
+                    ?: SortDirection.ASC
+                sortOption.value = TrackSortOption(sortBy = restoredSortBy, direction = restoredDirection)
+                val restoredTab = LibraryTab.entries.firstOrNull { it.name == saved.selectedTabKey }
+                if (restoredTab != null && !restoredTab.isComingSoon) {
+                    selectedTab.value = restoredTab
+                }
+            }
+        }
         if (hasPermission.value) {
             refreshLibrary(initial = true)
         } else {
@@ -378,7 +401,14 @@ class LibraryViewModel @Inject constructor(
                 when (val result = mediaLibraryRepository.refreshAudioLibrary(includeShortAudio = runIncludeShort)) {
                     is LibrarySyncResult.Success -> Unit
                     is LibrarySyncResult.PermissionDenied -> hasPermission.value = false
-                    is LibrarySyncResult.Error -> if (!runSilent) syncError.value = result.message
+                    is LibrarySyncResult.Error -> {
+                        AppErrorLog.record(
+                            tag = "LibraryViewModel.refresh",
+                            message = "Audio library sync error: ${result.message}",
+                            throwable = result.cause,
+                        )
+                        if (!runSilent) syncError.value = result.message
+                    }
                 }
                 if (runIncludeSystemHidden && runSafTreeUris.isNotEmpty()) {
                     mediaLibraryRepository.refreshSafHiddenAudio(runSafTreeUris)
@@ -401,10 +431,18 @@ class LibraryViewModel @Inject constructor(
         if (tab != LibraryTab.ARTISTS) selectedArtistKey.value = null
         if (tab != LibraryTab.ALBUMS) selectedAlbumKey.value = null
         selectedTab.value = tab
+        if (!tab.isComingSoon) {
+            viewModelScope.launch {
+                appPreferencesStore.setSelectedTabKey(tab.name)
+            }
+        }
     }
 
     fun updateSortOption(option: TrackSortOption) {
         sortOption.value = option
+        viewModelScope.launch {
+            appPreferencesStore.setSortOption(option.sortBy.name, option.direction.name)
+        }
     }
 
     fun updateSearchQuery(query: String) {

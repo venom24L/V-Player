@@ -112,7 +112,7 @@ dependencies {
   // Home Screen Widget (Jetpack Glance — Nothing OS style)
   implementation(libs.androidx.glance.appwidget)
   implementation(libs.androidx.glance.material3)
-  // implementation(libs.coil3.compose)
+  implementation(libs.coil3.compose)
   // implementation(libs.androidx.datastore.preferences)
 
   // Unused template cloud/network dependencies commented out to reduce APK size

@@ -8,6 +8,7 @@ import android.provider.DocumentsContract
 import com.vplayer.core.data.R as DataR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.TrackEntity
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MediaType
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -78,6 +79,7 @@ class SafHiddenAudioScanner @Inject constructor(
                 hadPermissionError = hadPermissionError,
             )
         } catch (throwable: Throwable) {
+            AppErrorLog.record("SafHiddenAudioScanner", "SAF hidden folder scan failed", throwable)
             SafScanResult.Failure(
                 message = throwable.localizedMessage ?: context.getString(DataR.string.error_saf_scan_failed),
                 cause = throwable,
@@ -163,15 +165,37 @@ class SafHiddenAudioScanner @Inject constructor(
 
                     val fallbackTitle = displayName.substringBeforeLast('.').ifBlank { displayName }
                     val metadata = extractBasicMetadata(docUri)
+                    val unknownArtist = context.getString(DataR.string.fallback_unknown_artist)
+                    val rawId3 = if (
+                        AudioTagEncodingFixer.needsRawTagLookup(metadata.title) ||
+                        (!metadata.artist.isNullOrBlank() && AudioTagEncodingFixer.needsRawTagLookup(metadata.artist)) ||
+                        (!metadata.album.isNullOrBlank() && AudioTagEncodingFixer.needsRawTagLookup(metadata.album))
+                    ) {
+                        AudioTagEncodingFixer.readId3Tags(contentResolver, docUri)
+                    } else {
+                        null
+                    }
 
                     outTracks[trackId] = TrackEntity(
                         id = trackId,
-                        title = metadata.title?.take(MAX_TITLE_LENGTH)?.ifBlank { fallbackTitle }
-                            ?: fallbackTitle,
-                        artist = metadata.artist?.take(MAX_METADATA_LENGTH)
-                            ?.ifBlank { context.getString(DataR.string.fallback_unknown_artist) }
-                            ?: context.getString(DataR.string.fallback_unknown_artist),
-                        album = metadata.album?.take(MAX_METADATA_LENGTH).orEmpty(),
+                        title = AudioTagEncodingFixer.resolveCleanTag(
+                            mediaStoreValue = metadata.title,
+                            rawId3Value = rawId3?.title,
+                            fallback = fallbackTitle,
+                            maxLength = MAX_TITLE_LENGTH,
+                        ),
+                        artist = AudioTagEncodingFixer.resolveCleanTag(
+                            mediaStoreValue = metadata.artist,
+                            rawId3Value = rawId3?.artist,
+                            fallback = unknownArtist,
+                            maxLength = MAX_METADATA_LENGTH,
+                        ),
+                        album = AudioTagEncodingFixer.resolveCleanTag(
+                            mediaStoreValue = metadata.album,
+                            rawId3Value = rawId3?.album,
+                            fallback = "",
+                            maxLength = MAX_METADATA_LENGTH,
+                        ),
                         folderName = folderName.take(MAX_METADATA_LENGTH),
                         folderPath = folderPath.take(MAX_PATH_LENGTH),
                         duration = metadata.durationMs,

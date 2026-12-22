@@ -55,11 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.R as DsR
 import androidx.lifecycle.Lifecycle
@@ -115,16 +119,19 @@ fun DottedSearchBar(
             .heightIn(min = 48.dp)
             .clip(shape)
             .background(surfaceColor)
-            .drawBehind {
+            .drawWithCache {
                 val stroke = Stroke(
                     width = 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx()), 0f),
                 )
-                drawRoundRect(
-                    color = outlineColor,
-                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
-                    style = stroke,
-                )
+                val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                onDrawBehind {
+                    drawRoundRect(
+                        color = outlineColor,
+                        cornerRadius = radius,
+                        style = stroke,
+                    )
+                }
             }
             .padding(start = 14.dp, end = 4.dp)
             .testTag("library_search_bar"),
@@ -194,32 +201,40 @@ fun AlbumArtThumbnail(
     val targetPx = remember(size, density) { with(density) { size.roundToPx().coerceAtLeast(32) } }
     val shape = cornerRadius?.let { RoundedCornerShape(it) } ?: MaterialTheme.shapes.small
     val borderColor = MaterialTheme.colorScheme.outline
+    var imageLoaded by remember(albumArtUri) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
-            .drawBehind {
+            .drawWithCache {
                 val radiusPx = (cornerRadius?.toPx())
                     ?: shape.topStart.toPx(this.size, this)
-                drawRoundRect(
-                    color = borderColor,
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
+                val radius = CornerRadius(radiusPx, radiusPx)
+                val stroke = Stroke(width = 1.dp.toPx())
+                onDrawBehind {
+                    drawRoundRect(
+                        color = borderColor,
+                        cornerRadius = radius,
+                        style = stroke,
+                    )
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
-        DottedMusicNoteIcon(
-            color = VPlayerThemeExtras.colors.textMuted,
-            modifier = Modifier.size(size * 0.56f),
-        )
+        if (albumArtUri.isNullOrBlank() || !imageLoaded) {
+            DottedMusicNoteIcon(
+                color = VPlayerThemeExtras.colors.textMuted,
+                modifier = Modifier.size(size * 0.56f),
+            )
+        }
         if (!albumArtUri.isNullOrBlank()) {
             val request = remember(albumArtUri, targetPx) {
                 ImageRequest.Builder(context)
                     .data(albumArtUri)
                     .size(targetPx, targetPx)
+                    .precision(Precision.INEXACT)
                     .crossfade(false) // Zero heavy fade animation on scrolling lists
                     .build()
             }
@@ -227,6 +242,8 @@ fun AlbumArtThumbnail(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onSuccess = { imageLoaded = true },
+                onError = { imageLoaded = false },
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(shape),
@@ -243,36 +260,43 @@ private fun DottedMusicNoteIcon(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val cols = 5
-        val rows = 5
-        val pattern = arrayOf(
-            intArrayOf(0, 0, 1, 1, 1),
-            intArrayOf(0, 0, 1, 0, 1),
-            intArrayOf(0, 0, 1, 0, 0),
-            intArrayOf(0, 1, 1, 0, 0),
-            intArrayOf(1, 1, 1, 0, 0),
-        )
-        val cellW = size.width / cols
-        val cellH = size.height / rows
-        val radius = (minOf(cellW, cellH) * 0.30f).coerceAtLeast(1.2f)
-
-        for (r in 0 until rows) {
-            for (c in 0 until cols) {
-                if (pattern[r][c] == 1) {
-                    drawCircle(
-                        color = color,
-                        radius = radius,
-                        center = Offset(
-                            x = c * cellW + cellW / 2f,
-                            y = r * cellH + cellH / 2f,
-                        ),
-                    )
+    Box(
+        modifier = modifier.drawWithCache {
+            val cols = 5
+            val rows = 5
+            val pattern = NOTE_DOT_PATTERN
+            val cellW = size.width / cols
+            val cellH = size.height / rows
+            val diameter = (minOf(cellW, cellH) * 0.60f).coerceAtLeast(2.4f)
+            val points = buildList(10) {
+                for (r in 0 until rows) {
+                    for (c in 0 until cols) {
+                        if (pattern[r][c] == 1) {
+                            add(Offset(x = c * cellW + cellW / 2f, y = r * cellH + cellH / 2f))
+                        }
+                    }
                 }
             }
-        }
-    }
+            onDrawBehind {
+                drawPoints(
+                    points = points,
+                    pointMode = PointMode.Points,
+                    color = color,
+                    strokeWidth = diameter,
+                    cap = StrokeCap.Round,
+                )
+            }
+        },
+    )
 }
+
+private val NOTE_DOT_PATTERN = arrayOf(
+    intArrayOf(0, 0, 1, 1, 1),
+    intArrayOf(0, 0, 1, 0, 1),
+    intArrayOf(0, 0, 1, 0, 0),
+    intArrayOf(0, 1, 1, 0, 0),
+    intArrayOf(1, 1, 1, 0, 0),
+)
 
 @Composable
 private fun rememberIsAppResumed(): Boolean {
@@ -381,17 +405,20 @@ fun LibraryTrackItemRow(
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(activeFrameShape)
             .background(MaterialTheme.colorScheme.surface)
-            .drawBehind {
+            .drawWithCache {
                 val radiusPx = activeFrameShape.topStart.toPx(this.size, this)
+                val radius = CornerRadius(radiusPx, radiusPx)
                 val stroke = Stroke(
                     width = 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx()), 0f),
                 )
-                drawRoundRect(
-                    color = activeFrameColor,
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = stroke,
-                )
+                onDrawBehind {
+                    drawRoundRect(
+                        color = activeFrameColor,
+                        cornerRadius = radius,
+                        style = stroke,
+                    )
+                }
             }
     } else {
         Modifier.padding(horizontal = 4.dp)

@@ -108,6 +108,7 @@ internal fun ArtistsContent(
         itemsIndexed(
             items = artists,
             key = { _, artist -> artist.key },
+            contentType = { _, _ -> "artist" },
         ) { index, artist ->
             val displayName = if (artist.isUnknown) unknownLabel else artist.name
             CollectionRow(
@@ -186,6 +187,7 @@ internal fun AlbumsContent(
         itemsIndexed(
             items = albums,
             key = { _, album -> album.key },
+            contentType = { _, _ -> "album" },
         ) { index, album ->
             val displayTitle = if (album.isUnknown) unknownLabel else album.title
             val artistPrefix = when {

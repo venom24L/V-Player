@@ -17,6 +17,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -31,6 +32,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.vplayer.core.player.R as PlayerR
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.repository.MediaLibraryRepository
@@ -165,15 +167,23 @@ class PlaybackService : MediaSessionService() {
             onSkipPrevious = { executeOrderAwareSkipPrevious(exoPlayer, overrideRepeatMode = RepeatModeState.ALL) },
         )
 
+        val initialCustomLayout = runCatching {
+            buildNotificationCustomLayout(
+                repeatCount = trackRepeatController.count,
+                isShuffleEnabled = exoPlayer.shuffleModeEnabled,
+                language = currentLanguage,
+            )
+        }.onFailure { t ->
+            AppErrorLog.record(
+                tag = "PlaybackService.onCreate",
+                message = "Failed to build notification custom layout; starting session without custom buttons",
+                throwable = t,
+            )
+        }.getOrDefault(emptyList())
+
         mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setCallback(mediaSessionCallback)
-            .setCustomLayout(
-                buildNotificationCustomLayout(
-                    repeatCount = trackRepeatController.count,
-                    isShuffleEnabled = exoPlayer.shuffleModeEnabled,
-                    language = currentLanguage,
-                ),
-            )
+            .setCustomLayout(initialCustomLayout)
             .build()
         publishRepeatCountToSession()
 
@@ -187,20 +197,35 @@ class PlaybackService : MediaSessionService() {
             },
         )
 
-        // Attach audio effects if session ID is already assigned.
+        // Attach audio effects safely (Samsung/MediaTek firmware can throw on invalid session init).
         val initialSessionId = exoPlayer.audioSessionId
         if (initialSessionId != C.AUDIO_SESSION_ID_UNSET && initialSessionId > 0) {
-            equalizerManager.attachAudioSession(initialSessionId)
+            runCatching { equalizerManager.attachAudioSession(initialSessionId) }
+                .onFailure { t ->
+                    AppErrorLog.warn(
+                        tag = "PlaybackService.equalizer",
+                        message = "Failed to attach initial audioSessionId=$initialSessionId",
+                        throwable = t,
+                    )
+                }
         }
 
-        // Restore persisted playback speed preserving pitch = 1.0f.
+        // Restore persisted playback speed (pitch = 1.0f) and shuffle preference.
         serviceScope.launch {
             val savedSpeed = withContext(ioDispatcher) {
-                preferencesStore.getSavedPreferences().playbackSpeed
+                runCatching { preferencesStore.getSavedPreferences().playbackSpeed }
+                    .onFailure { AppErrorLog.warn("PlaybackService.prefs", "Failed to load saved speed", it) }
+                    .getOrDefault(1.0f)
+            }
+            val savedShuffle = withContext(ioDispatcher) {
+                runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
+                    .onFailure { AppErrorLog.warn("PlaybackService.prefs", "Failed to load saved shuffle", it) }
+                    .getOrDefault(false)
             }
             mediaSession?.player?.setPlaybackParameters(
                 PlaybackParameters(savedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
             )
+            exoPlayerInstance?.shuffleModeEnabled = savedShuffle
         }
 
         // Keep seek interval and localized notification labels synchronized live without restarting playback.
@@ -311,8 +336,24 @@ class PlaybackService : MediaSessionService() {
     private val playbackListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
-                equalizerManager.attachAudioSession(audioSessionId)
+                runCatching { equalizerManager.attachAudioSession(audioSessionId) }
+                    .onFailure { t ->
+                        AppErrorLog.warn(
+                            tag = "PlaybackService.equalizer",
+                            message = "Failed to attach audioSessionId=$audioSessionId",
+                            throwable = t,
+                        )
+                    }
             }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val currentUri = mediaSession?.player?.currentMediaItem?.localConfiguration?.uri
+            AppErrorLog.record(
+                tag = "PlaybackService.onPlayerError",
+                message = "code=${error.errorCodeName}(${error.errorCode}) trackId=$activeTrackId uri=$currentUri msg=${error.message}",
+                throwable = error,
+            )
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -507,13 +548,21 @@ class PlaybackService : MediaSessionService() {
 
     private fun updateNotificationCustomLayout() {
         val session = mediaSession ?: return
-        session.setCustomLayout(
-            buildNotificationCustomLayout(
-                repeatCount = trackRepeatController.count,
-                isShuffleEnabled = session.player.shuffleModeEnabled,
-                language = currentLanguage,
-            ),
-        )
+        runCatching {
+            session.setCustomLayout(
+                buildNotificationCustomLayout(
+                    repeatCount = trackRepeatController.count,
+                    isShuffleEnabled = session.player.shuffleModeEnabled,
+                    language = currentLanguage,
+                ),
+            )
+        }.onFailure { t ->
+            AppErrorLog.warn(
+                tag = "PlaybackService.customLayout",
+                message = "Failed to update notification custom layout",
+                throwable = t,
+            )
+        }
     }
 
     private fun resetTrackRepeatAndSync(player: Player) {
@@ -945,69 +994,82 @@ class PlaybackService : MediaSessionService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> {
             val player = session.player
-            return when (customCommand.customAction) {
-                COMMAND_SKIP_NEXT -> {
-                    executeOrderAwareSkipNext(player, overrideRepeatMode = RepeatModeState.ALL)
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
+            return try {
+                when (customCommand.customAction) {
+                    COMMAND_SKIP_NEXT -> {
+                        executeOrderAwareSkipNext(player, overrideRepeatMode = RepeatModeState.ALL)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
 
-                COMMAND_SKIP_PREVIOUS -> {
-                    executeOrderAwareSkipPrevious(player, overrideRepeatMode = RepeatModeState.ALL)
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
+                    COMMAND_SKIP_PREVIOUS -> {
+                        executeOrderAwareSkipPrevious(player, overrideRepeatMode = RepeatModeState.ALL)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
 
-                COMMAND_SEEK_BACK -> {
-                    player.seekBack()
-                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
+                    COMMAND_SEEK_BACK -> {
+                        player.seekBack()
+                        lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
 
-                COMMAND_SEEK_FORWARD -> {
-                    player.seekForward()
-                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
+                    COMMAND_SEEK_FORWARD -> {
+                        player.seekForward()
+                        lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
 
-                COMMAND_SET_REPEAT_COUNT -> {
-                    val requested = args.getInt(EXTRA_REPEAT_COUNT, TrackRepeatController.DEFAULT_COUNT)
-                    val updated = trackRepeatController.setCount(requested)
-                    applyTrackRepeatMode(player)
-                    publishRepeatCountToSession()
-                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
-                }
+                    COMMAND_SET_REPEAT_COUNT -> {
+                        val requested = args.getInt(EXTRA_REPEAT_COUNT, TrackRepeatController.DEFAULT_COUNT)
+                        val updated = trackRepeatController.setCount(requested)
+                        applyTrackRepeatMode(player)
+                        publishRepeatCountToSession()
+                        val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                    }
 
-                COMMAND_INCREMENT_REPEAT_COUNT -> {
-                    val updated = trackRepeatController.increment()
-                    applyTrackRepeatMode(player)
-                    publishRepeatCountToSession()
-                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
-                }
+                    COMMAND_INCREMENT_REPEAT_COUNT -> {
+                        val updated = trackRepeatController.increment()
+                        applyTrackRepeatMode(player)
+                        publishRepeatCountToSession()
+                        val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                    }
 
-                COMMAND_DECREMENT_REPEAT_COUNT -> {
-                    val updated = trackRepeatController.decrement()
-                    applyTrackRepeatMode(player)
-                    publishRepeatCountToSession()
-                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
-                }
+                    COMMAND_DECREMENT_REPEAT_COUNT -> {
+                        val updated = trackRepeatController.decrement()
+                        applyTrackRepeatMode(player)
+                        publishRepeatCountToSession()
+                        val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                    }
 
-                COMMAND_CYCLE_NOTIFICATION_REPEAT -> {
-                    val updated = trackRepeatController.cycleNotificationRepeat()
-                    applyTrackRepeatMode(player)
-                    publishRepeatCountToSession()
-                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
-                }
+                    COMMAND_CYCLE_NOTIFICATION_REPEAT -> {
+                        val updated = trackRepeatController.cycleNotificationRepeat()
+                        applyTrackRepeatMode(player)
+                        publishRepeatCountToSession()
+                        val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                    }
 
-                COMMAND_TOGGLE_SHUFFLE -> {
-                    player.shuffleModeEnabled = !player.shuffleModeEnabled
-                    updateNotificationCustomLayout()
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
+                    COMMAND_TOGGLE_SHUFFLE -> {
+                        val nextShuffle = !player.shuffleModeEnabled
+                        player.shuffleModeEnabled = nextShuffle
+                        serviceScope.launch(ioDispatcher) {
+                            runCatching { appPreferencesStore.setShuffleEnabled(nextShuffle) }
+                        }
+                        updateNotificationCustomLayout()
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
 
-                else -> super.onCustomCommand(session, controller, customCommand, args)
+                    else -> super.onCustomCommand(session, controller, customCommand, args)
+                }
+            } catch (t: Throwable) {
+                AppErrorLog.record(
+                    tag = "PlaybackService.onCustomCommand",
+                    message = "Command ${customCommand.customAction} failed",
+                    throwable = t,
+                )
+                Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
             }
         }
     }

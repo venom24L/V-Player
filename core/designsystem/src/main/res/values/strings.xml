@@ -417,4 +417,15 @@
     <string name="welcome_status_granted">ممنوح</string>
     <string name="welcome_status_needed">مطلوب</string>
     <string name="lib_perm_retry_missing">طلب الأذونات المرفوضة</string>
+
+    <!-- Local Error Log -->
+    <string name="settings_nav_error_log">سجل الأخطاء</string>
+    <string name="settings_error_log_subtitle">يتم حفظ الأخطاء والأعطال محلياً على جهازك فقط لمساعدتك في مشاركتها عند حدوث مشكلة.</string>
+    <string name="settings_error_log_share">مشاركة السجل</string>
+    <string name="settings_error_log_clear">مسح السجل</string>
+    <string name="settings_error_log_empty">لا توجد أخطاء مسجلة حالياً.</string>
+    <string name="settings_error_log_cleared">تم مسح سجل الأخطاء</string>
+    <string name="settings_error_log_share_subject">سجل أخطاء V-Player</string>
+    <string name="settings_error_log_share_chooser">مشاركة سجل الأخطاء</string>
+    <string name="settings_error_log_share_failed">تعذّر فتح نافذة المشاركة</string>
 </resources>

@@ -41,6 +41,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -95,8 +101,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.sp
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
@@ -121,6 +132,7 @@ enum class SettingsSubPage {
     FILES,
     PLAYBACK,
     PLAY_TIME,
+    ERROR_LOG,
 }
 
 /**
@@ -270,6 +282,7 @@ fun SettingsScreen(
         SettingsSubPage.FILES -> DsR.string.settings_nav_files
         SettingsSubPage.PLAYBACK -> DsR.string.settings_nav_playback
         SettingsSubPage.PLAY_TIME -> DsR.string.settings_nav_playtime
+        SettingsSubPage.ERROR_LOG -> DsR.string.settings_nav_error_log
     }
 
     Scaffold(
@@ -296,7 +309,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -355,6 +368,10 @@ fun SettingsScreen(
                             onOpenRecentlyDeleted = onOpenRecentlyDeleted,
                             onOpenPlayback = { activeSubPage = SettingsSubPage.PLAYBACK },
                             onOpenPlayTime = { activeSubPage = SettingsSubPage.PLAY_TIME },
+                            onOpenErrorLog = {
+                                AppErrorLog.refresh()
+                                activeSubPage = SettingsSubPage.ERROR_LOG
+                            },
                         )
 
                         SettingsSubPage.LANGUAGE -> SettingsLanguagePage(
@@ -384,6 +401,10 @@ fun SettingsScreen(
 
                         SettingsSubPage.PLAY_TIME -> SettingsPlayTimePage(
                             appPreferences = appPreferences,
+                        )
+
+                        SettingsSubPage.ERROR_LOG -> SettingsErrorLogPage(
+                            snackbarHostState = snackbarHostState,
                         )
                     }
                 }
@@ -415,13 +436,14 @@ private fun SettingsHubContent(
     onOpenRecentlyDeleted: () -> Unit,
     onOpenPlayback: () -> Unit,
     onOpenPlayTime: () -> Unit,
+    onOpenErrorLog: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
             .testTag("settings_list"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         NothingSurfaceCard(modifier = Modifier.fillMaxWidth()) {
             SettingsCompactHubRow(
@@ -465,6 +487,13 @@ private fun SettingsHubContent(
                 onClick = onOpenPlayTime,
                 testTag = "settings_playtime_row",
             )
+            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.BugReport,
+                label = stringResource(DsR.string.settings_nav_error_log),
+                onClick = onOpenErrorLog,
+                testTag = "settings_error_log_row",
+            )
         }
     }
 }
@@ -479,7 +508,7 @@ private fun SettingsCompactHubRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(60.dp)
+            .height(56.dp)
             .testTag(testTag)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
@@ -909,6 +938,167 @@ private fun SettingsPlayTimePage(
                         durationMs = appPreferences.videoPlayTimeMs,
                         isHighlighted = false,
                         testTag = "settings_playtime_video",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsErrorLogPage(
+    snackbarHostState: SnackbarHostState,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val logText by AppErrorLog.logText.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        AppErrorLog.refresh()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .testTag("settings_subpage_error_log"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(DsR.string.settings_error_log_subtitle),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("error_log_share_button"),
+                onClick = {
+                    val report = AppErrorLog.buildShareReport(logText)
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, context.getString(DsR.string.settings_error_log_share_subject))
+                        putExtra(Intent.EXTRA_TEXT, report)
+                    }
+                    val chooser = Intent.createChooser(
+                        sendIntent,
+                        context.getString(DsR.string.settings_error_log_share_chooser),
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val started = runCatching { context.startActivity(chooser) }.isSuccess
+                    if (!started) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.getString(DsR.string.settings_error_log_share_failed),
+                            )
+                        }
+                    }
+                },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.onBackground,
+                contentColor = MaterialTheme.colorScheme.background,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(DsR.string.settings_error_log_share),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("error_log_clear_button"),
+                onClick = {
+                    AppErrorLog.clear()
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            context.getString(DsR.string.settings_error_log_cleared),
+                        )
+                    }
+                },
+                enabled = logText.isNotBlank(),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(DsR.string.settings_error_log_clear),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        NothingSurfaceCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (logText.isBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(DsR.string.settings_error_log_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = logText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            textDirection = TextDirection.Ltr,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp)
+                            .testTag("error_log_content"),
                     )
                 }
             }

@@ -417,4 +417,15 @@
     <string name="welcome_status_granted">Granted</string>
     <string name="welcome_status_needed">Needed</string>
     <string name="lib_perm_retry_missing">Request missing permissions</string>
+
+    <!-- Local Error Log -->
+    <string name="settings_nav_error_log">Error Log</string>
+    <string name="settings_error_log_subtitle">Errors and crashes are stored locally on your device only so you can share them when troubleshooting.</string>
+    <string name="settings_error_log_share">Share log</string>
+    <string name="settings_error_log_clear">Clear log</string>
+    <string name="settings_error_log_empty">No errors recorded yet.</string>
+    <string name="settings_error_log_cleared">Error log cleared</string>
+    <string name="settings_error_log_share_subject">V-Player Error Log</string>
+    <string name="settings_error_log_share_chooser">Share error log</string>
+    <string name="settings_error_log_share_failed">Could not open share sheet</string>
 </resources>

@@ -1,0 +1,136 @@
+package com.example
+
+import com.vplayer.core.data.local.mediastore.AudioTagEncodingFixer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
+
+class AudioTagEncodingFixerTest {
+
+    private val win1256 = Charset.forName("windows-1256")
+
+    @Test
+    fun `isUnreadableTag detects replacement chars and question marks`() {
+        assertTrue(AudioTagEncodingFixer.isUnreadableTag(""))
+        assertTrue(AudioTagEncodingFixer.isUnreadableTag("   "))
+        assertTrue(AudioTagEncodingFixer.isUnreadableTag("???"))
+        assertTrue(AudioTagEncodingFixer.isUnreadableTag("?? ??"))
+        assertTrue(AudioTagEncodingFixer.isUnreadableTag("Track ???"))
+        assertTrue(AudioTagEncodingFixer.isUnreadableTag("أغنية \uFFFD"))
+
+        assertFalse(AudioTagEncodingFixer.isUnreadableTag("أغنية المساء"))
+        assertFalse(AudioTagEncodingFixer.isUnreadableTag("Midnight Echo"))
+        assertFalse(AudioTagEncodingFixer.isUnreadableTag("Why?"))
+    }
+
+    @Test
+    fun `repairMojibake recovers Arabic encoded as Windows-1256 marked ISO-8859-1`() {
+        val original = "عمرو دياب"
+        val cp1256Bytes = original.toByteArray(win1256)
+        val mojibake = String(cp1256Bytes, Charsets.ISO_8859_1)
+
+        assertTrue(AudioTagEncodingFixer.looksLikeMojibake(mojibake))
+        assertEquals(original, AudioTagEncodingFixer.repairMojibake(mojibake))
+    }
+
+    @Test
+    fun `repairMojibake recovers UTF-8 Arabic misdecoded as ISO-8859-1`() {
+        val original = "فيروز"
+        val utf8Bytes = original.toByteArray(Charsets.UTF_8)
+        val mojibake = String(utf8Bytes, Charsets.ISO_8859_1)
+
+        assertTrue(AudioTagEncodingFixer.looksLikeMojibake(mojibake))
+        assertEquals(original, AudioTagEncodingFixer.repairMojibake(mojibake))
+    }
+
+    @Test
+    fun `decodeId3Bytes handles Windows-1256 UTF-8 and UTF-16 frames`() {
+        val arabic = "يا ليل"
+        assertEquals(
+            arabic,
+            AudioTagEncodingFixer.decodeId3Bytes(arabic.toByteArray(win1256), encodingByte = 0x00),
+        )
+        assertEquals(
+            arabic,
+            AudioTagEncodingFixer.decodeId3Bytes(arabic.toByteArray(Charsets.UTF_8), encodingByte = 0x03),
+        )
+        assertEquals(
+            arabic,
+            AudioTagEncodingFixer.decodeId3Bytes(arabic.toByteArray(Charsets.UTF_16), encodingByte = 0x01),
+        )
+    }
+
+    @Test
+    fun `parseId3v2 extracts Windows-1256 TIT2 and TPE1 frames`() {
+        val title = "ساعات"
+        val artist = "كاظم الساهر"
+        val bytes = buildId3v23Stream(
+            mapOf(
+                "TIT2" to (byteArrayOf(0x00) + title.toByteArray(win1256)),
+                "TPE1" to (byteArrayOf(0x00) + artist.toByteArray(win1256)),
+            ),
+        )
+
+        val parsed = AudioTagEncodingFixer.parseId3v2(ByteArrayInputStream(bytes))
+        assertEquals(title, parsed?.title)
+        assertEquals(artist, parsed?.artist)
+    }
+
+    @Test
+    fun `parseId3v1 extracts Windows-1256 title artist and album`() {
+        val title = "أنت عمري"
+        val artist = "أم كلثوم"
+        val album = "كلاسيكيات"
+
+        val footer = ByteArray(128)
+        "TAG".toByteArray(Charsets.ISO_8859_1).copyInto(footer, 0)
+        title.toByteArray(win1256).copyInto(footer, 3)
+        artist.toByteArray(win1256).copyInto(footer, 33)
+        album.toByteArray(win1256).copyInto(footer, 63)
+
+        val parsed = AudioTagEncodingFixer.parseId3v1(footer)
+        assertEquals(title, parsed?.title)
+        assertEquals(artist, parsed?.artist)
+        assertEquals(album, parsed?.album)
+    }
+
+    @Test
+    fun `resolveCleanTag falls back to filename when tags remain unreadable`() {
+        val resolved = AudioTagEncodingFixer.resolveCleanTag(
+            mediaStoreValue = "?????",
+            rawId3Value = "\uFFFD\uFFFD\uFFFD",
+            fallback = "01_fairuz_track",
+            maxLength = 120,
+        )
+        assertEquals("01_fairuz_track", resolved)
+    }
+
+    private fun buildId3v23Stream(frames: Map<String, ByteArray>): ByteArray {
+        val body = ByteArrayOutputStream()
+        for ((id, payload) in frames) {
+            body.write(id.toByteArray(Charsets.ISO_8859_1))
+            val size = payload.size
+            body.write(byteArrayOf(((size ushr 24) and 0xFF).toByte(), ((size ushr 16) and 0xFF).toByte(), ((size ushr 8) and 0xFF).toByte(), (size and 0xFF).toByte()))
+            body.write(byteArrayOf(0, 0)) // flags
+            body.write(payload)
+        }
+        val bodyBytes = body.toByteArray()
+        val tagSize = bodyBytes.size
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0))
+        out.write(
+            byteArrayOf(
+                ((tagSize ushr 21) and 0x7F).toByte(),
+                ((tagSize ushr 14) and 0x7F).toByte(),
+                ((tagSize ushr 7) and 0x7F).toByte(),
+                (tagSize and 0x7F).toByte(),
+            ),
+        )
+        out.write(bodyBytes)
+        return out.toByteArray()
+    }
+}

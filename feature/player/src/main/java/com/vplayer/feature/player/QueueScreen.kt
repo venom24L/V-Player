@@ -214,6 +214,7 @@ fun QueueScreen(
                     itemsIndexed(
                         items = displayEntries,
                         key = { _, entry -> entry.value.id },
+                        contentType = { _, _ -> "queue_item" },
                     ) { index, entry ->
                         val realIndex = entry.index
                         val track = entry.value

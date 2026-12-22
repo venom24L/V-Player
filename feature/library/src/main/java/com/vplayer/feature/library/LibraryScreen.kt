@@ -105,6 +105,9 @@ import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -124,7 +127,16 @@ fun LibraryRoute(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val stablePlayerSnapshotFlow = remember(viewModel) {
+        viewModel.playerState
+            .map { state ->
+                state.copy(positionMs = 0L, durationMs = state.currentTrack?.durationMs ?: 0L)
+            }
+            .distinctUntilChanged()
+    }
+    val stablePlayerSnapshot by stablePlayerSnapshotFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.playerState.value.copy(positionMs = 0L),
+    )
 
     // Pause position polling and unregister MediaStore observer whenever the screen leaves resumed state.
     LifecycleResumeEffect(viewModel) {
@@ -176,7 +188,8 @@ fun LibraryRoute(
 
     LibraryScreen(
         uiState = uiState,
-        playerState = playerState,
+        playerState = stablePlayerSnapshot,
+        livePlayerStateFlow = viewModel.playerState,
         snackbarHostState = snackbarHostState,
         onOpenSettings = onOpenSettings,
         onClearPlayerError = viewModel::clearPlayerError,
@@ -379,6 +392,7 @@ fun LibraryScreen(
     onPickLocalVideo: () -> Unit = {},
     onClearPlayerError: () -> Unit = {},
     suppressPlaybackErrorSnackbar: Boolean = false,
+    livePlayerStateFlow: StateFlow<PlayerUiState>? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -436,12 +450,22 @@ fun LibraryScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            MiniPlayerBar(
-                playerState = playerState,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipNext = onSkipNext,
-                onOpenFullPlayer = onOpenFullPlayer,
-            )
+            if (livePlayerStateFlow != null) {
+                val liveState by livePlayerStateFlow.collectAsStateWithLifecycle()
+                MiniPlayerBar(
+                    playerState = liveState,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext,
+                    onOpenFullPlayer = onOpenFullPlayer,
+                )
+            } else {
+                MiniPlayerBar(
+                    playerState = playerState,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext,
+                    onOpenFullPlayer = onOpenFullPlayer,
+                )
+            }
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -768,6 +792,7 @@ internal fun TracksListContent(
         itemsIndexed(
             items = tracks,
             key = { _, track -> track.id },
+            contentType = { _, _ -> "track" },
         ) { index, track ->
             val itemModifier = if (useAnimateItem) {
                 Modifier.animateItem(
@@ -857,6 +882,7 @@ private fun FoldersContent(
         itemsIndexed(
             items = folders,
             key = { _, folder -> folder.path },
+            contentType = { _, _ -> "folder" },
         ) { index, folder ->
             Row(
                 modifier = Modifier
@@ -941,6 +967,7 @@ private fun PlaylistsContent(
                 itemsIndexed(
                     items = playlists,
                     key = { _, playlist -> playlist.id },
+                    contentType = { _, _ -> "playlist" },
                 ) { index, playlist ->
                     Row(
                         modifier = Modifier

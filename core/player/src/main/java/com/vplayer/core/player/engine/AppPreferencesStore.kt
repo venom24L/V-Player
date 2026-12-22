@@ -87,6 +87,10 @@ data class AppPreferences(
     val seekIntervalSeconds: Int = DEFAULT_SEEK_INTERVAL_SECONDS,
     val theme: AppThemePreferences = AppThemePreferences(),
     val onboardingPermissionsCompleted: Boolean = false,
+    val sortByKey: String = DEFAULT_SORT_BY_KEY,
+    val sortDirectionKey: String = DEFAULT_SORT_DIRECTION_KEY,
+    val selectedTabKey: String = DEFAULT_SELECTED_TAB_KEY,
+    val isShuffleEnabled: Boolean = false,
 ) {
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
@@ -95,6 +99,9 @@ data class AppPreferences(
         const val MIN_SEEK_INTERVAL_SECONDS = 1
         const val MAX_SEEK_INTERVAL_SECONDS = 600
         const val DEFAULT_SEEK_INTERVAL_SECONDS = 15
+        const val DEFAULT_SORT_BY_KEY = "NAME"
+        const val DEFAULT_SORT_DIRECTION_KEY = "ASC"
+        const val DEFAULT_SELECTED_TAB_KEY = "TRACKS"
 
         fun clampSeekIntervalSeconds(seconds: Int): Int =
             seconds.coerceIn(MIN_SEEK_INTERVAL_SECONDS, MAX_SEEK_INTERVAL_SECONDS)
@@ -150,6 +157,10 @@ class AppPreferencesStore @Inject constructor(
                         ?: AppThemePreferences.DEFAULT_DIM_PERCENT).coerceIn(0, 100),
                 ),
                 onboardingPermissionsCompleted = prefs[KEY_ONBOARDING_PERMISSIONS_COMPLETED] ?: false,
+                sortByKey = prefs[KEY_SORT_BY] ?: AppPreferences.DEFAULT_SORT_BY_KEY,
+                sortDirectionKey = prefs[KEY_SORT_DIRECTION] ?: AppPreferences.DEFAULT_SORT_DIRECTION_KEY,
+                selectedTabKey = prefs[KEY_SELECTED_TAB] ?: AppPreferences.DEFAULT_SELECTED_TAB_KEY,
+                isShuffleEnabled = prefs[KEY_IS_SHUFFLE_ENABLED] ?: false,
             )
         }
         .flowOn(ioDispatcher)
@@ -169,6 +180,25 @@ class AppPreferencesStore @Inject constructor(
     suspend fun setOnboardingPermissionsCompleted(completed: Boolean): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_ONBOARDING_PERMISSIONS_COMPLETED] = completed
+        }
+    }
+
+    suspend fun setSortOption(sortByKey: String, sortDirectionKey: String): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_SORT_BY] = sortByKey
+            prefs[KEY_SORT_DIRECTION] = sortDirectionKey
+        }
+    }
+
+    suspend fun setSelectedTabKey(tabKey: String): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_SELECTED_TAB] = tabKey
+        }
+    }
+
+    suspend fun setShuffleEnabled(enabled: Boolean): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_IS_SHUFFLE_ENABLED] = enabled
         }
     }
 
@@ -312,5 +342,9 @@ class AppPreferencesStore @Inject constructor(
         val KEY_THEME_BG_IMAGE_PATH = stringPreferencesKey("theme_bg_image_path")
         val KEY_THEME_BG_DIM_PERCENT = intPreferencesKey("theme_bg_dim_percent")
         val KEY_ONBOARDING_PERMISSIONS_COMPLETED = booleanPreferencesKey("onboarding_permissions_completed")
+        val KEY_SORT_BY = stringPreferencesKey("library_sort_by")
+        val KEY_SORT_DIRECTION = stringPreferencesKey("library_sort_direction")
+        val KEY_SELECTED_TAB = stringPreferencesKey("library_selected_tab")
+        val KEY_IS_SHUFFLE_ENABLED = booleanPreferencesKey("playback_shuffle_enabled")
     }
 }

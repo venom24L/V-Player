@@ -29,9 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -95,25 +98,42 @@ fun NothingDotGridBackground(
             dotColor
         }
         if (resolvedDotColor.alpha > 0.02f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val stepPx = dotSpacing.toPx()
-                val radiusPx = dotRadius.toPx()
-                if (stepPx <= 0f) return@Canvas
-
-                var y = stepPx / 2f
-                while (y < size.height) {
-                    var x = stepPx / 2f
-                    while (x < size.width) {
-                        drawCircle(
-                            color = resolvedDotColor,
-                            radius = radiusPx,
-                            center = Offset(x, y),
-                        )
-                        x += stepPx
-                    }
-                    y += stepPx
-                }
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val stepPx = dotSpacing.toPx()
+                        val diameterPx = (dotRadius.toPx() * 2f).coerceAtLeast(1f)
+                        val canvasWidth = size.width
+                        val canvasHeight = size.height
+                        val points = if (stepPx <= 0f) {
+                            emptyList()
+                        } else {
+                            buildList {
+                                var y = stepPx / 2f
+                                while (y < canvasHeight) {
+                                    var x = stepPx / 2f
+                                    while (x < canvasWidth) {
+                                        add(Offset(x, y))
+                                        x += stepPx
+                                    }
+                                    y += stepPx
+                                }
+                            }
+                        }
+                        onDrawBehind {
+                            if (points.isNotEmpty()) {
+                                drawPoints(
+                                    points = points,
+                                    pointMode = PointMode.Points,
+                                    color = resolvedDotColor,
+                                    strokeWidth = diameterPx,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                    },
+            )
         }
     }
 }

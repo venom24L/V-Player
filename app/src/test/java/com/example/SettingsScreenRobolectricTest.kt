@@ -65,7 +65,7 @@ class SettingsScreenRobolectricTest {
         composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
         composeRule.onNodeWithText("الإعدادات").assertIsDisplayed()
 
-        // All 6 compact rows are displayed simultaneously without scrolling
+        // All 7 compact rows are displayed simultaneously without scrolling
         val rowTags = listOf(
             "settings_theme_row",
             "settings_language_row",
@@ -73,6 +73,7 @@ class SettingsScreenRobolectricTest {
             "settings_recently_deleted_row",
             "settings_playback_row",
             "settings_playtime_row",
+            "settings_error_log_row",
         )
         rowTags.forEach { tag ->
             val node = composeRule.onNodeWithTag(tag)
@@ -106,6 +107,15 @@ class SettingsScreenRobolectricTest {
         composeRule.onNodeWithText("01:30:00").assertIsDisplayed()
         composeRule.onNodeWithText("01:00:00").assertIsDisplayed()
         composeRule.onNodeWithText("00:30:00").assertIsDisplayed()
+
+        // Back to hub, open Error Log sub-page, verify share & clear controls
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_error_log_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_subpage_error_log").assertIsDisplayed()
+        composeRule.onNodeWithTag("error_log_share_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("error_log_clear_button").assertIsDisplayed()
 
         // Back to hub then dismiss
         composeRule.onNodeWithTag("settings_back_button").performClick()

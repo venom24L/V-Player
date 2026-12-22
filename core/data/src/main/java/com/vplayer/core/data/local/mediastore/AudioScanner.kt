@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import com.vplayer.core.data.R as DataR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.TrackEntity
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -118,33 +119,54 @@ class AudioScanner @Inject constructor(
                         val displayName = safeString(c, displayNameIdx)
                             .substringBeforeLast('.')
                         val rawTitle = safeString(c, titleIdx)
+                        val rawArtist = safeString(c, artistIdx)
+                        val rawAlbum = safeString(c, albumIdx)
                         val unknownTitle = context.getString(DataR.string.fallback_unknown_title)
                         val unknownArtist = context.getString(DataR.string.fallback_unknown_artist)
-                        val title = sanitizeText(
-                            raw = rawTitle.ifBlank { displayName },
-                            fallback = unknownTitle,
+
+                        val contentUriObj = ContentUris.withAppendedId(collectionUri, id)
+                        val artistNeedsLookup = rawArtist != MediaStore.UNKNOWN_STRING &&
+                            rawArtist.isNotBlank() &&
+                            AudioTagEncodingFixer.needsRawTagLookup(rawArtist)
+                        val albumNeedsLookup = rawAlbum != MediaStore.UNKNOWN_STRING &&
+                            rawAlbum.isNotBlank() &&
+                            AudioTagEncodingFixer.needsRawTagLookup(rawAlbum)
+                        val titleNeedsLookup = AudioTagEncodingFixer.needsRawTagLookup(rawTitle)
+
+                        val rawId3 = if (titleNeedsLookup || artistNeedsLookup || albumNeedsLookup) {
+                            AudioTagEncodingFixer.readId3Tags(contentResolver, contentUriObj)
+                        } else {
+                            null
+                        }
+
+                        val title = AudioTagEncodingFixer.resolveCleanTag(
+                            mediaStoreValue = rawTitle,
+                            rawId3Value = rawId3?.title,
+                            fallback = displayName.ifBlank { unknownTitle },
                             maxLength = MAX_TITLE_LENGTH,
                         )
 
-                        val rawArtist = safeString(c, artistIdx)
                         val artist = if (rawArtist == MediaStore.UNKNOWN_STRING) {
                             unknownArtist
                         } else {
-                            sanitizeText(
-                                raw = rawArtist,
+                            AudioTagEncodingFixer.resolveCleanTag(
+                                mediaStoreValue = rawArtist,
+                                rawId3Value = rawId3?.artist,
                                 fallback = unknownArtist,
                                 maxLength = MAX_METADATA_LENGTH,
+                                unknownSentinel = MediaStore.UNKNOWN_STRING,
                             )
                         }
 
-                        val rawAlbum = safeString(c, albumIdx)
                         val album = if (rawAlbum == MediaStore.UNKNOWN_STRING) {
                             ""
                         } else {
-                            sanitizeText(
-                                raw = rawAlbum,
+                            AudioTagEncodingFixer.resolveCleanTag(
+                                mediaStoreValue = rawAlbum,
+                                rawId3Value = rawId3?.album,
                                 fallback = "",
                                 maxLength = MAX_METADATA_LENGTH,
+                                unknownSentinel = MediaStore.UNKNOWN_STRING,
                             )
                         }
 
@@ -199,8 +221,10 @@ class AudioScanner @Inject constructor(
             }
             AudioScanResult.Success(scanned)
         } catch (securityException: SecurityException) {
+            AppErrorLog.warn("AudioScanner", "SecurityException querying MediaStore", securityException)
             AudioScanResult.PermissionDenied
         } catch (throwable: Throwable) {
+            AppErrorLog.record("AudioScanner", "Unexpected AudioScanner failure", throwable)
             AudioScanResult.Failure(
                 message = throwable.localizedMessage ?: context.getString(DataR.string.error_audio_scan_unexpected),
                 cause = throwable,
