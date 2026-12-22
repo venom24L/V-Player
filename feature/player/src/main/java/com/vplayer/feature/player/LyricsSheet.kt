@@ -21,16 +21,20 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,7 +67,6 @@ import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import kotlinx.coroutines.delay
@@ -71,23 +74,26 @@ import kotlinx.coroutines.delay
 private const val AUTO_SCROLL_RESUME_DELAY_MS = 3_000L
 
 /**
- * Nothing OS synchronized lyrics BottomSheet:
- * - Active line: large crisp white text with a small Nothing red dot beside it.
- * - Previous & upcoming lines: muted (#4D4D4D).
- * - Smooth auto-scroll centered in the viewport; pauses automatically for 3 seconds on user scroll.
- * - Tap any synced line to seek immediately.
- * - Monospace empty state with SAF manual `.lrc` picker and folder access buttons.
+ * Simplified Nothing OS lyrics BottomSheet:
+ * - Empty state: strictly two buttons — "Upload file" (.lrc / .txt UTF-8) and "Paste lyrics".
+ * - Synced lyrics (timestamps detected): highlights active line with red dot, auto-scrolls smoothly
+ *   (pauses 3s on manual drag), and tap-to-seek.
+ * - Plain lyrics (no timestamps): clean, high-contrast manual-scroll text honoring UTF-8 & Arabic RTL.
+ * - Saved lyrics can be edited or deleted directly from the sheet header.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LyricsSheet(
     lyrics: List<LyricLine>,
+    rawLyricsText: String = "",
     isLoading: Boolean,
     currentPositionMs: Long,
     errorMessage: String? = null,
     onSeekTo: (Long) -> Unit,
-    onPickManualLrc: () -> Unit,
-    onGrantFolderAccess: () -> Unit,
+    onUploadFile: () -> Unit,
+    onSaveLyrics: (String) -> Unit,
+    onDeleteLyrics: () -> Unit,
+    onClearError: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -96,7 +102,11 @@ fun LyricsSheet(
 
     var autoScrollPaused by remember { mutableStateOf(false) }
     var lastUserScrollToken by remember { mutableLongStateOf(0L) }
+    var showEditorDialog by remember { mutableStateOf(false) }
+    var isEditingExisting by remember { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
 
+    val hasLyrics = lyrics.isNotEmpty()
     val hasSyncedLines = remember(lyrics) { lyrics.any { it.isSynced } }
     val activeIndex = remember(lyrics, currentPositionMs, hasSyncedLines) {
         if (!hasSyncedLines) {
@@ -106,16 +116,16 @@ fun LyricsSheet(
         }
     }
 
-    // Resume auto-scroll exactly 3 seconds after the user's most recent manual scroll.
-    LaunchedEffect(lastUserScrollToken) {
-        if (lastUserScrollToken > 0L) {
+    // Resume auto-scroll 3 seconds after the user's most recent manual scroll (synced mode only).
+    LaunchedEffect(lastUserScrollToken, hasSyncedLines) {
+        if (hasSyncedLines && lastUserScrollToken > 0L) {
             autoScrollPaused = true
             delay(AUTO_SCROLL_RESUME_DELAY_MS)
             autoScrollPaused = false
         }
     }
 
-    // Detect real user drag/fling scroll via NestedScrollSource.UserInput (never triggered by programmatic auto-scroll).
+    // Detect real user drag/fling scroll via NestedScrollSource.UserInput.
     val userScrollDetector = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -127,9 +137,9 @@ fun LyricsSheet(
         }
     }
 
-    // Smoothly center the currently active line inside the visible viewport.
-    LaunchedEffect(activeIndex, autoScrollPaused, lyrics.size, animationsEnabled) {
-        if (!autoScrollPaused && activeIndex in lyrics.indices) {
+    // Smoothly center the currently active line inside the visible viewport when synced.
+    LaunchedEffect(activeIndex, autoScrollPaused, hasSyncedLines, lyrics.size, animationsEnabled) {
+        if (hasSyncedLines && !autoScrollPaused && activeIndex in lyrics.indices) {
             val viewportHeight = listState.layoutInfo.viewportSize.height
             val estimatedHalfItem = listState.layoutInfo.visibleItemsInfo
                 .firstOrNull { it.index == activeIndex }
@@ -158,13 +168,13 @@ fun LyricsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 320.dp, max = 540.dp)
+                .heightIn(min = 320.dp, max = 560.dp)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
                 .testTag("lyrics_sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header with quick SAF pickers (manual .lrc file & persistent folder access)
+            // Clean header: shows Edit & Delete only when lyrics exist.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -173,13 +183,15 @@ fun LyricsSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(DsR.string.lyrics_title),
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            textDirection = TextDirection.ContentOrRtl,
+                        ),
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     if (autoScrollPaused && hasSyncedLines) {
                         Text(
                             text = stringResource(DsR.string.lyrics_auto_scroll_paused),
-                            style = VPlayerMonoDetailStyle.copy(
+                            style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                                 textDirection = TextDirection.ContentOrRtl,
                             ),
                             color = VPlayerThemeExtras.colors.textMuted,
@@ -188,26 +200,35 @@ fun LyricsSheet(
                     }
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NothingIconButton(
-                        icon = Icons.Rounded.CreateNewFolder,
-                        contentDescription = stringResource(DsR.string.lyrics_cd_grant_folder),
-                        visualSize = 40.dp,
-                        iconSize = 18.dp,
-                        onClick = onGrantFolderAccess,
-                        testTag = "lyrics_header_grant_folder",
-                    )
-                    NothingIconButton(
-                        icon = Icons.Rounded.Description,
-                        contentDescription = stringResource(DsR.string.lyrics_cd_pick_manual),
-                        visualSize = 40.dp,
-                        iconSize = 18.dp,
-                        onClick = onPickManualLrc,
-                        testTag = "lyrics_header_pick_manual",
-                    )
+                if (hasLyrics && !isLoading) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NothingIconButton(
+                            icon = Icons.Rounded.Edit,
+                            contentDescription = stringResource(DsR.string.lyrics_cd_edit),
+                            visualSize = 40.dp,
+                            iconSize = 18.dp,
+                            onClick = {
+                                onClearError()
+                                isEditingExisting = true
+                                showEditorDialog = true
+                            },
+                            testTag = "lyrics_edit_button",
+                        )
+                        NothingIconButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(DsR.string.lyrics_cd_delete),
+                            visualSize = 40.dp,
+                            iconSize = 18.dp,
+                            onClick = {
+                                onClearError()
+                                showDeleteConfirmDialog = true
+                            },
+                            testTag = "lyrics_delete_button",
+                        )
+                    }
                 }
             }
 
@@ -216,11 +237,13 @@ fun LyricsSheet(
             if (!errorMessage.isNullOrBlank()) {
                 Text(
                     text = errorMessage,
-                    style = VPlayerMonoDetailStyle.copy(
+                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("lyrics_error_message"),
                 )
             }
 
@@ -243,7 +266,7 @@ fun LyricsSheet(
                             )
                             Text(
                                 text = stringResource(DsR.string.lyrics_loading),
-                                style = VPlayerMonoDetailStyle.copy(
+                                style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                                     textDirection = TextDirection.ContentOrRtl,
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -252,10 +275,17 @@ fun LyricsSheet(
                     }
                 }
 
-                lyrics.isEmpty() -> {
+                !hasLyrics -> {
                     EmptyLyricsState(
-                        onPickManualLrc = onPickManualLrc,
-                        onGrantFolderAccess = onGrantFolderAccess,
+                        onUploadFile = {
+                            onClearError()
+                            onUploadFile()
+                        },
+                        onPasteLyrics = {
+                            onClearError()
+                            isEditingExisting = false
+                            showEditorDialog = true
+                        },
                     )
                 }
 
@@ -265,38 +295,130 @@ fun LyricsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .nestedScroll(userScrollDetector)
+                            .then(
+                                if (hasSyncedLines) {
+                                    Modifier.nestedScroll(userScrollDetector)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .testTag("lyrics_lazy_column"),
-                        contentPadding = PaddingValues(vertical = 80.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = if (hasSyncedLines) {
+                            PaddingValues(vertical = 80.dp)
+                        } else {
+                            PaddingValues(vertical = 12.dp)
+                        },
+                        verticalArrangement = Arrangement.spacedBy(if (hasSyncedLines) 14.dp else 10.dp),
                     ) {
                         itemsIndexed(
                             items = lyrics,
                             key = { index, line -> "${line.timeMs}_$index" },
                         ) { index, line ->
-                            val isActive = index == activeIndex
-                            LyricLineRow(
-                                line = line,
-                                isActive = isActive,
-                                onClick = {
-                                    if (line.isSynced) {
-                                        lastUserScrollToken = 0L
-                                        autoScrollPaused = false
-                                        onSeekTo(line.timeMs)
-                                    }
-                                },
-                                testTag = "lyric_line_$index",
-                            )
+                            if (hasSyncedLines) {
+                                val isActive = index == activeIndex
+                                SyncedLyricLineRow(
+                                    line = line,
+                                    isActive = isActive,
+                                    onClick = {
+                                        if (line.isSynced) {
+                                            lastUserScrollToken = 0L
+                                            autoScrollPaused = false
+                                            onSeekTo(line.timeMs)
+                                        }
+                                    },
+                                    testTag = "lyric_line_$index",
+                                )
+                            } else {
+                                PlainLyricLineRow(
+                                    text = line.text,
+                                    testTag = "lyric_line_$index",
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    if (showEditorDialog) {
+        val initialText = if (isEditingExisting) {
+            rawLyricsText.ifBlank { lyrics.joinToString("\n") { it.text } }
+        } else {
+            ""
+        }
+        LyricsEditorDialog(
+            title = stringResource(
+                if (isEditingExisting) {
+                    DsR.string.lyrics_editor_title_edit
+                } else {
+                    DsR.string.lyrics_editor_title_paste
+                },
+            ),
+            initialText = initialText,
+            onSave = { updatedText ->
+                showEditorDialog = false
+                lastUserScrollToken = 0L
+                autoScrollPaused = false
+                onSaveLyrics(updatedText)
+            },
+            onDismiss = { showEditorDialog = false },
+        )
+    }
+
+    if (showDeleteConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirmDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = stringResource(DsR.string.lyrics_delete_dialog_title),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        textDirection = TextDirection.ContentOrRtl,
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(DsR.string.lyrics_delete_dialog_message),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        textDirection = TextDirection.ContentOrRtl,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirmDialog = false
+                        onDeleteLyrics()
+                    },
+                    modifier = Modifier.testTag("lyrics_delete_confirm_button"),
+                ) {
+                    Text(
+                        text = stringResource(DsR.string.lyrics_delete_confirm),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirmDialog = false },
+                    modifier = Modifier.testTag("lyrics_delete_cancel_button"),
+                ) {
+                    Text(
+                        text = stringResource(DsR.string.ui_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun LyricLineRow(
+private fun SyncedLyricLineRow(
     line: LyricLine,
     isActive: Boolean,
     onClick: () -> Unit,
@@ -325,7 +447,7 @@ private fun LyricLineRow(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = lineAlphaState.value }
-            .clip(RoundedCornerShape(10.dp))
+            .clip(MaterialTheme.shapes.small)
             .clickable(enabled = line.isSynced, role = Role.Button, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 6.dp)
             .testTag(testTag),
@@ -351,15 +473,11 @@ private fun LyricLineRow(
             text = line.text,
             style = if (isActive) {
                 MaterialTheme.typography.headlineSmall.copy(
-                    fontSize = 21.sp,
-                    lineHeight = 30.sp,
                     fontWeight = FontWeight.Bold,
                     textDirection = TextDirection.ContentOrRtl,
                 )
             } else {
                 MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
                     textDirection = TextDirection.ContentOrRtl,
                 )
             },
@@ -371,7 +489,7 @@ private fun LyricLineRow(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = formatDurationMs(line.timeMs),
-                style = VPlayerMonoDetailStyle,
+                style = VPlayerThemeExtras.textStyles.monoDetail,
                 color = inactiveColor,
             )
         }
@@ -379,9 +497,27 @@ private fun LyricLineRow(
 }
 
 @Composable
+private fun PlainLyricLineRow(
+    text: String,
+    testTag: String,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            textDirection = TextDirection.ContentOrRtl,
+        ),
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag(testTag),
+    )
+}
+
+@Composable
 private fun EmptyLyricsState(
-    onPickManualLrc: () -> Unit,
-    onGrantFolderAccess: () -> Unit,
+    onUploadFile: () -> Unit,
+    onPasteLyrics: () -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -392,7 +528,7 @@ private fun EmptyLyricsState(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.background,
-            shape = RoundedCornerShape(16.dp),
+            shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -409,8 +545,7 @@ private fun EmptyLyricsState(
                 )
                 Text(
                     text = stringResource(DsR.string.lyrics_empty_title),
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 14.sp,
+                    style = MaterialTheme.typography.labelLarge.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onBackground,
@@ -418,9 +553,7 @@ private fun EmptyLyricsState(
                 )
                 Text(
                     text = stringResource(DsR.string.lyrics_empty_subtitle),
-                    style = VPlayerMonoDetailStyle.copy(
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                    style = VPlayerThemeExtras.textStyles.duration.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -430,21 +563,104 @@ private fun EmptyLyricsState(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 NothingPillTab(
-                    label = stringResource(DsR.string.lyrics_pick_manual_button),
+                    label = stringResource(DsR.string.lyrics_upload_file_button),
                     isSelected = true,
                     activeStyle = NothingPillTabActiveStyle.FILLED_WHITE,
-                    onClick = onPickManualLrc,
-                    testTag = "lyrics_pick_manual_button",
+                    onClick = onUploadFile,
+                    testTag = "lyrics_upload_file_button",
                 )
 
                 NothingPillTab(
-                    label = stringResource(DsR.string.lyrics_grant_folder_button),
+                    label = stringResource(DsR.string.lyrics_paste_button),
                     isSelected = true,
                     activeStyle = NothingPillTabActiveStyle.RED_OUTLINE,
-                    onClick = onGrantFolderAccess,
-                    testTag = "lyrics_grant_folder_button",
+                    onClick = onPasteLyrics,
+                    testTag = "lyrics_paste_button",
                 )
             }
         }
     }
+}
+
+@Composable
+private fun LyricsEditorDialog(
+    title: String,
+    initialText: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    val canSave = draft.trim().isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = {
+                    Text(
+                        text = stringResource(DsR.string.lyrics_editor_hint),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            textDirection = TextDirection.ContentOrRtl,
+                        ),
+                        color = VPlayerThemeExtras.colors.textMuted,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.onBackground,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedTextColor = MaterialTheme.colorScheme.onBackground,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onBackground,
+                    cursorColor = MaterialTheme.colorScheme.primary,
+                ),
+                minLines = 6,
+                maxLines = 12,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 160.dp, max = 320.dp)
+                    .testTag("lyrics_editor_input"),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(draft) },
+                enabled = canSave,
+                modifier = Modifier.testTag("lyrics_editor_save_button"),
+            ) {
+                Text(
+                    text = stringResource(DsR.string.ui_save),
+                    color = if (canSave) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        VPlayerThemeExtras.colors.textMuted
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("lyrics_editor_cancel_button"),
+            ) {
+                Text(
+                    text = stringResource(DsR.string.ui_cancel),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+    )
 }

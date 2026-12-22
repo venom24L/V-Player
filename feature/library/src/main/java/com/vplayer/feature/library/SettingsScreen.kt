@@ -1,9 +1,18 @@
 package com.vplayer.feature.library
 
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -35,10 +45,18 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,24 +74,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
@@ -82,13 +104,24 @@ import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
+import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import kotlinx.coroutines.launch
+
+/**
+ * Compact internal destinations inside [SettingsScreen].
+ * Theme and Recently Deleted open as dedicated full-screen routes from the hub.
+ */
+enum class SettingsSubPage {
+    HUB,
+    LANGUAGE,
+    FILES,
+    PLAYBACK,
+    PLAY_TIME,
+}
 
 /**
  * Stateful full-screen Settings destination connected to the shared [LibraryViewModel]
@@ -109,6 +142,7 @@ fun SettingsRoute(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var permissionRevision by remember { mutableStateOf(0) }
 
     val safFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -126,11 +160,44 @@ fun SettingsRoute(
         }
     }
 
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        permissionRevision++
+        viewModel.onPermissionResult(MediaPermissionHelper.hasAudioReadPermission(context))
+    }
+
+    val hasAudioPerm = remember(permissionRevision) {
+        MediaPermissionHelper.hasAudioReadPermission(context)
+    }
+    val hasVideoPerm = remember(permissionRevision) {
+        MediaPermissionHelper.hasVideoReadPermission(context)
+    }
+    val hasNotifPerm = remember(permissionRevision) {
+        MediaPermissionHelper.hasNotificationPermission(context)
+    }
+
     SettingsScreen(
         appPreferences = appPreferences,
         hiddenTracksCount = hiddenTracks.size,
         trashedTracksCount = trashedTracks.size,
         snackbarHostState = snackbarHostState,
+        hasAudioPermission = hasAudioPerm,
+        hasVideoPermission = hasVideoPerm,
+        hasNotificationPermission = hasNotifPerm,
+        onRequestMissingPermissions = {
+            val missing = MediaPermissionHelper.missingRuntimePermissions(context)
+            if (missing.isNotEmpty()) {
+                permissionsLauncher.launch(missing)
+            }
+        },
+        onOpenAppSettings = {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
+        },
         onSelectLayoutDirection = viewModel::setLayoutDirection,
         onSelectLanguage = viewModel::setLanguage,
         onOpenThemeSettings = onOpenThemeSettings,
@@ -152,12 +219,13 @@ fun SettingsRoute(
 }
 
 /**
- * Full-screen Nothing OS Settings destination divided into extensible sections.
- * Order:
- * 1. Layout direction (RTL default / LTR)
- * 2. Language (Arabic / English / System default)
- * 3. Play time statistics (Total = Music + Video, Music, Video)
- * 4. Library & Files (Short audio < 15s, Hidden files screen, Hidden system files via SAF)
+ * Compact Nothing OS Settings hub designed to fit all 6 rows on one phone screen without scrolling:
+ * - Theme (contains Layout direction, 16-color grid, HEX picker, corners, font scale, wallpaper)
+ * - Language
+ * - Files (short audio < 15s, hidden files, system hidden files + SAF folder, permissions)
+ * - Recently Deleted
+ * - Playback
+ * - Play Time
  */
 @Composable
 fun SettingsScreen(
@@ -165,6 +233,11 @@ fun SettingsScreen(
     hiddenTracksCount: Int = 0,
     trashedTracksCount: Int = 0,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    hasAudioPermission: Boolean = true,
+    hasVideoPermission: Boolean = true,
+    hasNotificationPermission: Boolean = true,
+    onRequestMissingPermissions: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
     onSelectLayoutDirection: (isRtl: Boolean) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onOpenThemeSettings: () -> Unit = {},
@@ -178,8 +251,26 @@ fun SettingsScreen(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onDismiss)
+    var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.HUB) }
     var showSeekIntervalDialog by remember { mutableStateOf(false) }
+    val animationsEnabled = LocalAnimationsEnabled.current
+
+    val handleBack: () -> Unit = {
+        if (activeSubPage != SettingsSubPage.HUB) {
+            activeSubPage = SettingsSubPage.HUB
+        } else {
+            onDismiss()
+        }
+    }
+    BackHandler(onBack = handleBack)
+
+    val headerTitleRes = when (activeSubPage) {
+        SettingsSubPage.HUB -> DsR.string.settings_title
+        SettingsSubPage.LANGUAGE -> DsR.string.settings_nav_language
+        SettingsSubPage.FILES -> DsR.string.settings_nav_files
+        SettingsSubPage.PLAYBACK -> DsR.string.settings_nav_playback
+        SettingsSubPage.PLAY_TIME -> DsR.string.settings_nav_playtime
+    }
 
     Scaffold(
         modifier = modifier
@@ -201,7 +292,7 @@ fun SettingsScreen(
                         ),
                     ),
             ) {
-                // Header with Back button
+                // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,14 +302,20 @@ fun SettingsScreen(
                 ) {
                     NothingIconButton(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(DsR.string.settings_cd_back),
+                        contentDescription = stringResource(
+                            if (activeSubPage == SettingsSubPage.HUB) {
+                                DsR.string.settings_cd_back
+                            } else {
+                                DsR.string.settings_cd_back_to_hub
+                            },
+                        ),
                         visualSize = 40.dp,
                         iconSize = 20.dp,
-                        onClick = onDismiss,
+                        onClick = handleBack,
                         testTag = "settings_back_button",
                     )
                     Text(
-                        text = stringResource(DsR.string.settings_title),
+                        text = stringResource(headerTitleRes),
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
@@ -228,316 +325,66 @@ fun SettingsScreen(
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                LazyColumn(
+                AnimatedContent(
+                    targetState = activeSubPage,
+                    transitionSpec = {
+                        if (!animationsEnabled) {
+                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        } else {
+                            val forward = targetState != SettingsSubPage.HUB
+                            (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { width ->
+                                if (forward) width / 8 else -width / 8
+                            }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { width ->
+                                if (forward) -width / 10 else width / 10
+                            })
+                        }
+                    },
+                    label = "settings_subpage",
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                        ),
+                ) { page ->
+                    when (page) {
+                        SettingsSubPage.HUB -> SettingsHubContent(
+                            onOpenTheme = onOpenThemeSettings,
+                            onOpenLanguage = { activeSubPage = SettingsSubPage.LANGUAGE },
+                            onOpenFiles = { activeSubPage = SettingsSubPage.FILES },
+                            onOpenRecentlyDeleted = onOpenRecentlyDeleted,
+                            onOpenPlayback = { activeSubPage = SettingsSubPage.PLAYBACK },
+                            onOpenPlayTime = { activeSubPage = SettingsSubPage.PLAY_TIME },
                         )
-                        .testTag("settings_list"),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 18.dp,
-                        bottom = 28.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    // Section 1: Display & Interface (Layout Direction, Language)
-                    item(key = "section_interface") {
-                        SettingsSection(
-                            title = stringResource(DsR.string.settings_section_interface),
-                            testTag = "settings_section_interface",
-                        ) {
-                            // 1. Layout direction (RTL / LTR)
-                            SettingsGroupCard(
-                                title = stringResource(DsR.string.settings_direction_label),
-                                subtitle = stringResource(DsR.string.settings_direction_subtitle),
-                                testTag = "settings_group_direction",
-                            ) {
-                                SettingsOptionRow(
-                                    label = stringResource(DsR.string.settings_direction_rtl),
-                                    badge = stringResource(DsR.string.settings_direction_rtl_badge),
-                                    isSelected = appPreferences.isRtl,
-                                    onClick = { onSelectLayoutDirection(true) },
-                                    testTag = "settings_direction_rtl",
-                                )
-                                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                                SettingsOptionRow(
-                                    label = stringResource(DsR.string.settings_direction_ltr),
-                                    badge = stringResource(DsR.string.settings_direction_ltr_badge),
-                                    isSelected = !appPreferences.isRtl,
-                                    onClick = { onSelectLayoutDirection(false) },
-                                    testTag = "settings_direction_ltr",
-                                )
-                            }
 
-                            // 2. Language (Arabic / English / System default)
-                            SettingsGroupCard(
-                                title = stringResource(DsR.string.settings_language_label),
-                                subtitle = stringResource(DsR.string.settings_language_subtitle),
-                                testTag = "settings_group_language",
-                            ) {
-                                SettingsOptionRow(
-                                    label = stringResource(DsR.string.settings_language_arabic),
-                                    badge = stringResource(DsR.string.settings_language_arabic_badge),
-                                    isSelected = appPreferences.language == AppLanguage.ARABIC,
-                                    onClick = { onSelectLanguage(AppLanguage.ARABIC) },
-                                    testTag = "settings_language_arabic",
-                                )
-                                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                                SettingsOptionRow(
-                                    label = stringResource(DsR.string.settings_language_english),
-                                    badge = stringResource(DsR.string.settings_language_english_badge),
-                                    isSelected = appPreferences.language == AppLanguage.ENGLISH,
-                                    onClick = { onSelectLanguage(AppLanguage.ENGLISH) },
-                                    testTag = "settings_language_english",
-                                )
-                                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                                SettingsOptionRow(
-                                    label = stringResource(DsR.string.settings_language_system),
-                                    badge = stringResource(DsR.string.settings_language_system_badge),
-                                    isSelected = appPreferences.language == AppLanguage.SYSTEM,
-                                    onClick = { onSelectLanguage(AppLanguage.SYSTEM) },
-                                    testTag = "settings_language_system",
-                                )
-                            }
-                        }
-                    }
+                        SettingsSubPage.LANGUAGE -> SettingsLanguagePage(
+                            appPreferences = appPreferences,
+                            onSelectLanguage = onSelectLanguage,
+                        )
 
-                    // Theme & Appearance section
-                    item(key = "section_theme") {
-                        SettingsSection(
-                            title = stringResource(DsR.string.settings_section_theme),
-                            testTag = "settings_section_theme",
-                        ) {
-                            SettingsGroupCard(
-                                title = stringResource(DsR.string.settings_theme_label),
-                                subtitle = stringResource(DsR.string.settings_theme_subtitle),
-                                testTag = "settings_group_theme",
-                            ) {
-                                SettingsNavRow(
-                                    icon = Icons.Rounded.Palette,
-                                    label = stringResource(DsR.string.settings_theme_label),
-                                    badge = stringResource(themePresetLabelRes(appPreferences.theme.presetId)),
-                                    onClick = onOpenThemeSettings,
-                                    testTag = "settings_theme_row",
-                                )
-                            }
-                        }
-                    }
+                        SettingsSubPage.FILES -> SettingsFilesPage(
+                            appPreferences = appPreferences,
+                            hiddenTracksCount = hiddenTracksCount,
+                            hasAudioPermission = hasAudioPermission,
+                            hasVideoPermission = hasVideoPermission,
+                            hasNotificationPermission = hasNotificationPermission,
+                            onToggleShortAudio = onToggleShortAudio,
+                            onOpenHiddenFiles = onOpenHiddenFiles,
+                            onToggleSystemHiddenFiles = onToggleSystemHiddenFiles,
+                            onPickSafFolder = onPickSafFolder,
+                            onRemoveSafFolder = onRemoveSafFolder,
+                            onRequestMissingPermissions = onRequestMissingPermissions,
+                            onOpenAppSettings = onOpenAppSettings,
+                        )
 
-                    // Playback section (Seek interval 1..600s)
-                    item(key = "section_playback") {
-                        SettingsSection(
-                            title = stringResource(DsR.string.settings_section_playback),
-                            testTag = "settings_section_playback",
-                        ) {
-                            SettingsGroupCard(
-                                title = stringResource(DsR.string.settings_seek_interval_label),
-                                subtitle = stringResource(DsR.string.settings_seek_interval_subtitle),
-                                testTag = "settings_group_seek_interval",
-                            ) {
-                                SettingsNavRow(
-                                    icon = Icons.Rounded.FastForward,
-                                    label = stringResource(DsR.string.settings_seek_interval_label),
-                                    badge = stringResource(
-                                        DsR.string.settings_seek_interval_badge_fmt,
-                                        appPreferences.seekIntervalSeconds,
-                                    ),
-                                    onClick = { showSeekIntervalDialog = true },
-                                    testTag = "settings_seek_interval_row",
-                                )
-                            }
-                        }
-                    }
+                        SettingsSubPage.PLAYBACK -> SettingsPlaybackPage(
+                            appPreferences = appPreferences,
+                            onEditSeekInterval = { showSeekIntervalDialog = true },
+                        )
 
-                    // Section 2: Statistics (Play Time)
-                    item(key = "section_stats") {
-                        SettingsSection(
-                            title = stringResource(DsR.string.settings_section_stats),
-                            testTag = "settings_section_stats",
-                        ) {
-                            // 3. Play time (Total, Music, Video)
-                            SettingsGroupCard(
-                                title = stringResource(DsR.string.settings_playtime_title),
-                                subtitle = stringResource(DsR.string.settings_playtime_subtitle),
-                                testTag = "settings_group_playtime",
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    PlayTimeStatRow(
-                                        label = stringResource(DsR.string.settings_playtime_total),
-                                        durationMs = appPreferences.totalPlayTimeMs,
-                                        isHighlighted = true,
-                                        testTag = "settings_playtime_total",
-                                    )
-                                    DottedDivider()
-                                    PlayTimeStatRow(
-                                        label = stringResource(DsR.string.settings_playtime_music),
-                                        durationMs = appPreferences.musicPlayTimeMs,
-                                        isHighlighted = false,
-                                        testTag = "settings_playtime_music",
-                                    )
-                                    PlayTimeStatRow(
-                                        label = stringResource(DsR.string.settings_playtime_video),
-                                        durationMs = appPreferences.videoPlayTimeMs,
-                                        isHighlighted = false,
-                                        testTag = "settings_playtime_video",
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Section 3: Library & Files (Short Audio, Hidden Files, System Hidden via SAF)
-                    item(key = "section_library_header") {
-                        SettingsSection(
-                            title = stringResource(DsR.string.settings_section_library),
-                            testTag = "settings_section_library",
-                        ) {}
-                    }
-
-                    item(key = "library_short_audio") {
-                        // 1. Show files shorter than 15 seconds (default off)
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.settings_short_audio_label),
-                            subtitle = stringResource(DsR.string.settings_short_audio_subtitle),
-                            testTag = "settings_group_short_audio",
-                        ) {
-                            SettingsSwitchRow(
-                                label = stringResource(DsR.string.settings_short_audio_label),
-                                checked = appPreferences.showShortAudio,
-                                onCheckedChange = onToggleShortAudio,
-                                testTag = "settings_short_audio_toggle",
-                            )
-                        }
-                    }
-
-                    item(key = "library_hidden_files") {
-                        // 2. Hidden files destination
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.settings_hidden_files_label),
-                            subtitle = stringResource(DsR.string.settings_hidden_files_subtitle),
-                            testTag = "settings_group_hidden_files",
-                        ) {
-                            SettingsNavRow(
-                                icon = Icons.Rounded.VisibilityOff,
-                                label = stringResource(DsR.string.settings_hidden_files_label),
-                                badge = stringResource(
-                                    DsR.string.settings_hidden_files_count_fmt,
-                                    hiddenTracksCount,
-                                ),
-                                onClick = onOpenHiddenFiles,
-                                testTag = "settings_hidden_files_row",
-                            )
-                        }
-                    }
-
-                    item(key = "library_recently_deleted") {
-                        // 3. Recently deleted (Trash) destination
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.settings_recently_deleted_label),
-                            subtitle = stringResource(DsR.string.settings_recently_deleted_subtitle),
-                            testTag = "settings_group_recently_deleted",
-                        ) {
-                            SettingsNavRow(
-                                icon = Icons.Rounded.DeleteOutline,
-                                label = stringResource(DsR.string.settings_recently_deleted_label),
-                                badge = stringResource(
-                                    DsR.string.settings_recently_deleted_count_fmt,
-                                    trashedTracksCount,
-                                ),
-                                onClick = onOpenRecentlyDeleted,
-                                testTag = "settings_recently_deleted_row",
-                            )
-                        }
-                    }
-
-                    item(key = "library_system_hidden") {
-                        // 3. Show hidden system files (.nomedia / dot-prefixed) via SAF
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.settings_system_hidden_label),
-                            subtitle = stringResource(DsR.string.settings_system_hidden_subtitle),
-                            testTag = "settings_group_system_hidden",
-                        ) {
-                            SettingsSwitchRow(
-                                label = stringResource(DsR.string.settings_system_hidden_label),
-                                checked = appPreferences.showSystemHiddenFiles,
-                                onCheckedChange = onToggleSystemHiddenFiles,
-                                testTag = "settings_system_hidden_toggle",
-                            )
-
-                            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = stringResource(
-                                            DsR.string.settings_saf_folders_count_fmt,
-                                            appPreferences.safHiddenTreeUris.size,
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-
-                                    Surface(
-                                        onClick = onPickSafFolder,
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.background,
-                                        border = BorderStroke(
-                                            width = 1.dp,
-                                            color = VPlayerThemeExtras.colors.accentRed,
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("settings_saf_pick_folder_button"),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.FolderOpen,
-                                                contentDescription = null,
-                                                tint = VPlayerThemeExtras.colors.accentRed,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Text(
-                                                text = stringResource(DsR.string.settings_saf_pick_folder),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                appPreferences.safHiddenTreeUris.sorted().forEach { uriString ->
-                                    SafFolderRow(
-                                        uriString = uriString,
-                                        onRemove = { onRemoveSafFolder(uriString) },
-                                    )
-                                }
-                            }
-                        }
+                        SettingsSubPage.PLAY_TIME -> SettingsPlayTimePage(
+                            appPreferences = appPreferences,
+                        )
                     }
                 }
             }
@@ -556,6 +403,519 @@ fun SettingsScreen(
     }
 }
 
+/**
+ * Single-screen compact hub: strictly 6 rows (60dp each), icon + short title + arrow.
+ * Zero subtitles, zero expanded controls, zero scrolling needed on handheld devices.
+ */
+@Composable
+private fun SettingsHubContent(
+    onOpenTheme: () -> Unit,
+    onOpenLanguage: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenRecentlyDeleted: () -> Unit,
+    onOpenPlayback: () -> Unit,
+    onOpenPlayTime: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .testTag("settings_list"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        NothingSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.Palette,
+                label = stringResource(DsR.string.settings_nav_theme),
+                onClick = onOpenTheme,
+                testTag = "settings_theme_row",
+            )
+            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.Language,
+                label = stringResource(DsR.string.settings_nav_language),
+                onClick = onOpenLanguage,
+                testTag = "settings_language_row",
+            )
+            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.FolderOpen,
+                label = stringResource(DsR.string.settings_nav_files),
+                onClick = onOpenFiles,
+                testTag = "settings_files_row",
+            )
+            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.DeleteOutline,
+                label = stringResource(DsR.string.settings_nav_recently_deleted),
+                onClick = onOpenRecentlyDeleted,
+                testTag = "settings_recently_deleted_row",
+            )
+            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.PlayCircleOutline,
+                label = stringResource(DsR.string.settings_nav_playback),
+                onClick = onOpenPlayback,
+                testTag = "settings_playback_row",
+            )
+            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsCompactHubRow(
+                icon = Icons.Rounded.Schedule,
+                label = stringResource(DsR.string.settings_nav_playtime),
+                onClick = onOpenPlayTime,
+                testTag = "settings_playtime_row",
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsCompactHubRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .testTag(testTag)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsLanguagePage(
+    appPreferences: AppPreferences,
+    onSelectLanguage: (AppLanguage) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_subpage_language"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_language_label),
+                subtitle = stringResource(DsR.string.settings_language_subtitle),
+                icon = Icons.Rounded.Translate,
+                testTag = "settings_group_language",
+            ) {
+                SettingsOptionRow(
+                    label = stringResource(DsR.string.settings_language_arabic),
+                    badge = stringResource(DsR.string.settings_language_arabic_badge),
+                    isSelected = appPreferences.language == AppLanguage.ARABIC,
+                    onClick = { onSelectLanguage(AppLanguage.ARABIC) },
+                    testTag = "settings_language_arabic",
+                )
+                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsOptionRow(
+                    label = stringResource(DsR.string.settings_language_english),
+                    badge = stringResource(DsR.string.settings_language_english_badge),
+                    isSelected = appPreferences.language == AppLanguage.ENGLISH,
+                    onClick = { onSelectLanguage(AppLanguage.ENGLISH) },
+                    testTag = "settings_language_english",
+                )
+                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsOptionRow(
+                    label = stringResource(DsR.string.settings_language_system),
+                    badge = stringResource(DsR.string.settings_language_system_badge),
+                    isSelected = appPreferences.language == AppLanguage.SYSTEM,
+                    onClick = { onSelectLanguage(AppLanguage.SYSTEM) },
+                    testTag = "settings_language_system",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsFilesPage(
+    appPreferences: AppPreferences,
+    hiddenTracksCount: Int,
+    hasAudioPermission: Boolean,
+    hasVideoPermission: Boolean,
+    hasNotificationPermission: Boolean,
+    onToggleShortAudio: (Boolean) -> Unit,
+    onOpenHiddenFiles: () -> Unit,
+    onToggleSystemHiddenFiles: (Boolean) -> Unit,
+    onPickSafFolder: () -> Unit,
+    onRemoveSafFolder: (String) -> Unit,
+    onRequestMissingPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    val allPermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_subpage_files"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(key = "short_audio") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_short_audio_label),
+                subtitle = stringResource(DsR.string.settings_short_audio_subtitle),
+                icon = Icons.Rounded.Timer,
+                testTag = "settings_group_short_audio",
+            ) {
+                SettingsSwitchRow(
+                    label = stringResource(DsR.string.settings_short_audio_label),
+                    checked = appPreferences.showShortAudio,
+                    onCheckedChange = onToggleShortAudio,
+                    testTag = "settings_short_audio_toggle",
+                )
+            }
+        }
+
+        item(key = "hidden_files") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_hidden_files_label),
+                subtitle = stringResource(DsR.string.settings_hidden_files_subtitle),
+                icon = Icons.Rounded.VisibilityOff,
+                testTag = "settings_group_hidden_files",
+            ) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    label = stringResource(DsR.string.settings_hidden_files_label),
+                    badge = pluralStringResource(
+                        DsR.plurals.files_count,
+                        hiddenTracksCount,
+                        hiddenTracksCount,
+                    ),
+                    onClick = onOpenHiddenFiles,
+                    testTag = "settings_hidden_files_row",
+                )
+            }
+        }
+
+        item(key = "system_hidden") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_system_hidden_label),
+                subtitle = stringResource(DsR.string.settings_system_hidden_subtitle),
+                icon = Icons.Rounded.FolderOpen,
+                testTag = "settings_group_system_hidden",
+            ) {
+                SettingsSwitchRow(
+                    label = stringResource(DsR.string.settings_system_hidden_label),
+                    checked = appPreferences.showSystemHiddenFiles,
+                    onCheckedChange = onToggleSystemHiddenFiles,
+                    testTag = "settings_system_hidden_toggle",
+                )
+
+                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = pluralStringResource(
+                                DsR.plurals.folders_count,
+                                appPreferences.safHiddenTreeUris.size,
+                                appPreferences.safHiddenTreeUris.size,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+
+                        Surface(
+                            onClick = onPickSafFolder,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_saf_pick_folder_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(DsR.string.settings_saf_pick_folder),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    appPreferences.safHiddenTreeUris.sorted().forEach { uriString ->
+                        SafFolderRow(
+                            uriString = uriString,
+                            onRemove = { onRemoveSafFolder(uriString) },
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "permissions_status") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_permissions_title),
+                subtitle = stringResource(DsR.string.settings_permissions_subtitle),
+                icon = Icons.Rounded.Security,
+                testTag = "settings_group_permissions",
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PermissionStatusLine(
+                        icon = Icons.Rounded.LibraryMusic,
+                        label = stringResource(DsR.string.welcome_perm_audio_title),
+                        granted = hasAudioPermission,
+                    )
+                    PermissionStatusLine(
+                        icon = Icons.Rounded.VideoLibrary,
+                        label = stringResource(DsR.string.welcome_perm_video_title),
+                        granted = hasVideoPermission,
+                    )
+                    PermissionStatusLine(
+                        icon = Icons.Rounded.NotificationsActive,
+                        label = stringResource(DsR.string.welcome_perm_notif_title),
+                        granted = hasNotificationPermission,
+                    )
+
+                    if (allPermissionsGranted) {
+                        Text(
+                            text = stringResource(DsR.string.settings_permissions_all_ok),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                onClick = onRequestMissingPermissions,
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_permissions_retry_button"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(DsR.string.settings_permissions_missing_btn),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = onOpenAppSettings,
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_permissions_open_app_settings"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(DsR.string.settings_permissions_open_settings),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusLine(
+    icon: ImageVector,
+    label: String,
+    granted: Boolean,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        NothingStatusDot(
+            isActive = granted,
+            contentDescription = null,
+            size = 7.dp,
+        )
+        Text(
+            text = stringResource(
+                if (granted) DsR.string.welcome_status_granted else DsR.string.welcome_status_needed,
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (granted) {
+                VPlayerThemeExtras.colors.readableAccentOnSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsPlaybackPage(
+    appPreferences: AppPreferences,
+    onEditSeekInterval: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_subpage_playback"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_seek_interval_label),
+                subtitle = stringResource(DsR.string.settings_seek_interval_subtitle),
+                icon = Icons.Rounded.FastForward,
+                testTag = "settings_group_seek_interval",
+            ) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.FastForward,
+                    label = stringResource(DsR.string.settings_seek_interval_label),
+                    badge = pluralStringResource(
+                        DsR.plurals.seconds_count,
+                        appPreferences.seekIntervalSeconds,
+                        appPreferences.seekIntervalSeconds,
+                    ),
+                    onClick = onEditSeekInterval,
+                    testTag = "settings_seek_interval_row",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPlayTimePage(
+    appPreferences: AppPreferences,
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_subpage_playtime"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_playtime_title),
+                subtitle = stringResource(DsR.string.settings_playtime_subtitle),
+                icon = Icons.Rounded.Schedule,
+                testTag = "settings_group_playtime",
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PlayTimeStatRow(
+                        label = stringResource(DsR.string.settings_playtime_total),
+                        durationMs = appPreferences.totalPlayTimeMs,
+                        isHighlighted = true,
+                        testTag = "settings_playtime_total",
+                    )
+                    DottedDivider()
+                    PlayTimeStatRow(
+                        label = stringResource(DsR.string.settings_playtime_music),
+                        durationMs = appPreferences.musicPlayTimeMs,
+                        isHighlighted = false,
+                        testTag = "settings_playtime_music",
+                    )
+                    PlayTimeStatRow(
+                        label = stringResource(DsR.string.settings_playtime_video),
+                        durationMs = appPreferences.videoPlayTimeMs,
+                        isHighlighted = false,
+                        testTag = "settings_playtime_video",
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun SeekIntervalDialog(
     initialSeconds: Int,
@@ -569,12 +929,13 @@ fun SeekIntervalDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.testTag("settings_seek_interval_dialog"),
         title = {
             Text(
                 text = stringResource(DsR.string.settings_seek_interval_dialog_title),
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         },
         text = {
@@ -603,7 +964,7 @@ fun SeekIntervalDialog(
                 Text(
                     text = stringResource(DsR.string.ui_save),
                     color = if (parsed != null) {
-                        VPlayerThemeExtras.colors.accentRed
+                        VPlayerThemeExtras.colors.readableAccentOnSurface
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                     },
@@ -638,7 +999,7 @@ fun SeekIntervalDialogCard(
             Text(
                 text = stringResource(DsR.string.settings_seek_interval_dialog_title),
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             SeekIntervalInputBody(
                 rawText = rawText,
@@ -665,7 +1026,7 @@ fun SeekIntervalDialogCard(
                     Text(
                         text = stringResource(DsR.string.ui_save),
                         color = if (parsed != null) {
-                            VPlayerThemeExtras.colors.accentRed
+                            VPlayerThemeExtras.colors.readableAccentOnSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         },
@@ -736,7 +1097,7 @@ fun SettingsSection(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = VPlayerThemeExtras.colors.onBackgroundVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -746,12 +1107,13 @@ fun SettingsSection(
 }
 
 /**
- * Bordered OLED card grouping a single setting's header, description, and controls.
+ * Bordered themed card grouping a single setting's header, description, and controls.
  */
 @Composable
 fun SettingsGroupCard(
     title: String,
     subtitle: String? = null,
+    icon: ImageVector? = null,
     modifier: Modifier = Modifier,
     testTag: String = "settings_group_card",
     content: @Composable ColumnScope.() -> Unit,
@@ -767,11 +1129,24 @@ fun SettingsGroupCard(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -786,7 +1161,7 @@ fun SettingsGroupCard(
 }
 
 /**
- * Accessible selectable radio row enforcing a minimum 52.dp touch target and Nothing OS dot marker.
+ * Accessible selectable radio row enforcing a minimum 52.dp touch target and themed dot marker.
  */
 @Composable
 fun SettingsOptionRow(
@@ -801,16 +1176,15 @@ fun SettingsOptionRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
+            .testTag(testTag)
             .semantics {
                 this.selected = isSelected
                 this.role = Role.RadioButton
             }
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .testTag(testTag),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Radio indicator ring with red dot when selected
         Box(
             modifier = Modifier
                 .size(20.dp)
@@ -825,7 +1199,7 @@ fun SettingsOptionRow(
                 border = BorderStroke(
                     width = 1.dp,
                     color = if (isSelected) {
-                        VPlayerThemeExtras.colors.accentRed
+                        MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.outline
                     },
@@ -837,7 +1211,7 @@ fun SettingsOptionRow(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(VPlayerThemeExtras.colors.accentRed),
+                                .background(MaterialTheme.colorScheme.primary),
                         )
                     }
                 }
@@ -850,7 +1224,7 @@ fun SettingsOptionRow(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
             color = if (isSelected) {
-                MaterialTheme.colorScheme.onBackground
+                MaterialTheme.colorScheme.onSurface
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
@@ -867,7 +1241,7 @@ fun SettingsOptionRow(
             border = BorderStroke(
                 width = 1.dp,
                 color = if (isSelected) {
-                    VPlayerThemeExtras.colors.accentRed
+                    MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.outline
                 },
@@ -875,11 +1249,11 @@ fun SettingsOptionRow(
         ) {
             Text(
                 text = badge,
-                style = VPlayerMonoDetailStyle,
+                style = VPlayerThemeExtras.textStyles.monoDetail,
                 color = if (isSelected) {
                     MaterialTheme.colorScheme.onBackground
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    VPlayerThemeExtras.colors.onBackgroundVariant
                 },
                 maxLines = 1,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -906,7 +1280,7 @@ private fun PlayTimeStatRow(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = if (isHighlighted) {
-                MaterialTheme.colorScheme.onBackground
+                MaterialTheme.colorScheme.onSurface
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
@@ -915,11 +1289,11 @@ private fun PlayTimeStatRow(
         )
         Text(
             text = formatPlayTimeMs(durationMs),
-            style = VPlayerDurationTextStyle,
+            style = VPlayerThemeExtras.textStyles.duration,
             color = if (isHighlighted) {
-                VPlayerThemeExtras.colors.accentRed
+                VPlayerThemeExtras.colors.readableAccentOnSurface
             } else {
-                MaterialTheme.colorScheme.onBackground
+                MaterialTheme.colorScheme.onSurface
             },
             maxLines = 1,
         )
@@ -945,7 +1319,7 @@ private fun SettingsSwitchRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -955,8 +1329,8 @@ private fun SettingsSwitchRow(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag),
             colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onBackground,
-                checkedTrackColor = VPlayerThemeExtras.colors.accentRed,
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
                 uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 uncheckedTrackColor = MaterialTheme.colorScheme.background,
                 uncheckedBorderColor = MaterialTheme.colorScheme.outline,
@@ -992,7 +1366,7 @@ private fun SettingsNavRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1004,7 +1378,7 @@ private fun SettingsNavRow(
         ) {
             Text(
                 text = badge,
-                style = VPlayerMonoDetailStyle,
+                style = VPlayerThemeExtras.textStyles.monoDetail,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 modifier = Modifier
@@ -1051,7 +1425,7 @@ private fun SafFolderRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1070,35 +1444,12 @@ private fun SafFolderRow(
     }
 }
 
-@Preview(name = "SettingsScreen - RTL Arabic", showBackground = true, backgroundColor = 0xFF000000)
+@Preview(name = "SettingsScreen - Compact Hub RTL", showBackground = true, backgroundColor = 0xFF000000)
 @Composable
 private fun SettingsScreenRtlPreview() {
     VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
         SettingsScreen(
-            appPreferences = AppPreferences(
-                isRtl = true,
-                language = AppLanguage.ARABIC,
-                musicPlayTimeMs = 5_432_000L,
-                videoPlayTimeMs = 1_234_000L,
-            ),
-            onSelectLayoutDirection = {},
-            onSelectLanguage = {},
-            onDismiss = {},
-        )
-    }
-}
-
-@Preview(name = "SettingsScreen - LTR English", showBackground = true, backgroundColor = 0xFF000000)
-@Composable
-private fun SettingsScreenLtrPreview() {
-    VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
-        SettingsScreen(
-            appPreferences = AppPreferences(
-                isRtl = false,
-                language = AppLanguage.ENGLISH,
-                musicPlayTimeMs = 5_432_000L,
-                videoPlayTimeMs = 1_234_000L,
-            ),
+            appPreferences = AppPreferences(isRtl = true, language = AppLanguage.ARABIC),
             onSelectLayoutDirection = {},
             onSelectLanguage = {},
             onDismiss = {},

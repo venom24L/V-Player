@@ -2,4 +2,7 @@
 <resources>
     <string name="notif_seek_back_label_fmt">-%1$ds</string>
     <string name="notif_seek_forward_label_fmt">+%1$ds</string>
+    <string name="notif_repeat_label_fmt">Repeat: %1$s</string>
+    <string name="notif_shuffle_on">Shuffle: On</string>
+    <string name="notif_shuffle_off">Shuffle: Off</string>
 </resources>

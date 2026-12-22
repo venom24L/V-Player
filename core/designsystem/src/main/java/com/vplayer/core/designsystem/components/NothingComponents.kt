@@ -44,7 +44,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.ThemeBackgroundCache
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -254,12 +253,12 @@ fun NothingTrackRow(
                 )
                 Text(
                     text = "·",
-                    style = VPlayerDurationTextStyle,
+                    style = VPlayerThemeExtras.textStyles.duration,
                     color = VPlayerThemeExtras.colors.textMuted,
                 )
                 Text(
                     text = formatDurationMs(durationMs),
-                    style = VPlayerDurationTextStyle,
+                    style = VPlayerThemeExtras.textStyles.duration,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )

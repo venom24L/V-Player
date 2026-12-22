@@ -86,6 +86,7 @@ data class AppPreferences(
     val safHiddenTreeUris: Set<String> = emptySet(),
     val seekIntervalSeconds: Int = DEFAULT_SEEK_INTERVAL_SECONDS,
     val theme: AppThemePreferences = AppThemePreferences(),
+    val onboardingPermissionsCompleted: Boolean = false,
 ) {
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
@@ -148,6 +149,7 @@ class AppPreferencesStore @Inject constructor(
                     backgroundDimPercent = (prefs[KEY_THEME_BG_DIM_PERCENT]
                         ?: AppThemePreferences.DEFAULT_DIM_PERCENT).coerceIn(0, 100),
                 ),
+                onboardingPermissionsCompleted = prefs[KEY_ONBOARDING_PERMISSIONS_COMPLETED] ?: false,
             )
         }
         .flowOn(ioDispatcher)
@@ -161,6 +163,12 @@ class AppPreferencesStore @Inject constructor(
     suspend fun setLanguage(language: AppLanguage): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_LANGUAGE] = language.storageKey
+        }
+    }
+
+    suspend fun setOnboardingPermissionsCompleted(completed: Boolean): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_ONBOARDING_PERMISSIONS_COMPLETED] = completed
         }
     }
 
@@ -303,5 +311,6 @@ class AppPreferencesStore @Inject constructor(
         val KEY_THEME_FONT_SCALE = floatPreferencesKey("theme_font_scale")
         val KEY_THEME_BG_IMAGE_PATH = stringPreferencesKey("theme_bg_image_path")
         val KEY_THEME_BG_DIM_PERCENT = intPreferencesKey("theme_bg_dim_percent")
+        val KEY_ONBOARDING_PERMISSIONS_COMPLETED = booleanPreferencesKey("onboarding_permissions_completed")
     }
 }

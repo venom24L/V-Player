@@ -20,9 +20,57 @@ object MediaPermissionHelper {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
+    fun requiredVideoReadPermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    fun requiredNotificationPermission(): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            null
+        }
+
+    /**
+     * All runtime permissions requested together on the first-launch welcome screen.
+     * Special permissions (SAF document trees, WRITE_SETTINGS) are strictly requested on demand.
+     */
+    fun requiredRuntimePermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
+                Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+
     fun hasAudioReadPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(
             context,
             requiredAudioReadPermission(),
         ) == PackageManager.PERMISSION_GRANTED
+
+    fun hasVideoReadPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            requiredVideoReadPermission(),
+        ) == PackageManager.PERMISSION_GRANTED
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        val perm = requiredNotificationPermission() ?: return true
+        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun missingRuntimePermissions(context: Context): Array<String> =
+        requiredRuntimePermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+
+    fun hasAllRuntimePermissions(context: Context): Boolean =
+        missingRuntimePermissions(context).isEmpty()
 }

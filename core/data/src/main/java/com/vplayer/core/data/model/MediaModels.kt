@@ -69,6 +69,17 @@ data class MediaTrack(
     val isTrashed: Boolean = false,
     val trashedAtMs: Long? = null,
     val trashExpiresAtMs: Long? = null,
+    val lastPlayedAtMs: Long = 0L,
+    val skipCount: Int = 0,
+)
+
+/**
+ * Lightweight projection used by SmartShuffle to avoid loading full track rows.
+ */
+data class TrackShuffleStats(
+    val id: Long,
+    val lastPlayedAtMs: Long = 0L,
+    val skipCount: Int = 0,
 )
 
 /**

@@ -183,7 +183,11 @@ class PlayerBehaviorAndSeekIntervalTest {
         var expectedBadge = ""
         composeRule.setContent {
             VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
-                expectedBadge = LocalContext.current.getString(DsR.string.settings_seek_interval_badge_fmt, 30)
+                expectedBadge = LocalContext.current.resources.getQuantityString(
+                    DsR.plurals.seconds_count,
+                    30,
+                    30,
+                )
                 SettingsScreen(
                     appPreferences = AppPreferences(
                         isRtl = true,
@@ -198,8 +202,9 @@ class PlayerBehaviorAndSeekIntervalTest {
             }
         }
 
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_seek_interval_row"))
+        composeRule.onNodeWithTag("settings_playback_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_seek_interval_row").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_seek_interval_row_badge", useUnmergedTree = true)
             .assertTextEquals(expectedBadge)
     }

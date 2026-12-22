@@ -1,6 +1,9 @@
 package com.vplayer.core.data.repository
 
 import android.content.ContentResolver
+import android.content.Context
+import com.vplayer.core.data.R as DataR
+import dagger.hilt.android.qualifiers.ApplicationContext
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +14,8 @@ import com.vplayer.core.data.local.db.PlaylistEntity
 import com.vplayer.core.data.local.db.PlaylistTrackCrossRef
 import com.vplayer.core.data.local.db.TrackDao
 import com.vplayer.core.data.local.db.TrackEntity
+import com.vplayer.core.data.local.db.TrackLyricsDao
+import com.vplayer.core.data.local.db.TrackLyricsEntity
 import com.vplayer.core.data.local.db.toDomain
 import com.vplayer.core.data.local.mediastore.AudioScanResult
 import com.vplayer.core.data.local.mediastore.AudioScanner
@@ -107,6 +112,12 @@ interface MediaLibraryRepository {
     suspend fun getLastPlayedPosition(trackId: Long): Long
     suspend fun updateLastPlayedPosition(trackId: Long, positionMs: Long)
     suspend fun incrementPlayCount(trackId: Long)
+    suspend fun recordTrackPlayed(trackId: Long, playedAtMs: Long = System.currentTimeMillis()) {
+        incrementPlayCount(trackId)
+    }
+    suspend fun incrementSkipCount(trackId: Long) {}
+    suspend fun getTrackShuffleStats(trackIds: List<Long>): Map<Long, com.vplayer.core.data.model.TrackShuffleStats> =
+        emptyMap()
     suspend fun recordPlaybackProgress(trackId: Long, positionMs: Long, incrementPlayCount: Boolean)
     suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
     suspend fun createPlaylist(name: String): Long
@@ -114,12 +125,18 @@ interface MediaLibraryRepository {
     suspend fun deletePlaylist(playlistId: Long)
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long, position: Int)
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+
+    suspend fun getTrackLyrics(trackId: Long): String? = null
+    suspend fun saveTrackLyrics(trackId: Long, content: String) {}
+    suspend fun deleteTrackLyrics(trackId: Long) {}
 }
 
 @Singleton
 class LocalMediaLibraryRepository @Inject constructor(
+    @param:ApplicationContext private val context: Context,
     private val trackDao: TrackDao,
     private val playlistDao: PlaylistDao,
+    private val trackLyricsDao: TrackLyricsDao,
     private val audioScanner: AudioScanner,
     private val safHiddenAudioScanner: SafHiddenAudioScanner,
     private val contentResolver: ContentResolver,
@@ -406,7 +423,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                         LibrarySyncResult.Success(syncedTrackCount = scanResult.tracks.size)
                     } catch (throwable: Throwable) {
                         LibrarySyncResult.Error(
-                            message = throwable.localizedMessage ?: "تعذّرت مزامنة قاعدة البيانات المحلية",
+                            message = throwable.localizedMessage ?: context.getString(DataR.string.error_db_sync_failed),
                             cause = throwable,
                         )
                     }
@@ -460,7 +477,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                         }
                     } catch (throwable: Throwable) {
                         LibrarySyncResult.Error(
-                            message = throwable.localizedMessage ?: "تعذّرت مزامنة المجلدات المخفية",
+                            message = throwable.localizedMessage ?: context.getString(DataR.string.error_saf_sync_failed),
                             cause = throwable,
                         )
                     }
@@ -592,6 +609,30 @@ class LocalMediaLibraryRepository @Inject constructor(
             trackDao.incrementPlayCount(trackId)
         }
 
+    override suspend fun recordTrackPlayed(trackId: Long, playedAtMs: Long) =
+        withContext(ioDispatcher) {
+            trackDao.recordTrackPlayed(trackId, playedAtMs)
+        }
+
+    override suspend fun incrementSkipCount(trackId: Long) =
+        withContext(ioDispatcher) {
+            trackDao.incrementSkipCount(trackId)
+        }
+
+    override suspend fun getTrackShuffleStats(
+        trackIds: List<Long>,
+    ): Map<Long, com.vplayer.core.data.model.TrackShuffleStats> =
+        withContext(ioDispatcher) {
+            if (trackIds.isEmpty()) return@withContext emptyMap()
+            val result = HashMap<Long, com.vplayer.core.data.model.TrackShuffleStats>(trackIds.size)
+            trackIds.chunked(900).forEach { chunk ->
+                trackDao.getTrackShuffleStatsByIds(chunk).forEach { stats ->
+                    result[stats.id] = stats
+                }
+            }
+            result
+        }
+
     override suspend fun recordPlaybackProgress(
         trackId: Long,
         positionMs: Long,
@@ -639,6 +680,27 @@ class LocalMediaLibraryRepository @Inject constructor(
     override suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) =
         withContext(ioDispatcher) {
             playlistDao.removeTrackFromPlaylist(playlistId, trackId)
+        }
+
+    override suspend fun getTrackLyrics(trackId: Long): String? =
+        withContext(ioDispatcher) {
+            trackLyricsDao.getLyrics(trackId)
+        }
+
+    override suspend fun saveTrackLyrics(trackId: Long, content: String) =
+        withContext(ioDispatcher) {
+            trackLyricsDao.upsertLyrics(
+                TrackLyricsEntity(
+                    trackId = trackId,
+                    content = content.removePrefix("\uFEFF"),
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+
+    override suspend fun deleteTrackLyrics(trackId: Long) =
+        withContext(ioDispatcher) {
+            trackLyricsDao.deleteLyrics(trackId)
         }
 
     /**

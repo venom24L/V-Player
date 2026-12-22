@@ -39,8 +39,13 @@ class PlayerViewModel @Inject constructor(
     private val lyricsPreferencesStore: LyricsPreferencesStore,
 ) : ViewModel() {
 
+    private data class LyricsBundle(
+        val lines: List<LyricLine> = emptyList(),
+        val rawText: String = "",
+    )
+
     private val audioDetailsFlow = MutableStateFlow(TrackAudioDetails())
-    private val lyricsFlow = MutableStateFlow<List<LyricLine>>(emptyList())
+    private val lyricsBundleFlow = MutableStateFlow(LyricsBundle())
     private val isLyricsLoadingFlow = MutableStateFlow(false)
     private val lyricsErrorFlow = MutableStateFlow<String?>(null)
     private val isHalftoneEnabledFlow = MutableStateFlow(true)
@@ -53,7 +58,7 @@ class PlayerViewModel @Inject constructor(
                 .collect { track ->
                     if (track == null) {
                         audioDetailsFlow.value = TrackAudioDetails()
-                        lyricsFlow.value = emptyList()
+                        lyricsBundleFlow.value = LyricsBundle()
                         lyricsErrorFlow.value = null
                         isLyricsLoadingFlow.value = false
                     } else {
@@ -70,20 +75,46 @@ class PlayerViewModel @Inject constructor(
     private suspend fun loadLyricsInternal(track: MediaTrack) {
         isLyricsLoadingFlow.value = true
         lyricsErrorFlow.value = null
+
+        // 1. Prefer lyrics saved directly inside the app's Room DB for this track.
+        val savedRaw = mediaLibraryRepository.getTrackLyrics(track.id)?.removePrefix("\uFEFF")
+        if (!savedRaw.isNullOrBlank()) {
+            val parsedSaved = LrcParser.parse(savedRaw)
+            if (parsedSaved.isNotEmpty()) {
+                lyricsBundleFlow.value = LyricsBundle(lines = parsedSaved, rawText = savedRaw)
+                isLyricsLoadingFlow.value = false
+                return
+            }
+        }
+
+        // 2. If the user explicitly deleted lyrics for this track, don't auto-reload embedded/sidecar files.
+        if (lyricsPreferencesStore.isLyricsDismissed(track.id)) {
+            lyricsBundleFlow.value = LyricsBundle()
+            isLyricsLoadingFlow.value = false
+            return
+        }
+
+        // 3. Legacy fallback: manual URI, SAF folders, direct folder, or embedded audio tags.
         val manualUri = lyricsPreferencesStore.getManualLrcUri(track.id)
         val safFolders = lyricsPreferencesStore.getSafFolderUris()
-        lyricsFlow.value = LrcParser.loadLyricsForTrack(
+        val loaded = LrcParser.loadLyricsTextForTrack(
             context = appContext,
             track = track,
             manualLrcUri = manualUri,
             safFolderUris = safFolders,
         )
+        lyricsBundleFlow.value = if (loaded != null) {
+            LyricsBundle(lines = loaded.lines, rawText = loaded.rawText)
+        } else {
+            LyricsBundle()
+        }
         isLyricsLoadingFlow.value = false
     }
 
     private data class ExtraUiState(
         val audioDetails: TrackAudioDetails,
         val lyricsLines: List<LyricLine>,
+        val rawLyricsText: String,
         val isLyricsLoading: Boolean,
         val lyricsErrorMessage: String?,
         val isHalftoneEnabled: Boolean,
@@ -91,12 +122,19 @@ class PlayerViewModel @Inject constructor(
 
     private val extrasFlow = combine(
         audioDetailsFlow,
-        lyricsFlow,
+        lyricsBundleFlow,
         isLyricsLoadingFlow,
         lyricsErrorFlow,
         isHalftoneEnabledFlow,
-    ) { details, lyrics, lyricsLoading, lyricsError, halftone ->
-        ExtraUiState(details, lyrics, lyricsLoading, lyricsError, halftone)
+    ) { details, lyricsBundle, lyricsLoading, lyricsError, halftone ->
+        ExtraUiState(
+            audioDetails = details,
+            lyricsLines = lyricsBundle.lines,
+            rawLyricsText = lyricsBundle.rawText,
+            isLyricsLoading = lyricsLoading,
+            lyricsErrorMessage = lyricsError,
+            isHalftoneEnabled = halftone,
+        )
     }
 
     val uiState: StateFlow<PlayerScreenUiState> = combine(
@@ -111,6 +149,7 @@ class PlayerViewModel @Inject constructor(
             sleepTimerState = sleepTimerState,
             audioDetails = extras.audioDetails,
             lyricsLines = extras.lyricsLines,
+            rawLyricsText = extras.rawLyricsText,
             isLyricsLoading = extras.isLyricsLoading,
             lyricsErrorMessage = extras.lyricsErrorMessage,
             isHalftoneEnabled = extras.isHalftoneEnabled,
@@ -121,21 +160,63 @@ class PlayerViewModel @Inject constructor(
         initialValue = PlayerScreenUiState(),
     )
 
-    // SAF lyrics selection & persistent folder grants
-    fun onManualLrcPicked(uri: Uri) {
+    // In-app lyrics import (.lrc / .txt UTF-8), paste/edit, and delete
+    fun onManualLrcPicked(uri: Uri) = onLyricsFilePicked(uri)
+
+    fun onLyricsFilePicked(uri: Uri) {
         val currentTrack = playerController.uiState.value.currentTrack ?: return
         viewModelScope.launch {
             isLyricsLoadingFlow.value = true
             lyricsErrorFlow.value = null
-            val parsed = LrcParser.readAndParseUri(appContext, uri)
-            if (parsed.isNotEmpty()) {
-                lyricsPreferencesStore.saveManualLrcUri(currentTrack.id, uri)
-                lyricsFlow.value = parsed
+            val loaded = LrcParser.readAndParseTextUri(appContext, uri)
+            if (loaded != null) {
+                mediaLibraryRepository.saveTrackLyrics(currentTrack.id, loaded.rawText)
+                lyricsPreferencesStore.setLyricsDismissed(currentTrack.id, false)
+                lyricsPreferencesStore.removeManualLrcUri(currentTrack.id)
+                lyricsBundleFlow.value = LyricsBundle(lines = loaded.lines, rawText = loaded.rawText)
             } else {
                 lyricsErrorFlow.value = appContext.getString(DsR.string.lyrics_pick_failed)
             }
             isLyricsLoadingFlow.value = false
         }
+    }
+
+    fun savePastedOrEditedLyrics(rawText: String) {
+        val currentTrack = playerController.uiState.value.currentTrack ?: return
+        val cleaned = rawText.removePrefix("\uFEFF").trim()
+        if (cleaned.isEmpty()) {
+            lyricsErrorFlow.value = appContext.getString(DsR.string.lyrics_empty_input_error)
+            return
+        }
+        val parsed = LrcParser.parse(cleaned)
+        if (parsed.isEmpty()) {
+            lyricsErrorFlow.value = appContext.getString(DsR.string.lyrics_empty_input_error)
+            return
+        }
+        viewModelScope.launch {
+            isLyricsLoadingFlow.value = true
+            lyricsErrorFlow.value = null
+            mediaLibraryRepository.saveTrackLyrics(currentTrack.id, cleaned)
+            lyricsPreferencesStore.setLyricsDismissed(currentTrack.id, false)
+            lyricsPreferencesStore.removeManualLrcUri(currentTrack.id)
+            lyricsBundleFlow.value = LyricsBundle(lines = parsed, rawText = cleaned)
+            isLyricsLoadingFlow.value = false
+        }
+    }
+
+    fun deleteLyrics() {
+        val currentTrack = playerController.uiState.value.currentTrack ?: return
+        viewModelScope.launch {
+            mediaLibraryRepository.deleteTrackLyrics(currentTrack.id)
+            lyricsPreferencesStore.removeManualLrcUri(currentTrack.id)
+            lyricsPreferencesStore.setLyricsDismissed(currentTrack.id, true)
+            lyricsBundleFlow.value = LyricsBundle()
+            lyricsErrorFlow.value = null
+        }
+    }
+
+    fun clearLyricsError() {
+        lyricsErrorFlow.value = null
     }
 
     fun onLyricsFolderGranted(treeUri: Uri) {
@@ -157,7 +238,12 @@ class PlayerViewModel @Inject constructor(
     fun skipToNext() = playerController.skipToNext()
     fun skipToPrevious() = playerController.skipToPrevious()
     fun toggleShuffle() = playerController.toggleShuffle()
+    fun setShuffleEnabled(enabled: Boolean) = playerController.setShuffleEnabled(enabled)
     fun setRepeatMode(mode: RepeatModeState) = playerController.setRepeatMode(mode)
+    fun setTrackRepeatCount(count: Int) = playerController.setTrackRepeatCount(count)
+    fun incrementTrackRepeatCount() = playerController.incrementTrackRepeatCount()
+    fun decrementTrackRepeatCount() = playerController.decrementTrackRepeatCount()
+    fun cycleTrackRepeatCount() = playerController.cycleTrackRepeatCount()
     fun setPlaybackSpeed(speed: Float) = playerController.setPlaybackSpeed(speed)
 
     // Queue management

@@ -23,10 +23,19 @@ data class LyricLine(
 )
 
 /**
+ * Parsed lyric lines together with the original raw UTF-8 text so the user can edit saved lyrics
+ * without losing timestamps, metadata tags, or formatting.
+ */
+data class LoadedLyrics(
+    val rawText: String,
+    val lines: List<LyricLine>,
+)
+
+/**
  * Lightweight, UTF-8-aware local lyrics resolver and LRC parser.
  *
  * Lookup order (executed strictly on [Dispatchers.IO]):
- * 1. User-selected manual `.lrc` file URI persisted for this track.
+ * 1. User-selected manual `.lrc` / `.txt` file URI persisted for this track (legacy fallback).
  * 2. Matching `<audioBaseName>.lrc` inside persisted Storage Access Framework (SAF) folders.
  * 3. Legacy direct `File` lookup beside the track folder (for API <= 29 / accessible paths).
  * 4. Embedded lyrics tags inside the audio file (MP3 ID3v2 `USLT` / FLAC Vorbis `LYRICS`).
@@ -41,7 +50,7 @@ object LrcParser {
     private val METADATA_TAG_REGEX = Regex("""^\[[a-zA-Z]+:.*]$""")
 
     /**
-     * Parses raw UTF-8 LRC content into a sorted list of [LyricLine].
+     * Parses raw UTF-8 LRC or plain text content into a list of [LyricLine].
      * - Strips optional UTF-8 BOM.
      * - Supports `[offset:±ms]` (positive values advance lyrics earlier, negative values delay them).
      * - Supports multiple timestamps on a single line (e.g. `[00:12.00][01:05.50]Chorus`).
@@ -104,12 +113,24 @@ object LrcParser {
         track: MediaTrack,
         manualLrcUri: String?,
         safFolderUris: Set<String>,
-    ): List<LyricLine> = withContext(Dispatchers.IO) {
-        // 1. User-selected manual .lrc file URI persisted for this track
+    ): List<LyricLine> = loadLyricsTextForTrack(context, track, manualLrcUri, safFolderUris)?.lines.orEmpty()
+
+    /**
+     * Resolves local lyrics along with the raw UTF-8 text so it can be edited and saved inside the app.
+     */
+    suspend fun loadLyricsTextForTrack(
+        context: Context,
+        track: MediaTrack,
+        manualLrcUri: String?,
+        safFolderUris: Set<String>,
+    ): LoadedLyrics? = withContext(Dispatchers.IO) {
+        // 1. User-selected legacy manual .lrc/.txt file URI
         if (!manualLrcUri.isNullOrBlank()) {
-            val manualText = readUtf8TextBounded(context, Uri.parse(manualLrcUri))
+            val manualText = readUtf8TextBounded(context, Uri.parse(manualLrcUri))?.removePrefix("\uFEFF")
             val parsedManual = manualText?.let(::parse).orEmpty()
-            if (parsedManual.isNotEmpty()) return@withContext parsedManual
+            if (manualText != null && parsedManual.isNotEmpty()) {
+                return@withContext LoadedLyrics(rawText = manualText, lines = parsedManual)
+            }
         }
 
         val candidateBaseNames = resolveAudioBaseNames(context, track)
@@ -118,38 +139,83 @@ object LrcParser {
         for (folderUriStr in safFolderUris) {
             val treeUri = runCatching { Uri.parse(folderUriStr) }.getOrNull() ?: continue
             val matchedLrcUri = findMatchingLrcUriInTree(context, treeUri, candidateBaseNames) ?: continue
-            val rawText = readUtf8TextBounded(context, matchedLrcUri)
+            val rawText = readUtf8TextBounded(context, matchedLrcUri)?.removePrefix("\uFEFF")
             val parsed = rawText?.let(::parse).orEmpty()
-            if (parsed.isNotEmpty()) return@withContext parsed
+            if (rawText != null && parsed.isNotEmpty()) {
+                return@withContext LoadedLyrics(rawText = rawText, lines = parsed)
+            }
         }
 
         // 3. Direct File fallback (Android <= 10 or app-accessible storage)
-        val directLyrics = loadFromDirectFolder(track, candidateBaseNames)
-        if (directLyrics.isNotEmpty()) return@withContext directLyrics
+        val directLyrics = loadTextFromDirectFolder(track, candidateBaseNames)
+        if (directLyrics != null) return@withContext directLyrics
 
         // 4. Embedded lyrics tag inside audio file (ID3v2 USLT / FLAC Vorbis LYRICS)
         val audioUri = runCatching { Uri.parse(track.contentUri) }.getOrNull()
         if (audioUri != null && track.contentUri.isNotBlank()) {
             val embeddedText = runCatching {
                 context.contentResolver.openInputStream(audioUri)?.use(::extractEmbeddedLyrics)
-            }.getOrNull()
+            }.getOrNull()?.removePrefix("\uFEFF")
             if (!embeddedText.isNullOrBlank()) {
                 val parsedEmbedded = parse(embeddedText)
-                if (parsedEmbedded.isNotEmpty()) return@withContext parsedEmbedded
+                if (parsedEmbedded.isNotEmpty()) {
+                    return@withContext LoadedLyrics(rawText = embeddedText, lines = parsedEmbedded)
+                }
             }
         }
 
-        emptyList()
+        null
     }
 
     /**
-     * Reads and parses a user-selected `.lrc` document URI on [Dispatchers.IO].
+     * Reads and parses a user-selected `.lrc` or `.txt` document URI on [Dispatchers.IO].
      */
     suspend fun readAndParseUri(context: Context, uri: Uri): List<LyricLine> =
+        readAndParseTextUri(context, uri)?.lines.orEmpty()
+
+    /**
+     * Reads and validates a user-selected `.lrc` or `.txt` file as UTF-8, returning both the raw text
+     * and parsed lines (or null if unsupported, binary, unreadable, or blank).
+     */
+    suspend fun readAndParseTextUri(context: Context, uri: Uri): LoadedLyrics? =
         withContext(Dispatchers.IO) {
-            val text = readUtf8TextBounded(context, uri) ?: return@withContext emptyList()
-            parse(text)
+            val displayName = queryDisplayName(context, uri)
+            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            if (!isSupportedLyricsFile(displayName = displayName, mimeType = mimeType)) {
+                return@withContext null
+            }
+            val text = readUtf8TextBounded(context, uri)?.removePrefix("\uFEFF") ?: return@withContext null
+            if (text.isBlank() || '\u0000' in text) return@withContext null
+            val parsed = parse(text)
+            if (parsed.isEmpty()) return@withContext null
+            LoadedLyrics(rawText = text, lines = parsed)
         }
+
+    internal fun isSupportedLyricsFile(displayName: String?, mimeType: String?): Boolean {
+        val trimmedName = displayName?.trim().orEmpty()
+        if (trimmedName.contains('.')) {
+            val ext = trimmedName.substringAfterLast('.').lowercase()
+            if (ext.isNotEmpty()) {
+                return ext == "lrc" || ext == "txt"
+            }
+        }
+        val normalizedMime = mimeType?.lowercase().orEmpty()
+        return normalizedMime.isEmpty() ||
+            normalizedMime.startsWith("text/") ||
+            normalizedMime == "application/octet-stream"
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
 
     private fun resolveAudioBaseNames(context: Context, track: MediaTrack): Set<String> {
         val names = linkedSetOf<String>()
@@ -206,11 +272,11 @@ object LrcParser {
         }.getOrNull()
     }
 
-    private fun loadFromDirectFolder(
+    private fun loadTextFromDirectFolder(
         track: MediaTrack,
         baseNames: Set<String>,
-    ): List<LyricLine> {
-        if (track.folderPath.isBlank() || baseNames.isEmpty()) return emptyList()
+    ): LoadedLyrics? {
+        if (track.folderPath.isBlank() || baseNames.isEmpty()) return null
         val candidateDirs = buildList {
             val directDir = File(track.folderPath)
             if (directDir.isDirectory) add(directDir)
@@ -223,13 +289,15 @@ object LrcParser {
             for (baseName in baseNames) {
                 val lrcFile = File(dir, "$baseName.lrc")
                 if (lrcFile.isFile && lrcFile.canRead() && lrcFile.length() in 1..MAX_LRC_BYTES.toLong()) {
-                    val raw = runCatching { lrcFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+                    val raw = runCatching { lrcFile.readText(Charsets.UTF_8) }.getOrNull()
+                        ?.removePrefix("\uFEFF")
+                        .orEmpty()
                     val parsed = parse(raw)
-                    if (parsed.isNotEmpty()) return parsed
+                    if (parsed.isNotEmpty()) return LoadedLyrics(rawText = raw, lines = parsed)
                 }
             }
         }
-        return emptyList()
+        return null
     }
 
     private fun readUtf8TextBounded(context: Context, uri: Uri): String? = runCatching {

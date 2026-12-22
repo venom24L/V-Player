@@ -99,7 +99,7 @@ import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
+import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -881,12 +881,8 @@ private fun FoldersContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = stringResource(
-                            DsR.string.lib_folder_meta_fmt,
-                            folder.trackCount,
-                            formatDurationMs(folder.totalDurationMs),
-                        ),
-                        style = VPlayerDurationTextStyle,
+                        text = "${pluralStringResource(DsR.plurals.tracks_count, folder.trackCount, folder.trackCount)} · ${formatDurationMs(folder.totalDurationMs)}",
+                        style = VPlayerThemeExtras.textStyles.duration,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -968,7 +964,7 @@ private fun PlaylistsContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = stringResource(DsR.string.lib_playlist_count_fmt, playlist.trackCount),
+                                text = pluralStringResource(DsR.plurals.tracks_count, playlist.trackCount, playlist.trackCount),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -2,4 +2,7 @@
 <resources>
     <string name="notif_seek_back_label_fmt">-%1$d ث</string>
     <string name="notif_seek_forward_label_fmt">+%1$d ث</string>
+    <string name="notif_repeat_label_fmt">تكرار: %1$s</string>
+    <string name="notif_shuffle_on">عشوائي: مفعّل</string>
+    <string name="notif_shuffle_off">عشوائي: متوقف</string>
 </resources>

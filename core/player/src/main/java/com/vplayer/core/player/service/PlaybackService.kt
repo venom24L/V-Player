@@ -21,6 +21,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -42,10 +43,14 @@ import com.vplayer.core.player.engine.PlayTimeDelta
 import com.vplayer.core.player.engine.PlayTimeTracker
 import com.vplayer.core.player.engine.PlaybackResumePolicy
 import com.vplayer.core.player.engine.PlaybackTuningMath
+import com.vplayer.core.player.engine.ShuffleTrack
 import com.vplayer.core.player.engine.SleepTimerManager
+import com.vplayer.core.player.engine.SmartShuffle
+import com.vplayer.core.player.engine.TrackRepeatController
 import com.vplayer.core.player.engine.TransportNavigationAction
 import com.vplayer.core.player.engine.TransportNavigationResolver
 import com.vplayer.core.player.model.RepeatModeState
+import kotlin.random.Random
 import com.vplayer.core.player.widget.PlaybackWidgetUpdater
 import com.vplayer.core.player.widget.WidgetColdStartResolver
 import com.vplayer.core.player.widget.WidgetPlaybackSnapshot
@@ -109,16 +114,22 @@ class PlaybackService : MediaSessionService() {
     lateinit var ioDispatcher: CoroutineDispatcher
 
     private var mediaSession: MediaSession? = null
+    private var exoPlayerInstance: ExoPlayer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var shutdownPersister: PlaybackShutdownPersister
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
     private var autoSaveJob: Job? = null
+    private var shuffleJob: Job? = null
 
     private var activeTrackId: Long? = null
     private var activeTrackDurationMs: Long = 0L
     private var lastKnownPositionMs: Long = 0L
     private var countedPlayForTrackId: Long? = null
     private var lastPublishedSnapshot: WidgetPlaybackSnapshot? = null
+    private val trackRepeatController = TrackRepeatController()
+    private var lastShuffleTrackId: Long? = null
+    private var activeShuffleOrder: IntArray = IntArray(0)
+    private var lastQueueSignature: List<Long> = emptyList()
 
     @Volatile
     private var currentSeekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS
@@ -141,18 +152,30 @@ class PlaybackService : MediaSessionService() {
             .setSeekForwardIncrementMs(currentSeekIntervalSeconds * 1_000L)
             .build()
             .also { player ->
+                // Default to REPEAT_MODE_ALL so Sequential and Shuffle queues wrap seamlessly from start.
+                player.repeatMode = Player.REPEAT_MODE_ALL
                 player.addListener(playbackListener)
+                exoPlayerInstance = player
             }
 
         val forwardingPlayer = SeekIntervalForwardingPlayer(
             player = exoPlayer,
             seekIntervalMsProvider = { currentSeekIntervalSeconds * 1_000L },
+            onSkipNext = { executeOrderAwareSkipNext(exoPlayer, overrideRepeatMode = RepeatModeState.ALL) },
+            onSkipPrevious = { executeOrderAwareSkipPrevious(exoPlayer, overrideRepeatMode = RepeatModeState.ALL) },
         )
 
         mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setCallback(mediaSessionCallback)
-            .setCustomLayout(buildSeekCustomLayout(currentSeekIntervalSeconds, currentLanguage))
+            .setCustomLayout(
+                buildNotificationCustomLayout(
+                    repeatCount = trackRepeatController.count,
+                    isShuffleEnabled = exoPlayer.shuffleModeEnabled,
+                    language = currentLanguage,
+                ),
+            )
             .build()
+        publishRepeatCountToSession()
 
         // Bind sleep timer callbacks strictly on the Main thread.
         sleepTimerManager.bindPlayerCallbacks(
@@ -190,7 +213,7 @@ class PlaybackService : MediaSessionService() {
                     val intervalChanged = currentSeekIntervalSeconds != clamped
                     currentSeekIntervalSeconds = clamped
                     currentLanguage = language
-                    mediaSession?.setCustomLayout(buildSeekCustomLayout(clamped, language))
+                    updateNotificationCustomLayout()
                     if (intervalChanged) {
                         val updatedSnapshot = withContext(ioDispatcher) {
                             runCatching { widgetPlaybackStore.saveSeekIntervalSeconds(clamped) }.getOrNull()
@@ -272,6 +295,9 @@ class PlaybackService : MediaSessionService() {
 
         sleepTimerManager.unbindPlayerCallbacks()
         equalizerManager.release()
+        shuffleJob?.cancel()
+        shuffleJob = null
+        exoPlayerInstance = null
         mediaSession?.run {
             this.player.removeListener(playbackListener)
             this.player.release()
@@ -329,6 +355,22 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            updateNotificationCustomLayout()
+            val exo = exoPlayerInstance ?: return
+            if (shuffleModeEnabled) {
+                scheduleSmartShuffle(
+                    exoPlayer = exo,
+                    currentTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull(),
+                    lastPlayedInPreviousCycleId = lastShuffleTrackId,
+                )
+            } else {
+                shuffleJob?.cancel()
+                activeShuffleOrder = IntArray(0)
+                publishShuffleOrderToSession(IntArray(0))
+            }
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -375,12 +417,37 @@ class PlaybackService : MediaSessionService() {
             lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
             countedPlayForTrackId = null
 
-            // Respect End-of-Track sleep timer before advancing to the next queue item.
+            val newTrackId = mediaItem?.mediaId?.toLongOrNull()
+            val switchedToDifferentTrack = newTrackId != null &&
+                previousTrackId != null &&
+                newTrackId != previousTrackId
+
+            // Respect End-of-Track sleep timer before advancing or repeating.
             if (completedNaturally && sleepTimerManager.onTrackEnded()) {
                 return
             }
 
-            val newTrackId = mediaItem?.mediaId?.toLongOrNull()
+            // Per-track repeat counter runs strictly inside PlaybackService so it works with screen off.
+            when (reason) {
+                Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
+                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                -> {
+                    trackRepeatController.onTrackCompletedNaturally()
+                    applyTrackRepeatMode(player)
+                    publishRepeatCountToSession()
+                }
+
+                Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+                -> {
+                    if (switchedToDifferentTrack) {
+                        trackRepeatController.onManualTrackSelected()
+                        applyTrackRepeatMode(player)
+                        publishRepeatCountToSession()
+                    }
+                }
+            }
+
             if (newTrackId != null &&
                 reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
                 reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
@@ -388,10 +455,178 @@ class PlaybackService : MediaSessionService() {
                 resolveAndApplyAutoResume(newTrackId)
             }
 
+            // Recompute SmartShuffle on playlist changes or when wrapping into a new shuffle cycle.
+            val exo = exoPlayerInstance
+            if (exo != null && exo.shuffleModeEnabled) {
+                val queueIds = snapshotMediaIds(exo)
+                val queueChanged = queueIds != lastQueueSignature
+                val wrappedCycle = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    previousTrackId != null &&
+                    previousTrackId == lastShuffleTrackId
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && queueChanged) {
+                    scheduleSmartShuffle(
+                        exoPlayer = exo,
+                        currentTrackId = newTrackId,
+                        lastPlayedInPreviousCycleId = lastShuffleTrackId,
+                    )
+                } else if (wrappedCycle) {
+                    scheduleSmartShuffle(
+                        exoPlayer = exo,
+                        currentTrackId = newTrackId,
+                        lastPlayedInPreviousCycleId = previousTrackId,
+                    )
+                }
+            }
+
             if (player.isPlaying) {
                 incrementPlayCountOnceForCurrentTrack()
             }
             publishWidgetSnapshotIfChanged(player)
+        }
+    }
+
+    private fun applyTrackRepeatMode(player: Player) {
+        val targetMode = if (trackRepeatController.shouldRepeatCurrentTrack) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_ALL
+        }
+        if (player.repeatMode != targetMode) {
+            player.repeatMode = targetMode
+        }
+    }
+
+    private fun publishRepeatCountToSession() {
+        val session = mediaSession ?: return
+        val updatedExtras = Bundle(session.sessionExtras).apply {
+            putInt(EXTRA_REPEAT_COUNT, trackRepeatController.count)
+        }
+        session.setSessionExtras(updatedExtras)
+        updateNotificationCustomLayout()
+    }
+
+    private fun updateNotificationCustomLayout() {
+        val session = mediaSession ?: return
+        session.setCustomLayout(
+            buildNotificationCustomLayout(
+                repeatCount = trackRepeatController.count,
+                isShuffleEnabled = session.player.shuffleModeEnabled,
+                language = currentLanguage,
+            ),
+        )
+    }
+
+    private fun resetTrackRepeatAndSync(player: Player) {
+        trackRepeatController.onManualTrackSelected()
+        applyTrackRepeatMode(player)
+        publishRepeatCountToSession()
+    }
+
+    private fun publishShuffleOrderToSession(order: IntArray) {
+        val session = mediaSession ?: return
+        val updatedExtras = Bundle(session.sessionExtras).apply {
+            if (order.isEmpty() || order.size > MAX_EXTRAS_SHUFFLE_ORDER_SIZE) {
+                remove(EXTRA_SHUFFLE_ORDER)
+            } else {
+                putIntArray(EXTRA_SHUFFLE_ORDER, order)
+            }
+        }
+        session.setSessionExtras(updatedExtras)
+    }
+
+    private fun snapshotMediaIds(player: Player): List<Long> {
+        val count = player.mediaItemCount
+        if (count == 0) return emptyList()
+        val ids = ArrayList<Long>(count)
+        for (i in 0 until count) {
+            ids.add(player.getMediaItemAt(i).mediaId.toLongOrNull() ?: (-1L - i))
+        }
+        return ids
+    }
+
+    /**
+     * Computes a complete [SmartShuffle] order on [Dispatchers.Default] using persisted
+     * `lastPlayedAtMs` and `skipCount` stats, then applies it on the Main thread via
+     * `ExoPlayer.setShuffleOrder(DefaultShuffleOrder(...))`.
+     */
+    @OptIn(UnstableApi::class)
+    private fun scheduleSmartShuffle(
+        exoPlayer: ExoPlayer,
+        currentTrackId: Long?,
+        lastPlayedInPreviousCycleId: Long?,
+    ) {
+        val count = exoPlayer.mediaItemCount
+        if (count == 0) {
+            activeShuffleOrder = IntArray(0)
+            lastQueueSignature = emptyList()
+            publishShuffleOrderToSession(IntArray(0))
+            return
+        }
+
+        val snapshotIds = ArrayList<Long>(count)
+        val snapshotTracks = ArrayList<ShuffleTrack>(count)
+        for (i in 0 until count) {
+            val item = exoPlayer.getMediaItemAt(i)
+            val id = item.mediaId.toLongOrNull() ?: (-1L - i)
+            snapshotIds.add(id)
+            snapshotTracks.add(
+                ShuffleTrack(
+                    id = id,
+                    artist = item.mediaMetadata.artist?.toString().orEmpty(),
+                    album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+                ),
+            )
+        }
+        lastQueueSignature = snapshotIds
+
+        shuffleJob?.cancel()
+        shuffleJob = serviceScope.launch {
+            val realIds = snapshotIds.filter { it >= 0L }
+            val statsById = withContext(ioDispatcher) {
+                runCatching { mediaLibraryRepository.getTrackShuffleStats(realIds) }
+                    .getOrDefault(emptyMap())
+            }
+            val seed = Random.nextLong()
+            val computedOrder = withContext(Dispatchers.Default) {
+                val enrichedTracks = snapshotTracks.map { track ->
+                    val stats = statsById[track.id]
+                    if (stats != null) {
+                        track.copy(
+                            lastPlayedAtMs = stats.lastPlayedAtMs,
+                            skipCount = stats.skipCount,
+                        )
+                    } else {
+                        track
+                    }
+                }
+                SmartShuffle.computeOrder(
+                    tracks = enrichedTracks,
+                    currentTrackId = currentTrackId,
+                    lastPlayedInPreviousCycleId = lastPlayedInPreviousCycleId,
+                    random = Random(seed),
+                )
+            }
+
+            // Apply strictly on the Main thread only if queue still matches snapshot.
+            val currentExo = exoPlayerInstance ?: return@launch
+            if (!currentExo.shuffleModeEnabled) return@launch
+            if (snapshotMediaIds(currentExo) != snapshotIds) return@launch
+            if (computedOrder.size != currentExo.mediaItemCount) return@launch
+
+            currentExo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(computedOrder, seed))
+            activeShuffleOrder = computedOrder
+            lastShuffleTrackId = snapshotIds.getOrNull(computedOrder.last())
+            publishShuffleOrderToSession(computedOrder)
+        }
+    }
+
+    private fun recordSkipIfEarly(trackId: Long?, positionMs: Long) {
+        if (trackId != null && positionMs in 0L until SmartShuffle.EARLY_SKIP_THRESHOLD_MS) {
+            serviceScope.launch(ioDispatcher) {
+                runCatching {
+                    mediaLibraryRepository.incrementSkipCount(trackId)
+                }
+            }
         }
     }
 
@@ -481,9 +716,10 @@ class PlaybackService : MediaSessionService() {
         val trackId = activeTrackId ?: return
         if (countedPlayForTrackId == trackId) return
         countedPlayForTrackId = trackId
+        val playedAtMs = System.currentTimeMillis()
         serviceScope.launch(ioDispatcher) {
             runCatching {
-                mediaLibraryRepository.incrementPlayCount(trackId)
+                mediaLibraryRepository.recordTrackPlayed(trackId, playedAtMs)
             }
         }
     }
@@ -690,6 +926,11 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_SKIP_PREVIOUS, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SEEK_BACK, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SEEK_FORWARD, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_REPEAT_COUNT, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_INCREMENT_REPEAT_COUNT, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_DECREMENT_REPEAT_COUNT, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.accept(
                 sessionCommands,
@@ -706,12 +947,12 @@ class PlaybackService : MediaSessionService() {
             val player = session.player
             return when (customCommand.customAction) {
                 COMMAND_SKIP_NEXT -> {
-                    executeOrderAwareSkipNext(player)
+                    executeOrderAwareSkipNext(player, overrideRepeatMode = RepeatModeState.ALL)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
                 COMMAND_SKIP_PREVIOUS -> {
-                    executeOrderAwareSkipPrevious(player)
+                    executeOrderAwareSkipPrevious(player, overrideRepeatMode = RepeatModeState.ALL)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
@@ -727,29 +968,86 @@ class PlaybackService : MediaSessionService() {
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
+                COMMAND_SET_REPEAT_COUNT -> {
+                    val requested = args.getInt(EXTRA_REPEAT_COUNT, TrackRepeatController.DEFAULT_COUNT)
+                    val updated = trackRepeatController.setCount(requested)
+                    applyTrackRepeatMode(player)
+                    publishRepeatCountToSession()
+                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                }
+
+                COMMAND_INCREMENT_REPEAT_COUNT -> {
+                    val updated = trackRepeatController.increment()
+                    applyTrackRepeatMode(player)
+                    publishRepeatCountToSession()
+                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                }
+
+                COMMAND_DECREMENT_REPEAT_COUNT -> {
+                    val updated = trackRepeatController.decrement()
+                    applyTrackRepeatMode(player)
+                    publishRepeatCountToSession()
+                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                }
+
+                COMMAND_CYCLE_NOTIFICATION_REPEAT -> {
+                    val updated = trackRepeatController.cycleNotificationRepeat()
+                    applyTrackRepeatMode(player)
+                    publishRepeatCountToSession()
+                    val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                }
+
+                COMMAND_TOGGLE_SHUFFLE -> {
+                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    updateNotificationCustomLayout()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
                 else -> super.onCustomCommand(session, controller, customCommand, args)
             }
         }
     }
 
-    private fun buildSeekCustomLayout(
-        seekSeconds: Int,
+    private fun buildNotificationCustomLayout(
+        repeatCount: Int,
+        isShuffleEnabled: Boolean,
         language: AppLanguage,
     ): List<CommandButton> {
         val localizedContext = createLocalizedContext(this, language)
-        val backLabel = localizedContext.getString(PlayerR.string.notif_seek_back_label_fmt, seekSeconds)
-        val forwardLabel = localizedContext.getString(PlayerR.string.notif_seek_forward_label_fmt, seekSeconds)
-        val backButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-            .setCustomIconResId(PlayerR.drawable.ic_notif_seek_back)
-            .setDisplayName(backLabel)
-            .setSessionCommand(SessionCommand(COMMAND_SEEK_BACK, Bundle.EMPTY))
+        val repeatIconRes = when {
+            repeatCount < TrackRepeatController.DEFAULT_COUNT -> PlayerR.drawable.ic_notif_repeat_infinite
+            repeatCount == 1 -> PlayerR.drawable.ic_notif_repeat_1
+            repeatCount == 2 -> PlayerR.drawable.ic_notif_repeat_2
+            repeatCount == 3 -> PlayerR.drawable.ic_notif_repeat_3
+            else -> PlayerR.drawable.ic_notif_repeat
+        }
+        val repeatDisplay = TrackRepeatController.formatDisplay(repeatCount)
+        val repeatLabel = localizedContext.getString(PlayerR.string.notif_repeat_label_fmt, repeatDisplay)
+        val repeatButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(repeatIconRes)
+            .setDisplayName(repeatLabel)
+            .setSessionCommand(SessionCommand(COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY))
             .build()
-        val forwardButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-            .setCustomIconResId(PlayerR.drawable.ic_notif_seek_forward)
-            .setDisplayName(forwardLabel)
-            .setSessionCommand(SessionCommand(COMMAND_SEEK_FORWARD, Bundle.EMPTY))
+
+        val shuffleIconRes = if (isShuffleEnabled) {
+            PlayerR.drawable.ic_notif_shuffle_on
+        } else {
+            PlayerR.drawable.ic_notif_shuffle_off
+        }
+        val shuffleLabel = localizedContext.getString(
+            if (isShuffleEnabled) PlayerR.string.notif_shuffle_on else PlayerR.string.notif_shuffle_off,
+        )
+        val shuffleButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(shuffleIconRes)
+            .setDisplayName(shuffleLabel)
+            .setSessionCommand(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
             .build()
-        return listOf(backButton, forwardButton)
+
+        return listOf(repeatButton, shuffleButton)
     }
 
     private fun createLocalizedContext(base: Context, language: AppLanguage): Context {
@@ -801,6 +1099,8 @@ class PlaybackService : MediaSessionService() {
             firstIndexInOrder = firstInOrder,
         )
         if (decision is TransportNavigationAction.SeekToIndex) {
+            recordSkipIfEarly(activeTrackId, player.currentPosition)
+            resetTrackRepeatAndSync(player)
             player.seekToDefaultPosition(decision.index)
             if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
                 player.play()
@@ -845,7 +1145,11 @@ class PlaybackService : MediaSessionService() {
                 lastIndexInOrder = lastInOrder,
             )
         ) {
-            is TransportNavigationAction.SeekToIndex -> player.seekToDefaultPosition(decision.index)
+            is TransportNavigationAction.SeekToIndex -> {
+                recordSkipIfEarly(activeTrackId, player.currentPosition)
+                resetTrackRepeatAndSync(player)
+                player.seekToDefaultPosition(decision.index)
+            }
             TransportNavigationAction.RestartCurrent -> player.seekTo(0L)
             TransportNavigationAction.None -> return
         }
@@ -854,10 +1158,18 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val AUTO_SAVE_INTERVAL_MS: Long = 5_000L
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
+        const val EXTRA_REPEAT_COUNT: String = "com.vplayer.extra.REPEAT_COUNT"
+        const val EXTRA_SHUFFLE_ORDER: String = "com.vplayer.extra.SHUFFLE_ORDER"
+        private const val MAX_EXTRAS_SHUFFLE_ORDER_SIZE: Int = 10_000
         const val COMMAND_SKIP_NEXT: String = "com.vplayer.command.SKIP_NEXT"
         const val COMMAND_SKIP_PREVIOUS: String = "com.vplayer.command.SKIP_PREVIOUS"
         const val COMMAND_SEEK_BACK: String = "com.vplayer.command.SEEK_BACK"
         const val COMMAND_SEEK_FORWARD: String = "com.vplayer.command.SEEK_FORWARD"
+        const val COMMAND_SET_REPEAT_COUNT: String = "com.vplayer.command.SET_REPEAT_COUNT"
+        const val COMMAND_INCREMENT_REPEAT_COUNT: String = "com.vplayer.command.INCREMENT_REPEAT_COUNT"
+        const val COMMAND_DECREMENT_REPEAT_COUNT: String = "com.vplayer.command.DECREMENT_REPEAT_COUNT"
+        const val COMMAND_CYCLE_NOTIFICATION_REPEAT: String = "com.vplayer.command.CYCLE_NOTIFICATION_REPEAT"
+        const val COMMAND_TOGGLE_SHUFFLE: String = "com.vplayer.command.TOGGLE_SHUFFLE"
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
     }
@@ -872,6 +1184,8 @@ class PlaybackService : MediaSessionService() {
 private class SeekIntervalForwardingPlayer(
     player: Player,
     private val seekIntervalMsProvider: () -> Long,
+    private val onSkipNext: () -> Unit,
+    private val onSkipPrevious: () -> Unit,
 ) : ForwardingPlayer(player) {
 
     override fun getSeekBackIncrement(): Long = seekIntervalMsProvider().coerceAtLeast(1_000L)
@@ -889,4 +1203,12 @@ private class SeekIntervalForwardingPlayer(
         val target = if (maxDuration != null) raw.coerceIn(0L, maxDuration) else raw.coerceAtLeast(0L)
         seekTo(target)
     }
+
+    override fun seekToNext() = onSkipNext()
+
+    override fun seekToNextMediaItem() = onSkipNext()
+
+    override fun seekToPrevious() = onSkipPrevious()
+
+    override fun seekToPreviousMediaItem() = onSkipPrevious()
 }

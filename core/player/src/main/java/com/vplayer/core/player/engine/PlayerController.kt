@@ -23,6 +23,10 @@ interface PlayerController {
     fun skipToNext()
     fun skipToPrevious()
     fun setRepeatMode(mode: RepeatModeState)
+    fun setTrackRepeatCount(count: Int) {}
+    fun incrementTrackRepeatCount() {}
+    fun decrementTrackRepeatCount() {}
+    fun cycleTrackRepeatCount() {}
     fun toggleShuffle()
     fun setShuffleEnabled(enabled: Boolean) {}
     fun setPlaybackSpeed(speed: Float)

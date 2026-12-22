@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
@@ -30,6 +31,7 @@ import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
 import com.vplayer.feature.library.HiddenFilesRoute
 import com.vplayer.feature.library.LibraryRoute
 import com.vplayer.feature.library.LibraryViewModel
+import com.vplayer.feature.library.PermissionsWelcomeRoute
 import com.vplayer.feature.library.RecentlyDeletedRoute
 import com.vplayer.feature.library.SettingsRoute
 import com.vplayer.feature.library.ThemeSettingsRoute
@@ -57,6 +59,7 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val appPreferences by libraryViewModel.appPreferences.collectAsStateWithLifecycle()
+            val preferencesLoaded by libraryViewModel.preferencesLoaded.collectAsStateWithLifecycle()
             val themeSpec = remember(appPreferences.theme) { appPreferences.theme.toThemeSpec() }
             val resolvedIsLight = remember(themeSpec) {
                 resolveVPlayerTheme(themeSpec).isLightBackground
@@ -89,6 +92,9 @@ class MainActivity : ComponentActivity() {
                 var showRecentlyDeleted by rememberSaveable { mutableStateOf(false) }
                 // Held as a URI string only; zero video player/surface resources exist until non-null.
                 var activeVideoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+                val needsWelcome = preferencesLoaded &&
+                    !appPreferences.onboardingPermissionsCompleted &&
+                    !MediaPermissionHelper.hasAllRuntimePermissions(this@MainActivity)
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     LibraryRoute(
@@ -100,8 +106,25 @@ class MainActivity : ComponentActivity() {
                             showSettings ||
                             showThemeSettings ||
                             showHiddenFiles ||
-                            showRecentlyDeleted,
+                            showRecentlyDeleted ||
+                            needsWelcome,
                     )
+
+                    AnimatedVisibility(
+                        visible = needsWelcome,
+                        enter = fadeIn(
+                            animationSpec = VPlayerMotion.screenEnterFloatSpec(animationsEnabled),
+                        ),
+                        exit = fadeOut(
+                            animationSpec = VPlayerMotion.screenExitFloatSpec(animationsEnabled),
+                        ),
+                    ) {
+                        PermissionsWelcomeRoute(
+                            onFinished = { audioGranted ->
+                                libraryViewModel.onOnboardingPermissionsFinished(audioGranted)
+                            },
+                        )
+                    }
 
                     AnimatedVisibility(
                         visible = showSettings,

@@ -70,9 +70,8 @@ import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
-import com.vplayer.core.designsystem.theme.VPlayerTimeCounterStyle
+import androidx.compose.ui.res.pluralStringResource
+import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.model.EqualizerPreset
 import com.vplayer.core.player.model.EqualizerUiState
 import com.vplayer.core.player.model.SUPPORTED_PLAYBACK_SPEEDS
@@ -202,7 +201,7 @@ fun EqualizerBottomSheet(
                             ) {
                                 Text(
                                     text = freqText,
-                                    style = VPlayerMonoDetailStyle,
+                                    style = VPlayerThemeExtras.textStyles.monoDetail,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.width(68.dp),
                                 )
@@ -222,7 +221,7 @@ fun EqualizerBottomSheet(
                                 )
                                 Text(
                                     text = stringResource(DsR.string.eq_db_fmt, dbValue),
-                                    style = VPlayerMonoDetailStyle,
+                                    style = VPlayerThemeExtras.textStyles.monoDetail,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.End,
                                     modifier = Modifier.width(64.dp),
@@ -248,7 +247,7 @@ fun EqualizerBottomSheet(
                         )
                         Text(
                             text = stringResource(DsR.string.eq_bass_value_fmt, bassPercent),
-                            style = VPlayerDurationTextStyle,
+                            style = VPlayerThemeExtras.textStyles.duration,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -384,7 +383,7 @@ fun SleepTimerBottomSheet(
                 Surface(
                     color = MaterialTheme.colorScheme.background,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -408,7 +407,7 @@ fun SleepTimerBottomSheet(
                             if (sleepTimerState.option != SleepTimerOption.END_OF_TRACK) {
                                 Text(
                                     text = formatDurationMs(sleepTimerState.remainingMs),
-                                    style = VPlayerTimeCounterStyle,
+                                    style = VPlayerThemeExtras.textStyles.timeCounter,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
@@ -436,7 +435,7 @@ fun SleepTimerBottomSheet(
             options.forEach { (option, labelRes) ->
                 val isSelected = sleepTimerState.isActive && sleepTimerState.option == option
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.background,
                     border = BorderStroke(
                         width = 1.dp,
@@ -531,8 +530,8 @@ fun QueueBottomSheet(
                     )
                 }
                 Text(
-                    text = stringResource(DsR.string.queue_count_fmt, queue.size),
-                    style = VPlayerDurationTextStyle,
+                    text = pluralStringResource(DsR.plurals.tracks_count, queue.size, queue.size),
+                    style = VPlayerThemeExtras.textStyles.duration,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -665,7 +664,7 @@ fun QueueBottomSheet(
                                 }
                                 Text(
                                     text = "${track.artist} · ${formatDurationMs(track.durationMs)}",
-                                    style = VPlayerMonoDetailStyle.copy(
+                                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                                         textDirection = TextDirection.ContentOrRtl,
                                     ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

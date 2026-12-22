@@ -348,6 +348,15 @@ interface TrackDao {
     @Query("UPDATE tracks SET playCount = playCount + 1 WHERE id = :trackId")
     suspend fun incrementPlayCount(trackId: Long)
 
+    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAtMs = :playedAtMs WHERE id = :trackId")
+    suspend fun recordTrackPlayed(trackId: Long, playedAtMs: Long)
+
+    @Query("UPDATE tracks SET skipCount = skipCount + 1 WHERE id = :trackId")
+    suspend fun incrementSkipCount(trackId: Long)
+
+    @Query("SELECT id, lastPlayedAtMs, skipCount FROM tracks WHERE id IN (:trackIds)")
+    suspend fun getTrackShuffleStatsByIds(trackIds: List<Long>): List<com.vplayer.core.data.model.TrackShuffleStats>
+
     @Transaction
     suspend fun recordPlaybackProgress(trackId: Long, positionMs: Long, incrementPlayCount: Boolean) {
         updateLastPlayedPosition(trackId, positionMs.coerceAtLeast(0L))
@@ -490,4 +499,19 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlist_track_cross_ref WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+}
+
+/**
+ * Room DAO for per-track saved lyrics (synced LRC or plain UTF-8 text).
+ */
+@Dao
+interface TrackLyricsDao {
+    @Query("SELECT content FROM track_lyrics WHERE trackId = :trackId LIMIT 1")
+    suspend fun getLyrics(trackId: Long): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLyrics(entity: TrackLyricsEntity)
+
+    @Query("DELETE FROM track_lyrics WHERE trackId = :trackId")
+    suspend fun deleteLyrics(trackId: Long)
 }

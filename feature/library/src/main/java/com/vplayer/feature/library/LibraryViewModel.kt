@@ -72,7 +72,14 @@ class LibraryViewModel @Inject constructor(
 
     val playerState: StateFlow<PlayerUiState> = playerController.uiState
 
+    private val _preferencesLoaded = MutableStateFlow(false)
+    val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded
+
     val appPreferences: StateFlow<AppPreferences> = appPreferencesStore.preferencesFlow
+        .map { prefs ->
+            _preferencesLoaded.value = true
+            prefs
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -297,6 +304,13 @@ class LibraryViewModel @Inject constructor(
         } else {
             isLoading.value = false
         }
+    }
+
+    fun onOnboardingPermissionsFinished(audioGranted: Boolean) {
+        viewModelScope.launch {
+            appPreferencesStore.setOnboardingPermissionsCompleted(true)
+        }
+        onPermissionResult(audioGranted)
     }
 
     fun onForegroundResumed() {

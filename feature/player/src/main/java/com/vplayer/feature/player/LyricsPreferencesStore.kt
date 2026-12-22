@@ -66,4 +66,27 @@ class LyricsPreferencesStore @Inject constructor(
             prefs[key] = documentUri.toString()
         }
     }
+
+    suspend fun removeManualLrcUri(trackId: Long) = withContext(ioDispatcher) {
+        val key = stringPreferencesKey("manual_lrc_uri_$trackId")
+        context.lyricsDataStore.edit { prefs ->
+            prefs.remove(key)
+        }
+    }
+
+    suspend fun isLyricsDismissed(trackId: Long): Boolean = withContext(ioDispatcher) {
+        val key = androidx.datastore.preferences.core.booleanPreferencesKey("lyrics_dismissed_$trackId")
+        context.lyricsDataStore.data.first()[key] ?: false
+    }
+
+    suspend fun setLyricsDismissed(trackId: Long, dismissed: Boolean) = withContext(ioDispatcher) {
+        val key = androidx.datastore.preferences.core.booleanPreferencesKey("lyrics_dismissed_$trackId")
+        context.lyricsDataStore.edit { prefs ->
+            if (dismissed) {
+                prefs[key] = true
+            } else {
+                prefs.remove(key)
+            }
+        }
+    }
 }

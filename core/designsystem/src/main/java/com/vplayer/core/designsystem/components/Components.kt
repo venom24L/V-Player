@@ -20,11 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -340,6 +338,7 @@ fun NothingIconButton(
     enabled: Boolean = true,
     visualSize: Dp = 48.dp,
     iconSize: Dp = 22.dp,
+    tintOverride: Color? = null,
     testTag: String = "nothing_icon_button",
 ) {
     val touchSize = visualSize.coerceAtLeast(48.dp)
@@ -348,7 +347,7 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.outline
     }
-    val iconTint = when {
+    val iconTint = tintOverride ?: when {
         !enabled -> VPlayerThemeExtras.colors.textMuted
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
@@ -389,7 +388,69 @@ fun NothingIconButton(
 }
 
 /**
- * Lightweight GPU-only crossfade between Play and Pause icons.
+ * Overload of [NothingIconButton] accepting a unified vector [Painter] resource.
+ */
+@Composable
+fun NothingIconButton(
+    painter: Painter,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isActive: Boolean = false,
+    enabled: Boolean = true,
+    visualSize: Dp = 48.dp,
+    iconSize: Dp = 24.dp,
+    tintOverride: Color? = null,
+    testTag: String = "nothing_icon_button",
+) {
+    val touchSize = visualSize.coerceAtLeast(48.dp)
+    val borderColor = when {
+        !enabled -> MaterialTheme.colorScheme.outline
+        isActive -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val iconTint = tintOverride ?: when {
+        !enabled -> VPlayerThemeExtras.colors.textMuted
+        isActive -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onBackground
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .size(touchSize)
+            .pressScale(interactionSource = interactionSource, enabled = enabled)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick,
+            )
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(visualSize)
+                .clip(CircleShape)
+                .border(width = 1.dp, color = borderColor, shape = CircleShape)
+                .background(Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painter,
+                contentDescription = contentDescription,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+    }
+}
+
+/**
+ * Lightweight GPU-only crossfade between unified Play and Pause vector icons.
  * Both icons stay composed so no composition churn occurs; animated alpha & scale
  * are read strictly inside `graphicsLayer {}`.
  */
@@ -410,7 +471,7 @@ fun CrossfadePlayPauseIcon(
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Icon(
-            imageVector = Icons.Rounded.PlayArrow,
+            painter = painterResource(VPlayerTransportIcons.Play),
             contentDescription = if (!isPlaying) contentDescription else null,
             tint = tint,
             modifier = Modifier
@@ -424,7 +485,7 @@ fun CrossfadePlayPauseIcon(
                 },
         )
         Icon(
-            imageVector = Icons.Rounded.Pause,
+            painter = painterResource(VPlayerTransportIcons.Pause),
             contentDescription = if (isPlaying) contentDescription else null,
             tint = tint,
             modifier = Modifier
@@ -585,25 +646,25 @@ private fun NothingIconButtonRtlPreview() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 NothingIconButton(
-                    icon = Icons.Rounded.SkipPrevious,
+                    painter = painterResource(VPlayerTransportIcons.Previous),
                     contentDescription = "السابق",
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Rounded.Pause,
+                    painter = painterResource(VPlayerTransportIcons.Pause),
                     contentDescription = "إيقاف مؤقت",
                     isActive = true,
                     visualSize = 56.dp,
-                    iconSize = 26.dp,
+                    iconSize = 24.dp,
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Rounded.SkipNext,
+                    painter = painterResource(VPlayerTransportIcons.Next),
                     contentDescription = "التالي",
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Outlined.GraphicEq,
+                    icon = Icons.Rounded.GraphicEq,
                     contentDescription = "معادل الصوت",
                     enabled = false,
                     onClick = {},
@@ -623,25 +684,25 @@ private fun NothingIconButtonLtrPreview() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 NothingIconButton(
-                    icon = Icons.Rounded.SkipPrevious,
+                    painter = painterResource(VPlayerTransportIcons.Previous),
                     contentDescription = "Previous",
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Rounded.PlayArrow,
+                    painter = painterResource(VPlayerTransportIcons.Play),
                     contentDescription = "Play",
                     isActive = true,
                     visualSize = 56.dp,
-                    iconSize = 26.dp,
+                    iconSize = 24.dp,
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Rounded.SkipNext,
+                    painter = painterResource(VPlayerTransportIcons.Next),
                     contentDescription = "Next",
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Outlined.GraphicEq,
+                    icon = Icons.Rounded.GraphicEq,
                     contentDescription = "Equalizer",
                     enabled = false,
                     onClick = {},

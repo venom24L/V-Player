@@ -61,8 +61,7 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
+import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import kotlinx.coroutines.launch
 
@@ -348,7 +347,7 @@ private fun TrashedTrackRow(
                         )
                         Text(
                             text = formatDurationMs(track.durationMs),
-                            style = VPlayerDurationTextStyle,
+                            style = VPlayerThemeExtras.textStyles.duration,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
@@ -361,8 +360,8 @@ private fun TrashedTrackRow(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 ) {
                     Text(
-                        text = stringResource(DsR.string.trash_days_remaining_fmt, remainingDays),
-                        style = VPlayerMonoDetailStyle,
+                        text = pluralStringResource(DsR.plurals.days_remaining, remainingDays, remainingDays),
+                        style = VPlayerThemeExtras.textStyles.monoDetail,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         modifier = Modifier

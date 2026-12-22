@@ -37,9 +37,8 @@ class SettingsScreenRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `settings displays direction then language then playtime and back closes it`() {
+    fun `settings displays compact six row hub and opens language and playtime subpages`() {
         var dismissed = false
-        var lastDirection: Boolean? = null
         var lastLanguage: AppLanguage? = null
 
         composeRule.setContent {
@@ -55,7 +54,7 @@ class SettingsScreenRobolectricTest {
                         musicPlayTimeMs = 3_600_000L,
                         videoPlayTimeMs = 1_800_000L,
                     ),
-                    onSelectLayoutDirection = { lastDirection = it },
+                    onSelectLayoutDirection = {},
                     onSelectLanguage = { lastLanguage = it },
                     onDismiss = { dismissed = true },
                 )
@@ -65,36 +64,54 @@ class SettingsScreenRobolectricTest {
 
         composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
         composeRule.onNodeWithText("الإعدادات").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_direction_rtl").assertIsSelected()
+
+        // All 6 compact rows are displayed simultaneously without scrolling
+        val rowTags = listOf(
+            "settings_theme_row",
+            "settings_language_row",
+            "settings_files_row",
+            "settings_recently_deleted_row",
+            "settings_playback_row",
+            "settings_playtime_row",
+        )
+        rowTags.forEach { tag ->
+            val node = composeRule.onNodeWithTag(tag)
+            node.assertIsDisplayed()
+            val bounds = node.getUnclippedBoundsInRoot()
+            val height = bounds.bottom - bounds.top
+            assertTrue("$tag height $height should be in 56..64dp", height.value in 56f..64f)
+        }
+
+        // Open Language sub-page and change language options
+        composeRule.onNodeWithTag("settings_language_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_subpage_language").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_language_arabic").assertIsSelected()
-
-        val directionTop = composeRule.onNodeWithTag("settings_group_direction").getUnclippedBoundsInRoot().top
-        val languageTop = composeRule.onNodeWithTag("settings_group_language").getUnclippedBoundsInRoot().top
-        assertTrue("Direction should appear before Language", directionTop < languageTop)
-
-        composeRule.onNodeWithTag("settings_direction_ltr").performClick()
-        assertEquals(false, lastDirection)
-
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_language_english"))
         composeRule.onNodeWithTag("settings_language_english").performClick()
         assertEquals(AppLanguage.ENGLISH, lastLanguage)
-
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_language_system"))
         composeRule.onNodeWithTag("settings_language_system").performClick()
         assertEquals(AppLanguage.SYSTEM, lastLanguage)
 
-        // Scroll to Statistics section and confirm Play Time appears below Interface section
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_section_stats"))
+        // First back returns to hub, not dismissing Settings
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(!dismissed)
+        composeRule.onNodeWithTag("settings_playtime_row").assertIsDisplayed()
+
+        // Open Play Time sub-page
+        composeRule.onNodeWithTag("settings_playtime_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_subpage_playtime").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_playtime_total").assertIsDisplayed()
         composeRule.onNodeWithText("01:30:00").assertIsDisplayed()
         composeRule.onNodeWithText("01:00:00").assertIsDisplayed()
         composeRule.onNodeWithText("00:30:00").assertIsDisplayed()
 
+        // Back to hub then dismiss
         composeRule.onNodeWithTag("settings_back_button").performClick()
-        assertTrue("Back button should invoke onDismiss", dismissed)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        assertTrue("Back button from hub should invoke onDismiss", dismissed)
     }
 
     @Test
@@ -123,26 +140,20 @@ class SettingsScreenRobolectricTest {
         composeRule.onNodeWithText("الإعدادات").assertIsDisplayed()
         assertEquals(LayoutDirection.Rtl, observedDirection)
 
-        // Switch to English while keeping RTL layout direction independent
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_language_english"))
+        // Open Language sub-page and switch to English while keeping RTL independent
+        composeRule.onNodeWithTag("settings_language_row").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_language_english").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_language_system"))
+        composeRule.onNodeWithTag("settings_subpage_language").assertIsDisplayed()
         composeRule.onNodeWithText("System default").assertIsDisplayed()
         assertEquals(LayoutDirection.Rtl, observedDirection)
 
-        // Switch to LTR while keeping Arabic language independent
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_language_arabic"))
+        // Switch back to Arabic and confirm LTR independence
         composeRule.onNodeWithTag("settings_language_arabic").performClick()
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_direction_ltr"))
-        composeRule.onNodeWithTag("settings_direction_ltr").performClick()
+        prefs = prefs.copy(isRtl = false)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("الإعدادات").assertIsDisplayed()
+        composeRule.onNodeWithText("لغة الجهاز").assertIsDisplayed()
         assertEquals(LayoutDirection.Ltr, observedDirection)
     }
 

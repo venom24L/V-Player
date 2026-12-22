@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_mediastore_unavailable">Unable to access MediaStore on this device</string>
+    <string name="error_mediastore_columns_missing">Required MediaStore columns are unavailable</string>
+    <string name="error_audio_scan_unexpected">Unexpected error while scanning audio files</string>
+    <string name="error_saf_scan_failed">Failed to scan SAF folder</string>
+    <string name="error_db_sync_failed">Failed to sync local database</string>
+    <string name="error_saf_sync_failed">Failed to sync hidden folders</string>
+    <string name="fallback_unknown_title">Untitled</string>
+    <string name="fallback_unknown_artist">Unknown artist</string>
+</resources>

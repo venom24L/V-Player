@@ -21,8 +21,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
+import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +48,7 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
+import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 
 @Composable
@@ -111,11 +112,7 @@ internal fun ArtistsContent(
             val displayName = if (artist.isUnknown) unknownLabel else artist.name
             CollectionRow(
                 title = displayName,
-                subtitle = stringResource(
-                    DsR.string.lib_collection_meta_fmt,
-                    artist.trackCount,
-                    formatDurationMs(artist.totalDurationMs),
-                ),
+                subtitle = "${pluralStringResource(DsR.plurals.tracks_count, artist.trackCount, artist.trackCount)} · ${formatDurationMs(artist.totalDurationMs)}",
                 artworkUri = artist.artworkUri,
                 onClick = { onOpenArtist(artist) },
                 testTag = "artist_row_${artist.key}",
@@ -196,11 +193,7 @@ internal fun AlbumsContent(
                 album.isArtistUnknown -> unknownLabel
                 else -> null
             }
-            val meta = stringResource(
-                DsR.string.lib_collection_meta_fmt,
-                album.trackCount,
-                formatDurationMs(album.totalDurationMs),
-            )
+            val meta = "${pluralStringResource(DsR.plurals.tracks_count, album.trackCount, album.trackCount)} · ${formatDurationMs(album.totalDurationMs)}"
             CollectionRow(
                 title = displayTitle,
                 subtitle = if (artistPrefix != null) "$artistPrefix · $meta" else meta,
@@ -237,7 +230,6 @@ private fun CollectionRow(
             albumArtUri = artworkUri,
             contentDescription = title,
             size = 48.dp,
-            cornerRadius = 10.dp,
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(
@@ -255,7 +247,7 @@ private fun CollectionRow(
             )
             Text(
                 text = subtitle,
-                style = VPlayerDurationTextStyle.copy(
+                style = VPlayerThemeExtras.textStyles.duration.copy(
                     textDirection = TextDirection.ContentOrRtl,
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -310,7 +302,6 @@ private fun CollectionDetailContent(
                 albumArtUri = artworkUri,
                 contentDescription = title,
                 size = 56.dp,
-                cornerRadius = 12.dp,
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(
@@ -338,12 +329,8 @@ private fun CollectionDetailContent(
                     )
                 }
                 Text(
-                    text = stringResource(
-                        DsR.string.lib_collection_meta_fmt,
-                        trackCount,
-                        formatDurationMs(totalDurationMs),
-                    ),
-                    style = VPlayerDurationTextStyle,
+                    text = "${pluralStringResource(DsR.plurals.tracks_count, trackCount, trackCount)} · ${formatDurationMs(totalDurationMs)}",
+                    style = VPlayerThemeExtras.textStyles.duration,
                     color = VPlayerThemeExtras.colors.textMuted,
                     maxLines = 1,
                 )
@@ -359,7 +346,7 @@ private fun CollectionDetailContent(
         ) {
             CollectionActionPill(
                 label = stringResource(DsR.string.lib_play_all),
-                icon = Icons.Rounded.PlayArrow,
+                painter = painterResource(VPlayerTransportIcons.Play),
                 isPrimary = true,
                 enabled = tracks.isNotEmpty(),
                 onClick = onPlayAll,
@@ -368,7 +355,7 @@ private fun CollectionDetailContent(
             )
             CollectionActionPill(
                 label = stringResource(DsR.string.lib_shuffle_play),
-                icon = Icons.Rounded.Shuffle,
+                painter = painterResource(VPlayerTransportIcons.Shuffle),
                 isPrimary = false,
                 enabled = tracks.isNotEmpty(),
                 onClick = onShufflePlay,
@@ -393,7 +380,7 @@ private fun CollectionDetailContent(
 @Composable
 private fun CollectionActionPill(
     label: String,
-    icon: ImageVector,
+    painter: Painter,
     isPrimary: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -438,7 +425,7 @@ private fun CollectionActionPill(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = icon,
+                painter = painter,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )

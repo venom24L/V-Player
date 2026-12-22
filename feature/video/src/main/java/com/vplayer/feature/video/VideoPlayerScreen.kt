@@ -72,7 +72,7 @@ import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.GlyphProgressBar
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
+import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.PlaybackResumePolicy
 import com.vplayer.core.player.engine.PlayerController
 import dagger.hilt.EntryPoint
@@ -413,11 +413,11 @@ fun VideoPlayerRoute(
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = MaterialTheme.shapes.large,
                 ) {
                     Text(
                         text = stringResource(DsR.string.video_resume_badge, formatDurationMs(resumedFromMs)),
-                        style = VPlayerMonoDetailStyle.copy(
+                        style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                             textDirection = TextDirection.ContentOrRtl,
                         ),
                         color = MaterialTheme.colorScheme.onBackground,
@@ -427,7 +427,7 @@ fun VideoPlayerRoute(
             } else {
                 Text(
                     text = stringResource(DsR.string.video_hint_gestures),
-                    style = VPlayerMonoDetailStyle.copy(
+                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
@@ -450,7 +450,7 @@ private fun GestureFeedbackBadge(
         modifier = modifier.width(210.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -468,7 +468,7 @@ private fun GestureFeedbackBadge(
                 )
                 Text(
                     text = if (valueText.isNotBlank()) "$label $valueText" else label,
-                    style = VPlayerMonoDetailStyle.copy(
+                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onBackground,

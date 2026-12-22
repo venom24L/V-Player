@@ -129,9 +129,14 @@ class LibraryVisibilityAndMigrationTest {
         legacySql.version = 2
         legacySql.close()
 
-        // Run real Room migration 2 -> 3 -> 4
+        // Run real Room migration 2 -> 3 -> 4 -> 5 -> 6
         val migratedDb = Room.databaseBuilder(context, VPlayerDatabase::class.java, dbName)
-            .addMigrations(VPlayerDatabase.MIGRATION_2_3, VPlayerDatabase.MIGRATION_3_4)
+            .addMigrations(
+                VPlayerDatabase.MIGRATION_2_3,
+                VPlayerDatabase.MIGRATION_3_4,
+                VPlayerDatabase.MIGRATION_4_5,
+                VPlayerDatabase.MIGRATION_5_6,
+            )
             .allowMainThreadQueries()
             .build()
         dbToClose = migratedDb
@@ -146,6 +151,15 @@ class LibraryVisibilityAndMigrationTest {
         assertEquals(42_000L, track.lastPlayedPosition)
         assertFalse(track.isHidden)
         assertEquals(MediaTrackSource.MEDIASTORE.name, track.source)
+        assertEquals(0L, track.lastPlayedAtMs)
+        assertEquals(0, track.skipCount)
+
+        migratedDb.trackDao().recordTrackPlayed(10L, 123_456L)
+        migratedDb.trackDao().incrementSkipCount(10L)
+        val stats = migratedDb.trackDao().getTrackShuffleStatsByIds(listOf(10L))
+        assertEquals(1, stats.size)
+        assertEquals(123_456L, stats.first().lastPlayedAtMs)
+        assertEquals(1, stats.first().skipCount)
 
         val playlists = migratedDb.playlistDao().observePlaylistsWithTracks().first()
         assertEquals(1, playlists.size)
@@ -319,13 +333,16 @@ class LibraryVisibilityAndMigrationTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("settings_list")
+        composeRule.onNodeWithTag("settings_files_row").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_subpage_files")
             .performScrollToNode(hasTestTag("settings_short_audio_toggle"))
         composeRule.onNodeWithTag("settings_short_audio_toggle").assertIsOff()
         composeRule.onNodeWithTag("settings_short_audio_toggle").performClick()
         assertEquals(true, shortToggled)
 
-        composeRule.onNodeWithTag("settings_list")
+        composeRule.onNodeWithTag("settings_subpage_files")
             .performScrollToNode(hasTestTag("settings_hidden_files_row"))
         val hiddenRowNode = composeRule.onNodeWithTag("settings_hidden_files_row")
         hiddenRowNode.assertIsDisplayed()
@@ -334,13 +351,13 @@ class LibraryVisibilityAndMigrationTest {
         hiddenRowNode.performClick()
         assertTrue(hiddenOpened)
 
-        composeRule.onNodeWithTag("settings_list")
+        composeRule.onNodeWithTag("settings_subpage_files")
             .performScrollToNode(hasTestTag("settings_system_hidden_toggle"))
         composeRule.onNodeWithTag("settings_system_hidden_toggle").assertIsOff()
         composeRule.onNodeWithTag("settings_system_hidden_toggle").performClick()
         assertEquals(true, systemHiddenToggled)
 
-        composeRule.onNodeWithTag("settings_list")
+        composeRule.onNodeWithTag("settings_subpage_files")
             .performScrollToNode(hasTestTag("settings_saf_pick_folder_button"))
         composeRule.onNodeWithTag("settings_saf_pick_folder_button").assertIsDisplayed()
     }

@@ -14,13 +14,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackEntity::class,
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
+        TrackLyricsEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = false,
 )
 abstract class VPlayerDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun playlistDao(): PlaylistDao
+    abstract fun trackLyricsDao(): TrackLyricsDao
 
     companion object {
         /**
@@ -46,6 +48,37 @@ abstract class VPlayerDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN trashedAtMs INTEGER")
                 db.execSQL("ALTER TABLE tracks ADD COLUMN trashExpiresAtMs INTEGER")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_isTrashed ON tracks(isTrashed)")
+            }
+        }
+
+        /**
+         * Creates dedicated `track_lyrics` table for in-app per-track UTF-8 lyrics (LRC or plain text)
+         * without modifying or wiping any existing tracks, playlists, or user data.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_lyrics (
+                        trackId INTEGER NOT NULL,
+                        content TEXT NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        PRIMARY KEY(trackId),
+                        FOREIGN KEY(trackId) REFERENCES tracks(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        /**
+         * Adds SmartShuffle history columns (`lastPlayedAtMs`, `skipCount`) without modifying or
+         * wiping any existing tracks, favorites, playlists, lyrics, or playback positions.
+         */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lastPlayedAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN skipCount INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

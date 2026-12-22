@@ -39,15 +39,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NightlightRound
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -102,11 +96,10 @@ import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
+import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.DotMatrixFont
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -158,8 +151,14 @@ fun NowPlayingScreen(
     onPlayQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
+    onSetShuffleEnabled: (Boolean) -> Unit = {},
+    onIncrementRepeatCount: () -> Unit = {},
+    onDecrementRepeatCount: () -> Unit = {},
     onPickManualLrc: () -> Unit = {},
     onGrantLyricsFolder: () -> Unit = {},
+    onSaveLyrics: (String) -> Unit = {},
+    onDeleteLyrics: () -> Unit = {},
+    onClearLyricsError: () -> Unit = {},
     onClearError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -241,8 +240,7 @@ fun NowPlayingScreen(
 
                 Text(
                     text = headerTitleText,
-                    style = VPlayerMonoDetailStyle.copy(
-                        fontSize = 12.sp,
+                    style = VPlayerThemeExtras.textStyles.duration.copy(
                         fontWeight = FontWeight.Medium,
                         textDirection = TextDirection.ContentOrRtl,
                     ),
@@ -411,8 +409,6 @@ fun NowPlayingScreen(
                     text = titleText,
                     style = MaterialTheme.typography.displaySmall.copy(
                         fontFamily = DotMatrixFont,
-                        fontSize = 26.sp,
-                        lineHeight = 34.sp,
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onBackground,
@@ -457,7 +453,7 @@ fun NowPlayingScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = metadataLine,
-                    style = VPlayerMonoDetailStyle.copy(
+                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = VPlayerThemeExtras.colors.textMuted,
@@ -485,7 +481,7 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("np_error_banner"),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
                 ) {
@@ -547,12 +543,12 @@ fun NowPlayingScreen(
                     ) {
                         Text(
                             text = formatDurationMs(playerState.positionMs),
-                            style = VPlayerDurationTextStyle,
+                            style = VPlayerThemeExtras.textStyles.duration,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
                             text = "-${formatDurationMs(remainingMs)}",
-                            style = VPlayerDurationTextStyle,
+                            style = VPlayerThemeExtras.textStyles.duration,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -588,54 +584,57 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    // Primary single-row transport controls
+                    // Primary single-row transport controls: monochrome white-on-dark, equal visual height
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val transportIconTint = MaterialTheme.colorScheme.onBackground
+                        val repeatIconRes = VPlayerTransportIcons.repeatForCount(playerState.trackRepeatCount)
+                        val isRepeatActive = playerState.trackRepeatCount != 1
                         NothingIconButton(
-                            icon = Icons.Rounded.Shuffle,
+                            painter = painterResource(VPlayerTransportIcons.Shuffle),
                             contentDescription = stringResource(DsR.string.player_cd_shuffle),
                             isActive = playerState.isShuffleEnabled,
-                            visualSize = 44.dp,
-                            iconSize = 20.dp,
+                            visualSize = 48.dp,
+                            iconSize = 24.dp,
+                            tintOverride = transportIconTint,
                             onClick = onToggleShuffle,
                             testTag = "np_shuffle_button",
                         )
                         NothingIconButton(
-                            icon = Icons.Rounded.SkipPrevious,
+                            painter = painterResource(VPlayerTransportIcons.Previous),
                             contentDescription = stringResource(DsR.string.player_cd_previous),
                             visualSize = 48.dp,
-                            iconSize = 26.dp,
+                            iconSize = 24.dp,
+                            tintOverride = transportIconTint,
                             onClick = onSkipPrevious,
                             testTag = "np_prev_button",
                         )
 
-                        // Large circular outlined Play/Pause button with white border & red active dot
+                        // Large circular outlined Play/Pause button with white border & equal visual icon height
                         NothingHeroPlayPauseButton(
                             isPlaying = playerState.isPlaying,
                             onClick = onTogglePlayPause,
                         )
 
                         NothingIconButton(
-                            icon = Icons.Rounded.SkipNext,
+                            painter = painterResource(VPlayerTransportIcons.Next),
                             contentDescription = stringResource(DsR.string.player_cd_next),
                             visualSize = 48.dp,
-                            iconSize = 26.dp,
+                            iconSize = 24.dp,
+                            tintOverride = transportIconTint,
                             onClick = onSkipNext,
                             testTag = "np_next_button",
                         )
                         NothingIconButton(
-                            icon = if (playerState.repeatMode == RepeatModeState.ONE) {
-                                Icons.Rounded.RepeatOne
-                            } else {
-                                Icons.Rounded.Repeat
-                            },
+                            painter = painterResource(repeatIconRes),
                             contentDescription = stringResource(DsR.string.player_cd_repeat),
-                            isActive = playerState.repeatMode != RepeatModeState.OFF,
-                            visualSize = 44.dp,
-                            iconSize = 20.dp,
+                            isActive = isRepeatActive,
+                            visualSize = 48.dp,
+                            iconSize = 24.dp,
+                            tintOverride = transportIconTint,
                             onClick = onCycleRepeat,
                             testTag = "np_repeat_button",
                         )
@@ -690,18 +689,41 @@ fun NowPlayingScreen(
                 )
             }
         }
+
+        if (activeSheet == ActivePlayerSheet.QUEUE) {
+            QueueScreen(
+                queue = playerState.queue,
+                currentTrack = track,
+                isPlaying = playerState.isPlaying,
+                isShuffleEnabled = playerState.isShuffleEnabled,
+                shuffleOrder = playerState.shuffleOrder,
+                trackRepeatCount = playerState.trackRepeatCount,
+                onTogglePlayPause = onTogglePlayPause,
+                onPlayIndex = onPlayQueueIndex,
+                onMoveItem = onMoveQueueItem,
+                onRemoveIndex = onRemoveQueueItem,
+                onSetShuffleEnabled = onSetShuffleEnabled,
+                onIncrementRepeatCount = onIncrementRepeatCount,
+                onDecrementRepeatCount = onDecrementRepeatCount,
+                onDismiss = { activeSheet = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 
     // Dedicated Bottom Sheets
     when (activeSheet) {
         ActivePlayerSheet.LYRICS -> LyricsSheet(
             lyrics = uiState.lyricsLines,
+            rawLyricsText = uiState.rawLyricsText,
             isLoading = uiState.isLyricsLoading,
             currentPositionMs = playerState.positionMs,
             errorMessage = uiState.lyricsErrorMessage,
             onSeekTo = onSeekTo,
-            onPickManualLrc = onPickManualLrc,
-            onGrantFolderAccess = onGrantLyricsFolder,
+            onUploadFile = onPickManualLrc,
+            onSaveLyrics = onSaveLyrics,
+            onDeleteLyrics = onDeleteLyrics,
+            onClearError = onClearLyricsError,
             onDismiss = { activeSheet = null },
         )
 
@@ -727,14 +749,7 @@ fun NowPlayingScreen(
             onDismiss = { activeSheet = null },
         )
 
-        ActivePlayerSheet.QUEUE -> QueueBottomSheet(
-            queue = playerState.queue,
-            currentTrackId = track?.id,
-            onPlayIndex = onPlayQueueIndex,
-            onMoveItem = onMoveQueueItem,
-            onRemoveIndex = onRemoveQueueItem,
-            onDismiss = { activeSheet = null },
-        )
+        ActivePlayerSheet.QUEUE -> Unit
 
         null -> Unit
     }
@@ -891,7 +906,7 @@ private fun NothingHeroPlayPauseButton(
                     isPlaying = isPlaying,
                     contentDescription = null,
                     tint = borderColor,
-                    iconSize = 34.dp,
+                    iconSize = 24.dp,
                 )
             }
         }
@@ -946,7 +961,7 @@ private fun SmallSeekPill(
         ) {
             Text(
                 text = label,
-                style = VPlayerMonoDetailStyle.copy(fontSize = 12.sp),
+                style = VPlayerThemeExtras.textStyles.duration,
                 color = MaterialTheme.colorScheme.onBackground,
             )
         }
@@ -967,7 +982,7 @@ private fun PlayerToolButton(
             .widthIn(min = 56.dp)
             .heightIn(min = 52.dp)
             .pressScale(interactionSource = interactionSource)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MaterialTheme.shapes.small)
             .clickable(
                 role = Role.Button,
                 interactionSource = interactionSource,
@@ -1102,7 +1117,7 @@ private fun PlayerInfoRow(
         )
         Text(
             text = value,
-            style = if (monospace) VPlayerMonoDetailStyle else MaterialTheme.typography.bodyMedium,
+            style = if (monospace) VPlayerThemeExtras.textStyles.monoDetail else MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

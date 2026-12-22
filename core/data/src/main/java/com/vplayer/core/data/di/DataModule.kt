@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.room.Room
 import com.vplayer.core.data.local.db.PlaylistDao
 import com.vplayer.core.data.local.db.TrackDao
+import com.vplayer.core.data.local.db.TrackLyricsDao
 import com.vplayer.core.data.local.db.VPlayerDatabase
 import com.vplayer.core.data.repository.LocalMediaLibraryRepository
 import com.vplayer.core.data.repository.MediaLibraryRepository
@@ -44,7 +45,12 @@ object DataModule {
             VPlayerDatabase::class.java,
             "vplayer_local.db",
         )
-            .addMigrations(VPlayerDatabase.MIGRATION_2_3, VPlayerDatabase.MIGRATION_3_4)
+            .addMigrations(
+                VPlayerDatabase.MIGRATION_2_3,
+                VPlayerDatabase.MIGRATION_3_4,
+                VPlayerDatabase.MIGRATION_4_5,
+                VPlayerDatabase.MIGRATION_5_6,
+            )
             .build()
 
     @Provides
@@ -54,6 +60,10 @@ object DataModule {
     @Provides
     fun providePlaylistDao(database: VPlayerDatabase): PlaylistDao =
         database.playlistDao()
+
+    @Provides
+    fun provideTrackLyricsDao(database: VPlayerDatabase): TrackLyricsDao =
+        database.trackLyricsDao()
 }
 
 @Module

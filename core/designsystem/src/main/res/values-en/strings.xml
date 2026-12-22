@@ -160,16 +160,27 @@
 
     <!-- Lyrics Sheet -->
     <string name="lyrics_title">Lyrics</string>
-    <string name="lyrics_loading">Looking for local lyrics…</string>
-    <string name="lyrics_empty_title">No synced lyrics found</string>
-    <string name="lyrics_empty_subtitle">Pick a .lrc file manually or grant access to the lyrics folder to load them automatically.</string>
-    <string name="lyrics_pick_manual_button">Pick .lrc file manually</string>
-    <string name="lyrics_grant_folder_button">Grant lyrics folder access</string>
-    <string name="lyrics_cd_pick_manual">Pick lyrics file manually</string>
-    <string name="lyrics_cd_grant_folder">Add saved lyrics folder</string>
+    <string name="lyrics_loading">Loading lyrics…</string>
+    <string name="lyrics_empty_title">No lyrics for this song</string>
+    <string name="lyrics_empty_subtitle">Upload a (.lrc or .txt) file or paste lyrics directly.</string>
+    <string name="lyrics_upload_file_button">Upload file</string>
+    <string name="lyrics_paste_button">Paste lyrics</string>
     <string name="lyrics_auto_scroll_paused">Auto-scroll paused briefly</string>
     <string name="lyrics_active_dot_cd">Currently active line</string>
-    <string name="lyrics_pick_failed">Could not read the selected lyrics file</string>
+    <string name="lyrics_pick_failed">Could not read file. Choose a UTF-8 .lrc or .txt file.</string>
+    <string name="lyrics_empty_input_error">Enter lyrics text before saving.</string>
+    <string name="lyrics_cd_edit">Edit lyrics</string>
+    <string name="lyrics_cd_delete">Delete lyrics</string>
+    <string name="lyrics_editor_title_paste">Paste lyrics</string>
+    <string name="lyrics_editor_title_edit">Edit lyrics</string>
+    <string name="lyrics_editor_hint">Type or paste lyrics here.\nAdd timestamps like [00:12.00] to sync automatically, or plain text to scroll manually.</string>
+    <string name="lyrics_delete_dialog_title">Delete lyrics?</string>
+    <string name="lyrics_delete_dialog_message">This removes the saved lyrics for this song only.</string>
+    <string name="lyrics_delete_confirm">Delete</string>
+    <string name="lyrics_pick_manual_button">Upload file</string>
+    <string name="lyrics_grant_folder_button">Grant lyrics folder access</string>
+    <string name="lyrics_cd_pick_manual">Upload lyrics file</string>
+    <string name="lyrics_cd_grant_folder">Add saved lyrics folder</string>
 
     <!-- Equalizer Sheet -->
     <string name="eq_title">Equalizer</string>
@@ -206,13 +217,21 @@
     <string name="sleep_fading_out">Fading out…</string>
     <string name="sleep_cancel">Cancel timer</string>
 
-    <!-- Queue Sheet -->
+    <!-- Queue Screen -->
     <string name="queue_title">Up next</string>
     <string name="queue_hint">Drag handle to reorder</string>
     <string name="queue_count_fmt">%1$d tracks</string>
     <string name="queue_empty">The playback queue is empty.</string>
     <string name="queue_cd_drag">Drag to reorder %1$s</string>
     <string name="queue_cd_remove">Remove %1$s from queue</string>
+    <string name="queue_cd_return_to_player">Return to player</string>
+    <string name="queue_mode_repeat">Repeat</string>
+    <string name="queue_mode_sequential">Sequential</string>
+    <string name="queue_mode_shuffle">Shuffle</string>
+    <string name="queue_repeat_counter_title">Repeat current track</string>
+    <string name="queue_repeat_cd_decrease">Decrease repeat count</string>
+    <string name="queue_repeat_cd_increase">Increase repeat count</string>
+    <string name="queue_repeat_infinite_hint">Less than 1 = ∞ (infinite)</string>
 
     <!-- Home Screen Widget -->
     <string name="widget_description">Quick OLED playback controls widget</string>
@@ -355,4 +374,47 @@
     <string name="player_error_connection">Could not connect to playback service</string>
     <string name="player_error_generic">Unable to play this item</string>
     <string name="player_error_dismiss">Dismiss</string>
+
+    <!-- Compact Settings Hub & Sub-pages -->
+    <string name="settings_nav_theme">Theme</string>
+    <string name="settings_nav_language">Language</string>
+    <string name="settings_nav_files">Files</string>
+    <string name="settings_nav_recently_deleted">Recently Deleted</string>
+    <string name="settings_nav_playback">Playback</string>
+    <string name="settings_nav_playtime">Play Time</string>
+    <string name="settings_cd_back_to_hub">Back to settings list</string>
+    <string name="settings_permissions_title">Permissions</string>
+    <string name="settings_permissions_subtitle">Check audio, video, and notification access or re-request any denied permission.</string>
+    <string name="settings_permissions_all_ok">All permissions granted</string>
+    <string name="settings_permissions_missing_btn">Request missing permissions</string>
+    <string name="settings_permissions_open_settings">Open app settings</string>
+
+    <!-- Theme Tabs, 16-Color Grid & HEX Picker -->
+    <string name="theme_tab_colors">Colors</string>
+    <string name="theme_tab_shape_font">Shape &amp; Font</string>
+    <string name="theme_tab_background">Background</string>
+    <string name="theme_target_accent">Accent</string>
+    <string name="theme_target_background">Background</string>
+    <string name="theme_target_cards">Cards</string>
+    <string name="theme_hex_label">HEX color code</string>
+    <string name="theme_hex_apply">Apply</string>
+    <string name="theme_hex_invalid">Invalid HEX — e.g. #D71921</string>
+    <string name="theme_contrast_badge_fmt">Contrast %1$.1f:1</string>
+    <string name="theme_direction_section">Layout direction</string>
+
+    <!-- First-Launch Welcome & Permissions -->
+    <string name="welcome_title">Welcome to V-Player</string>
+    <string name="welcome_subtitle">Grant the permissions below together for smooth playback. You can continue even if you deny any permission and change it later.</string>
+    <string name="welcome_perm_audio_title">Audio</string>
+    <string name="welcome_perm_audio_desc">To scan and play songs and audio files on your device.</string>
+    <string name="welcome_perm_video_title">Video</string>
+    <string name="welcome_perm_video_desc">To play local videos from your library.</string>
+    <string name="welcome_perm_notif_title">Notifications</string>
+    <string name="welcome_perm_notif_desc">To show playback controls in the notification shade.</string>
+    <string name="welcome_special_note">SAF folder access and ringtone settings are requested only when needed.</string>
+    <string name="welcome_btn_grant_all">Grant permissions &amp; continue</string>
+    <string name="welcome_btn_skip">Continue for now</string>
+    <string name="welcome_status_granted">Granted</string>
+    <string name="welcome_status_needed">Needed</string>
+    <string name="lib_perm_retry_missing">Request missing permissions</string>
 </resources>

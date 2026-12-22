@@ -14,6 +14,7 @@ data class PlayerScreenUiState(
     val sleepTimerState: SleepTimerState = SleepTimerState(),
     val audioDetails: TrackAudioDetails = TrackAudioDetails(),
     val lyricsLines: List<LyricLine> = emptyList(),
+    val rawLyricsText: String = "",
     val isLyricsLoading: Boolean = false,
     val lyricsErrorMessage: String? = null,
     val isHalftoneEnabled: Boolean = true,

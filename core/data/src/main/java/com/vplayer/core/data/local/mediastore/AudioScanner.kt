@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import com.vplayer.core.data.R as DataR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.model.MediaType
@@ -85,7 +86,7 @@ class AudioScanner @Inject constructor(
                 selectionArgs,
                 sortOrder,
             ) ?: return@withContext AudioScanResult.Failure(
-                message = "تعذّر الوصول إلى MediaStore في هذا الجهاز",
+                message = context.getString(DataR.string.error_mediastore_unavailable),
             )
 
             cursor.use { c ->
@@ -103,7 +104,7 @@ class AudioScanner @Inject constructor(
 
                 if (idIdx < 0 || durationIdx < 0) {
                     return@withContext AudioScanResult.Failure(
-                        message = "أعمدة MediaStore الأساسية غير متوفرة",
+                        message = context.getString(DataR.string.error_mediastore_columns_missing),
                     )
                 }
 
@@ -117,19 +118,21 @@ class AudioScanner @Inject constructor(
                         val displayName = safeString(c, displayNameIdx)
                             .substringBeforeLast('.')
                         val rawTitle = safeString(c, titleIdx)
+                        val unknownTitle = context.getString(DataR.string.fallback_unknown_title)
+                        val unknownArtist = context.getString(DataR.string.fallback_unknown_artist)
                         val title = sanitizeText(
                             raw = rawTitle.ifBlank { displayName },
-                            fallback = UNKNOWN_TITLE,
+                            fallback = unknownTitle,
                             maxLength = MAX_TITLE_LENGTH,
                         )
 
                         val rawArtist = safeString(c, artistIdx)
                         val artist = if (rawArtist == MediaStore.UNKNOWN_STRING) {
-                            UNKNOWN_ARTIST
+                            unknownArtist
                         } else {
                             sanitizeText(
                                 raw = rawArtist,
-                                fallback = UNKNOWN_ARTIST,
+                                fallback = unknownArtist,
                                 maxLength = MAX_METADATA_LENGTH,
                             )
                         }
@@ -199,7 +202,7 @@ class AudioScanner @Inject constructor(
             AudioScanResult.PermissionDenied
         } catch (throwable: Throwable) {
             AudioScanResult.Failure(
-                message = throwable.localizedMessage ?: "حدث خطأ غير متوقع أثناء فحص الصوتيات",
+                message = throwable.localizedMessage ?: context.getString(DataR.string.error_audio_scan_unexpected),
                 cause = throwable,
             )
         }
@@ -251,8 +254,6 @@ class AudioScanner @Inject constructor(
         private const val MAX_PATH_LENGTH = 512
         private const val DEFAULT_MIME_TYPE = "audio/*"
         private const val DEFAULT_FOLDER = "Music"
-        private const val UNKNOWN_TITLE = "بدون عنوان"
-        private const val UNKNOWN_ARTIST = "فنان غير معروف"
         private val ALBUM_ART_BASE_URI: Uri = Uri.parse("content://media/external/audio/albumart")
     }
 }

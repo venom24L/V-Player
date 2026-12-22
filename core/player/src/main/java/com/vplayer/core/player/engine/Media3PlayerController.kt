@@ -82,6 +82,12 @@ class Media3PlayerController @Inject constructor(
         }
     }
 
+    private val mediaControllerListener = object : MediaController.Listener {
+        override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+            syncFromController()
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) = syncFromController()
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -126,12 +132,18 @@ class Media3PlayerController @Inject constructor(
             )
         }
 
+        val isDifferentTrack = _uiState.value.currentTrack?.id != track.id
         _uiState.update {
             it.copy(
                 currentTrack = track,
                 queue = effectiveQueue,
                 positionMs = resumeStartPositionMs,
                 durationMs = track.durationMs,
+                trackRepeatCount = if (isDifferentTrack) {
+                    TrackRepeatController.DEFAULT_COUNT
+                } else {
+                    it.trackRepeatCount
+                },
                 errorMessage = null,
                 errorCode = null,
             )
@@ -254,6 +266,66 @@ class Media3PlayerController @Inject constructor(
         }
     }
 
+    override fun setTrackRepeatCount(count: Int) {
+        val normalized = TrackRepeatController.normalize(count)
+        _uiState.update { it.copy(trackRepeatCount = normalized) }
+        withControllerOnMain { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_SET_REPEAT_COUNT, Bundle.EMPTY)
+            val args = Bundle().apply { putInt(PlaybackService.EXTRA_REPEAT_COUNT, normalized) }
+            if (controller.isSessionCommandAvailable(command)) {
+                controller.sendCustomCommand(command, args)
+            } else {
+                controller.repeatMode = if (normalized == TrackRepeatController.INFINITE_COUNT ||
+                    normalized > TrackRepeatController.DEFAULT_COUNT
+                ) {
+                    Player.REPEAT_MODE_ONE
+                } else {
+                    Player.REPEAT_MODE_ALL
+                }
+            }
+            syncFromController()
+        }
+    }
+
+    override fun incrementTrackRepeatCount() {
+        val temp = TrackRepeatController(_uiState.value.trackRepeatCount)
+        val next = temp.increment()
+        _uiState.update { it.copy(trackRepeatCount = next) }
+        withControllerOnMain { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_INCREMENT_REPEAT_COUNT, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                controller.sendCustomCommand(command, Bundle.EMPTY)
+            }
+            syncFromController()
+        }
+    }
+
+    override fun decrementTrackRepeatCount() {
+        val temp = TrackRepeatController(_uiState.value.trackRepeatCount)
+        val next = temp.decrement()
+        _uiState.update { it.copy(trackRepeatCount = next) }
+        withControllerOnMain { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_DECREMENT_REPEAT_COUNT, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                controller.sendCustomCommand(command, Bundle.EMPTY)
+            }
+            syncFromController()
+        }
+    }
+
+    override fun cycleTrackRepeatCount() {
+        val temp = TrackRepeatController(_uiState.value.trackRepeatCount)
+        val next = temp.cycleNotificationRepeat()
+        _uiState.update { it.copy(trackRepeatCount = next) }
+        withControllerOnMain { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                controller.sendCustomCommand(command, Bundle.EMPTY)
+            }
+            syncFromController()
+        }
+    }
+
     override fun toggleShuffle() {
         withControllerOnMain { controller ->
             controller.shuffleModeEnabled = !controller.shuffleModeEnabled
@@ -311,11 +383,17 @@ class Media3PlayerController @Inject constructor(
         val currentQueue = _uiState.value.queue
         if (index !in currentQueue.indices) return
         val target = currentQueue[index]
+        val isDifferentTrack = _uiState.value.currentTrack?.id != target.id
         _uiState.update {
             it.copy(
                 currentTrack = target,
                 positionMs = 0L,
                 durationMs = target.durationMs,
+                trackRepeatCount = if (isDifferentTrack) {
+                    TrackRepeatController.DEFAULT_COUNT
+                } else {
+                    it.trackRepeatCount
+                },
                 errorMessage = null,
                 errorCode = null,
             )
@@ -388,9 +466,12 @@ class Media3PlayerController @Inject constructor(
             context,
             ComponentName(context, PlaybackService::class.java),
         ).let { token ->
-            MediaController.Builder(context, token).buildAsync().also {
-                controllerFuture = it
-            }
+            MediaController.Builder(context, token)
+                .setListener(mediaControllerListener)
+                .buildAsync()
+                .also {
+                    controllerFuture = it
+                }
         }
 
         future.addListener(
@@ -428,6 +509,19 @@ class Media3PlayerController @Inject constructor(
             ?: resolvedTrack?.durationMs
             ?: 0L
 
+        val reportedRepeatCount = controller.sessionExtras.getInt(
+            PlaybackService.EXTRA_REPEAT_COUNT,
+            TrackRepeatController.DEFAULT_COUNT,
+        )
+        val reportedShuffleOrder = if (controller.shuffleModeEnabled) {
+            controller.sessionExtras
+                .getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)
+                ?.toList()
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+
         _uiState.update { state ->
             state.copy(
                 currentTrack = resolvedTrack,
@@ -440,6 +534,8 @@ class Media3PlayerController @Inject constructor(
                 ),
                 repeatMode = controller.repeatMode.toRepeatModeState(),
                 isShuffleEnabled = controller.shuffleModeEnabled,
+                shuffleOrder = reportedShuffleOrder,
+                trackRepeatCount = TrackRepeatController.normalize(reportedRepeatCount),
                 errorMessage = state.errorMessage,
                 errorCode = state.errorCode,
             )

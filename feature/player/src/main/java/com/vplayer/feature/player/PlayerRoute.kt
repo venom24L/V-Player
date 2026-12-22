@@ -33,19 +33,11 @@ fun PlayerRoute(
         onPauseOrDispose { viewModel.setUiVisible(false) }
     }
 
-    val manualLrcLauncher = rememberLauncherForActivityResult(
+    val lyricsFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            viewModel.onManualLrcPicked(uri)
-        }
-    }
-
-    val folderAccessLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri ->
-        if (treeUri != null) {
-            viewModel.onLyricsFolderGranted(treeUri)
+            viewModel.onLyricsFilePicked(uri)
         }
     }
 
@@ -59,14 +51,7 @@ fun PlayerRoute(
         onSkipNext = viewModel::skipToNext,
         onSkipPrevious = viewModel::skipToPrevious,
         onToggleShuffle = viewModel::toggleShuffle,
-        onCycleRepeat = {
-            val next = when (uiState.playerState.repeatMode) {
-                RepeatModeState.OFF -> RepeatModeState.ALL
-                RepeatModeState.ALL -> RepeatModeState.ONE
-                RepeatModeState.ONE -> RepeatModeState.OFF
-            }
-            viewModel.setRepeatMode(next)
-        },
+        onCycleRepeat = viewModel::cycleTrackRepeatCount,
         onSelectSpeed = viewModel::setPlaybackSpeed,
         onToggleHalftone = viewModel::toggleHalftoneFilter,
         onToggleFavorite = viewModel::toggleFavorite,
@@ -96,13 +81,16 @@ fun PlayerRoute(
         onPlayQueueIndex = viewModel::playQueueIndex,
         onMoveQueueItem = viewModel::moveQueueItem,
         onRemoveQueueItem = viewModel::removeQueueItem,
+        onSetShuffleEnabled = viewModel::setShuffleEnabled,
+        onIncrementRepeatCount = viewModel::incrementTrackRepeatCount,
+        onDecrementRepeatCount = viewModel::decrementTrackRepeatCount,
         onPickManualLrc = {
-            // Broad MIME filter ensures .lrc files remain selectable across all OEM file pickers.
-            manualLrcLauncher.launch(arrayOf("*/*"))
+            // Broad MIME filter ensures .lrc and .txt files remain selectable across all OEM file pickers.
+            lyricsFileLauncher.launch(arrayOf("*/*"))
         },
-        onGrantLyricsFolder = {
-            folderAccessLauncher.launch(null)
-        },
+        onSaveLyrics = viewModel::savePastedOrEditedLyrics,
+        onDeleteLyrics = viewModel::deleteLyrics,
+        onClearLyricsError = viewModel::clearLyricsError,
         onClearError = viewModel::clearError,
         modifier = modifier,
     )

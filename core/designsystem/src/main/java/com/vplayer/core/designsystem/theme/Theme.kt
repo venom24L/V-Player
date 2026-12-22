@@ -27,10 +27,13 @@ data class VPlayerExtendedColors(
     val outlineSubtle: Color = VPlayerColors.DarkOutlineSubtle,
     val textMuted: Color = VPlayerColors.DarkTextMuted,
     val accentRed: Color = VPlayerColors.NothingRed,
+    val readableAccentOnSurface: Color = VPlayerColors.NothingRed,
+    val onBackgroundVariant: Color = VPlayerColors.DarkTextSecondary,
 )
 
 val LocalVPlayerExtendedColors = staticCompositionLocalOf { VPlayerExtendedColors() }
 val LocalVPlayerThemeSpec = staticCompositionLocalOf { VPlayerThemeSpec.Default }
+val LocalVPlayerScaledTextStyles = staticCompositionLocalOf { VPlayerScaledTextStyles() }
 
 /**
  * Context wrapper that overrides [getResources] with a configuration-localized [Resources]
@@ -105,6 +108,7 @@ fun VPlayerTheme(
         LocalLayoutDirection provides layoutDirection,
         LocalVPlayerExtendedColors provides resolved.extendedColors,
         LocalVPlayerThemeSpec provides themeSpec,
+        LocalVPlayerScaledTextStyles provides resolved.scaledTextStyles,
         LocalAnimationsEnabled provides animationsEnabled,
     ) {
         MaterialTheme(
@@ -122,4 +126,7 @@ object VPlayerThemeExtras {
 
     val themeSpec: VPlayerThemeSpec
         @Composable get() = LocalVPlayerThemeSpec.current
+
+    val textStyles: VPlayerScaledTextStyles
+        @Composable get() = LocalVPlayerScaledTextStyles.current
 }

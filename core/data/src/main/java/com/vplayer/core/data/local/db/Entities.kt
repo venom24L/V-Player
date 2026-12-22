@@ -56,6 +56,8 @@ data class TrackEntity(
     @ColumnInfo(defaultValue = "0") val isTrashed: Boolean = false,
     val trashedAtMs: Long? = null,
     val trashExpiresAtMs: Long? = null,
+    @ColumnInfo(defaultValue = "0") val lastPlayedAtMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val skipCount: Int = 0,
 )
 
 /**
@@ -95,6 +97,27 @@ data class PlaylistTrackCrossRef(
     val playlistId: Long,
     val trackId: Long,
     val position: Int = 0,
+)
+
+/**
+ * Per-track saved lyrics (synced LRC or plain UTF-8 text) stored inside the app's local DB.
+ * Kept in a dedicated table so track library queries never load large lyrics text blobs on low-RAM devices.
+ */
+@Entity(
+    tableName = "track_lyrics",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class TrackLyricsEntity(
+    @PrimaryKey val trackId: Long,
+    val content: String,
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
 /**
@@ -146,6 +169,8 @@ fun TrackEntity.toDomain(): MediaTrack = MediaTrack(
     isTrashed = isTrashed,
     trashedAtMs = trashedAtMs,
     trashExpiresAtMs = trashExpiresAtMs,
+    lastPlayedAtMs = lastPlayedAtMs,
+    skipCount = skipCount,
 )
 
 fun TrackFolderSummary.toDomain(): MediaFolder = MediaFolder(

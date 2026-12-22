@@ -54,7 +54,7 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
+import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 
 /**
  * Nothing OS Sort BottomSheet supporting NAME, DATE_ADDED, DURATION, and SIZE + direction.
@@ -357,7 +357,7 @@ private fun InfoRow(
         )
         Text(
             text = value,
-            style = if (monospace) VPlayerMonoDetailStyle else MaterialTheme.typography.bodyMedium,
+            style = if (monospace) VPlayerThemeExtras.textStyles.monoDetail else MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

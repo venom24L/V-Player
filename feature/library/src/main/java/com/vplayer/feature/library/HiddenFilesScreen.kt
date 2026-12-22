@@ -56,7 +56,6 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import kotlinx.coroutines.launch
 
@@ -237,7 +236,7 @@ private fun HiddenTrackRow(
                     )
                     Text(
                         text = formatDurationMs(track.durationMs),
-                        style = VPlayerDurationTextStyle,
+                        style = VPlayerThemeExtras.textStyles.duration,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )

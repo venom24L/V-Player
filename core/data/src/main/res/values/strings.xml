@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_mediastore_unavailable">تعذّر الوصول إلى MediaStore في هذا الجهاز</string>
+    <string name="error_mediastore_columns_missing">أعمدة MediaStore الأساسية غير متوفرة</string>
+    <string name="error_audio_scan_unexpected">حدث خطأ غير متوقع أثناء فحص الصوتيات</string>
+    <string name="error_saf_scan_failed">تعذّر فحص مجلد SAF</string>
+    <string name="error_db_sync_failed">تعذّرت مزامنة قاعدة البيانات المحلية</string>
+    <string name="error_saf_sync_failed">تعذّرت مزامنة المجلدات المخفية</string>
+    <string name="fallback_unknown_title">بدون عنوان</string>
+    <string name="fallback_unknown_artist">فنان غير معروف</string>
+</resources>

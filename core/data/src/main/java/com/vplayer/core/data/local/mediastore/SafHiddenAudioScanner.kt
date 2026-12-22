@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.vplayer.core.data.R as DataR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.model.MediaTrackSource
@@ -78,7 +79,7 @@ class SafHiddenAudioScanner @Inject constructor(
             )
         } catch (throwable: Throwable) {
             SafScanResult.Failure(
-                message = throwable.localizedMessage ?: "Failed to scan SAF folder",
+                message = throwable.localizedMessage ?: context.getString(DataR.string.error_saf_scan_failed),
                 cause = throwable,
             )
         }
@@ -167,8 +168,9 @@ class SafHiddenAudioScanner @Inject constructor(
                         id = trackId,
                         title = metadata.title?.take(MAX_TITLE_LENGTH)?.ifBlank { fallbackTitle }
                             ?: fallbackTitle,
-                        artist = metadata.artist?.take(MAX_METADATA_LENGTH)?.ifBlank { UNKNOWN_ARTIST }
-                            ?: UNKNOWN_ARTIST,
+                        artist = metadata.artist?.take(MAX_METADATA_LENGTH)
+                            ?.ifBlank { context.getString(DataR.string.fallback_unknown_artist) }
+                            ?: context.getString(DataR.string.fallback_unknown_artist),
                         album = metadata.album?.take(MAX_METADATA_LENGTH).orEmpty(),
                         folderName = folderName.take(MAX_METADATA_LENGTH),
                         folderPath = folderPath.take(MAX_PATH_LENGTH),
@@ -235,7 +237,6 @@ class SafHiddenAudioScanner @Inject constructor(
         private const val MAX_METADATA_LENGTH = 160
         private const val MAX_PATH_LENGTH = 512
         private const val DEFAULT_MIME_TYPE = "audio/*"
-        private const val UNKNOWN_ARTIST = "فنان غير معروف"
 
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus",

@@ -160,16 +160,27 @@
 
     <!-- Lyrics Sheet -->
     <string name="lyrics_title">كلمات المقطع</string>
-    <string name="lyrics_loading">جارٍ البحث عن ملف الكلمات…</string>
-    <string name="lyrics_empty_title">لا توجد كلمات متزامنة</string>
-    <string name="lyrics_empty_subtitle">اختر ملف LRC يدوياً أو امنح التطبيق الوصول لمجلد الكلمات لعرضها تلقائياً.</string>
-    <string name="lyrics_pick_manual_button">اختيار ملف LRC يدوياً</string>
-    <string name="lyrics_grant_folder_button">الوصول لمجلد الكلمات</string>
-    <string name="lyrics_cd_pick_manual">اختيار ملف كلمات يدوياً</string>
-    <string name="lyrics_cd_grant_folder">إضافة مجلد كلمات محفوظ</string>
+    <string name="lyrics_loading">جارٍ تحميل الكلمات…</string>
+    <string name="lyrics_empty_title">لا توجد كلمات لهذه الأغنية</string>
+    <string name="lyrics_empty_subtitle">ارفع ملف (.lrc أو .txt) أو الصق الكلمات مباشرة.</string>
+    <string name="lyrics_upload_file_button">رفع ملف</string>
+    <string name="lyrics_paste_button">لصق الكلمات</string>
     <string name="lyrics_auto_scroll_paused">تم إيقاف التمرير التلقائي مؤقتاً</string>
     <string name="lyrics_active_dot_cd">السطر النشط حالياً</string>
-    <string name="lyrics_pick_failed">تعذّرت قراءة ملف الكلمات المحدد</string>
+    <string name="lyrics_pick_failed">تعذّرت قراءة الملف. اختر ملف .lrc أو .txt بترميز UTF-8.</string>
+    <string name="lyrics_empty_input_error">أدخل نص الكلمات قبل الحفظ.</string>
+    <string name="lyrics_cd_edit">تعديل الكلمات</string>
+    <string name="lyrics_cd_delete">حذف الكلمات</string>
+    <string name="lyrics_editor_title_paste">لصق الكلمات</string>
+    <string name="lyrics_editor_title_edit">تعديل الكلمات</string>
+    <string name="lyrics_editor_hint">اكتب أو الصق الكلمات هنا.\nأضف توقيتات مثل [00:12.00] للمزامنة التلقائية، أو نص عادي للسحب باليد.</string>
+    <string name="lyrics_delete_dialog_title">حذف الكلمات؟</string>
+    <string name="lyrics_delete_dialog_message">سيتم حذف الكلمات المحفوظة لهذه الأغنية فقط.</string>
+    <string name="lyrics_delete_confirm">حذف</string>
+    <string name="lyrics_pick_manual_button">رفع ملف</string>
+    <string name="lyrics_grant_folder_button">الوصول لمجلد الكلمات</string>
+    <string name="lyrics_cd_pick_manual">رفع ملف كلمات</string>
+    <string name="lyrics_cd_grant_folder">إضافة مجلد كلمات محفوظ</string>
 
     <!-- Equalizer Sheet -->
     <string name="eq_title">معادل الصوت</string>
@@ -206,13 +217,21 @@
     <string name="sleep_fading_out">جارٍ خفض الصوت تدريجياً…</string>
     <string name="sleep_cancel">إلغاء المؤقت</string>
 
-    <!-- Queue Sheet -->
+    <!-- Queue Screen -->
     <string name="queue_title">قائمة الانتظار</string>
     <string name="queue_hint">اسحب المقبض لإعادة الترتيب</string>
     <string name="queue_count_fmt">%1$d مقاطع</string>
     <string name="queue_empty">قائمة الانتظار فارغة حالياً.</string>
     <string name="queue_cd_drag">سحب لإعادة ترتيب %1$s</string>
     <string name="queue_cd_remove">إزالة %1$s من قائمة الانتظار</string>
+    <string name="queue_cd_return_to_player">العودة إلى المشغل</string>
+    <string name="queue_mode_repeat">تكرار</string>
+    <string name="queue_mode_sequential">بالترتيب</string>
+    <string name="queue_mode_shuffle">عشوائي</string>
+    <string name="queue_repeat_counter_title">تكرار الأغنية الحالية</string>
+    <string name="queue_repeat_cd_decrease">تقليل عدد التكرار</string>
+    <string name="queue_repeat_cd_increase">زيادة عدد التكرار</string>
+    <string name="queue_repeat_infinite_hint">أقل من 1 = ∞ (تكرار لا نهائي)</string>
 
     <!-- Home Screen Widget -->
     <string name="widget_description">أداة تحكم سريعة في التشغيل بتصميم نقطي داكن</string>
@@ -355,4 +374,47 @@
     <string name="player_error_connection">تعذّر الاتصال بخدمة التشغيل</string>
     <string name="player_error_generic">تعذّر تشغيل هذا المقطع</string>
     <string name="player_error_dismiss">إخفاء</string>
+
+    <!-- Compact Settings Hub & Sub-pages -->
+    <string name="settings_nav_theme">المظهر</string>
+    <string name="settings_nav_language">اللغة</string>
+    <string name="settings_nav_files">الملفات</string>
+    <string name="settings_nav_recently_deleted">المحذوفة مؤخراً</string>
+    <string name="settings_nav_playback">التشغيل</string>
+    <string name="settings_nav_playtime">وقت التشغيل</string>
+    <string name="settings_cd_back_to_hub">العودة لقائمة الإعدادات</string>
+    <string name="settings_permissions_title">الأذونات</string>
+    <string name="settings_permissions_subtitle">تحقق من أذونات الصوت والفيديو والإشعارات أو أعد طلب المرفوض منها.</string>
+    <string name="settings_permissions_all_ok">جميع الأذونات ممنوحة</string>
+    <string name="settings_permissions_missing_btn">طلب الأذونات المرفوضة</string>
+    <string name="settings_permissions_open_settings">فتح إعدادات التطبيق</string>
+
+    <!-- Theme Tabs, 16-Color Grid & HEX Picker -->
+    <string name="theme_tab_colors">الألوان</string>
+    <string name="theme_tab_shape_font">الشكل والخط</string>
+    <string name="theme_tab_background">الخلفية</string>
+    <string name="theme_target_accent">الأساسي</string>
+    <string name="theme_target_background">الخلفية</string>
+    <string name="theme_target_cards">البطاقات</string>
+    <string name="theme_hex_label">كود اللون HEX</string>
+    <string name="theme_hex_apply">تطبيق</string>
+    <string name="theme_hex_invalid">كود غير صالح — مثال: #D71921</string>
+    <string name="theme_contrast_badge_fmt">التباين %1$.1f:1</string>
+    <string name="theme_direction_section">اتجاه الواجهة</string>
+
+    <!-- First-Launch Welcome & Permissions -->
+    <string name="welcome_title">أهلاً بك في V-Player</string>
+    <string name="welcome_subtitle">لتشغيل ملفاتك بسلاسة، امنح الأذونات التالية دفعة واحدة. يمكنك المتابعة حتى لو رفضت أي إذن وتعديله لاحقاً.</string>
+    <string name="welcome_perm_audio_title">الصوت</string>
+    <string name="welcome_perm_audio_desc">لقراءة وتشغيل الأغاني والملفات الصوتية على جهازك.</string>
+    <string name="welcome_perm_video_title">الفيديو</string>
+    <string name="welcome_perm_video_desc">لتشغيل مقاطع الفيديو المحلية من مكتبتك.</string>
+    <string name="welcome_perm_notif_title">الإشعارات</string>
+    <string name="welcome_perm_notif_desc">لإظهار أزرار التحكم في التشغيل في شريط الإشعارات.</string>
+    <string name="welcome_special_note">اختيار مجلدات SAF وتعيين النغمة يُطلبان فقط وقت الحاجة.</string>
+    <string name="welcome_btn_grant_all">منح الأذونات والمتابعة</string>
+    <string name="welcome_btn_skip">المتابعة الآن</string>
+    <string name="welcome_status_granted">ممنوح</string>
+    <string name="welcome_status_needed">مطلوب</string>
+    <string name="lib_perm_retry_missing">طلب الأذونات المرفوضة</string>
 </resources>

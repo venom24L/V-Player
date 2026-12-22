@@ -35,7 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.ui.res.painterResource
+import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,7 +89,6 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
-import com.vplayer.core.designsystem.theme.VPlayerDurationTextStyle
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.pressScale
@@ -187,12 +187,12 @@ fun AlbumArtThumbnail(
     contentDescription: String,
     size: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 10.dp,
+    cornerRadius: Dp? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val targetPx = remember(size, density) { with(density) { size.roundToPx().coerceAtLeast(32) } }
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = cornerRadius?.let { RoundedCornerShape(it) } ?: MaterialTheme.shapes.small
     val borderColor = MaterialTheme.colorScheme.outline
 
     Box(
@@ -201,9 +201,11 @@ fun AlbumArtThumbnail(
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
             .drawBehind {
+                val radiusPx = (cornerRadius?.toPx())
+                    ?: shape.topStart.toPx(this.size, this)
                 drawRoundRect(
                     color = borderColor,
-                    cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
                     style = Stroke(width = 1.dp.toPx()),
                 )
             },
@@ -373,19 +375,21 @@ fun LibraryTrackItemRow(
     modifier: Modifier = Modifier,
 ) {
     val activeFrameColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    val activeFrameShape = MaterialTheme.shapes.medium
     val frameModifier = if (isActive) {
         Modifier
             .padding(horizontal = 12.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(activeFrameShape)
             .background(MaterialTheme.colorScheme.surface)
             .drawBehind {
+                val radiusPx = activeFrameShape.topStart.toPx(this.size, this)
                 val stroke = Stroke(
                     width = 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx()), 0f),
                 )
                 drawRoundRect(
                     color = activeFrameColor,
-                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
                     style = stroke,
                 )
             }
@@ -454,12 +458,12 @@ fun LibraryTrackItemRow(
                 )
                 Text(
                     text = "·",
-                    style = VPlayerDurationTextStyle,
+                    style = VPlayerThemeExtras.textStyles.duration,
                     color = VPlayerThemeExtras.colors.textMuted,
                 )
                 Text(
                     text = formatDurationMs(track.durationMs),
-                    style = VPlayerDurationTextStyle,
+                    style = VPlayerThemeExtras.textStyles.duration,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
@@ -570,7 +574,7 @@ fun MiniPlayerBar(
                     }
                     Text(
                         text = "-${formatDurationMs(remainingMs)}",
-                        style = VPlayerDurationTextStyle,
+                        style = VPlayerThemeExtras.textStyles.duration,
                         color = if (playerState.isPlaying) {
                             MaterialTheme.colorScheme.primary
                         } else {
@@ -622,11 +626,7 @@ fun MiniPlayerBar(
                                 CrossfadePlayPauseIcon(
                                     isPlaying = playerState.isPlaying,
                                     contentDescription = null,
-                                    tint = if (playerState.isPlaying) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onBackground
-                                    },
+                                    tint = MaterialTheme.colorScheme.onBackground,
                                     iconSize = 20.dp,
                                 )
                             }
@@ -649,10 +649,11 @@ fun MiniPlayerBar(
                         }
 
                         NothingIconButton(
-                            icon = Icons.Rounded.SkipNext,
+                            painter = painterResource(VPlayerTransportIcons.Next),
                             contentDescription = stringResource(DsR.string.player_cd_next),
                             visualSize = 42.dp,
                             iconSize = 20.dp,
+                            tintOverride = MaterialTheme.colorScheme.onBackground,
                             onClick = onSkipNext,
                             testTag = "mini_player_next",
                         )

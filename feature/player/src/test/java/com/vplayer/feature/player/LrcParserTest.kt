@@ -110,4 +110,26 @@ class LrcParserTest {
         val extracted = LrcParser.extractEmbeddedLyrics(ByteArrayInputStream(id3))
         assertEquals(lyrics, extracted)
     }
+
+    @Test
+    fun isSupportedLyricsFile_acceptsLrcAndTxtAndRejectsBinaryExtensions() {
+        assertTrue(LrcParser.isSupportedLyricsFile("أغنية.lrc", "application/octet-stream"))
+        assertTrue(LrcParser.isSupportedLyricsFile("LYRICS.TXT", "text/plain"))
+        assertTrue(LrcParser.isSupportedLyricsFile("no_extension", "text/plain"))
+        assertTrue(LrcParser.isSupportedLyricsFile("no_extension", null))
+        assertFalse(LrcParser.isSupportedLyricsFile("song.mp3", "audio/mpeg"))
+        assertFalse(LrcParser.isSupportedLyricsFile("cover.jpg", "image/jpeg"))
+        assertFalse(LrcParser.isSupportedLyricsFile("doc.pdf", "application/pdf"))
+    }
+
+    @Test
+    fun parse_handlesArabicPlainTextWithUtf8BomAndBlankLines() {
+        val raw = "\uFEFFمرحباً يا ليل\n\nالسطر الثاني من الأغنية\n  السطر الثالث  "
+        val result = LrcParser.parse(raw)
+        assertEquals(3, result.size)
+        assertTrue(result.none { it.isSynced })
+        assertEquals("مرحباً يا ليل", result[0].text)
+        assertEquals("السطر الثاني من الأغنية", result[1].text)
+        assertEquals("السطر الثالث", result[2].text)
+    }
 }

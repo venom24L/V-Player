@@ -19,6 +19,12 @@ import com.vplayer.core.designsystem.theme.computeReadabilityShadow
 import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
+import androidx.compose.ui.test.performTextReplacement
+import com.vplayer.core.designsystem.theme.bestReadableInk
+import com.vplayer.core.designsystem.theme.contrastRatio
+import com.vplayer.core.designsystem.theme.formatHexColor
+import com.vplayer.core.designsystem.theme.parseHexColor
+import com.vplayer.feature.library.PermissionsWelcomeScreen
 import com.vplayer.feature.library.BackgroundImageStorage
 import com.vplayer.feature.library.SettingsScreen
 import com.vplayer.feature.library.ThemeSettingsScreen
@@ -49,6 +55,9 @@ class ThemeCustomizationTest {
         assertEquals(Color(0xFFFFFFFF), defaultResolved.colorScheme.onBackground)
 
         assertEquals(5, VPlayerThemePresets.all.size)
+        assertTrue(VPlayerThemePresets.accentSwatches.size >= 16)
+        assertTrue(VPlayerThemePresets.backgroundSwatches.size >= 16)
+        assertTrue(VPlayerThemePresets.cardSwatches.size >= 16)
 
         val lightResolved = resolveVPlayerTheme(VPlayerThemeSpec(presetId = VPlayerThemePresets.ID_LIGHT))
         assertTrue(lightResolved.isLightBackground)
@@ -69,6 +78,20 @@ class ThemeCustomizationTest {
         assertFalse(mixedResolved.isLightBackground)
         assertTrue(mixedResolved.isLightSurface)
         assertEquals(Color(0xFF0A0A0A), mixedResolved.colorScheme.onSurface)
+    }
+
+    @Test
+    fun `hex parser formatter and wcag contrast helpers ensure readability`() {
+        assertEquals(0xFFFF3366L, parseHexColor("#FF3366"))
+        assertEquals(0xFFFF3366L, parseHexColor("ff3366"))
+        assertEquals(0xFF112233L, parseHexColor("#123"))
+        assertNull(parseHexColor("#12345"))
+        assertNull(parseHexColor("ZZZZZZ"))
+
+        assertEquals("#D71921", formatHexColor(Color(0xFFD71921)))
+        assertEquals(Color(0xFF0A0A0A), bestReadableInk(Color(0xFFFFFF00)))
+        assertEquals(Color(0xFFFFFFFF), bestReadableInk(Color(0xFF0A1220)))
+        assertTrue(contrastRatio(Color.White, Color.Black) > 20f)
     }
 
     @Test
@@ -120,7 +143,7 @@ class ThemeCustomizationTest {
     }
 
     @Test
-    fun `settings screen shows theme row with active preset badge`() {
+    fun `settings screen shows compact theme row directly on hub`() {
         var opened = false
         composeRule.setContent {
             VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
@@ -134,21 +157,18 @@ class ThemeCustomizationTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_theme_row"))
         val row = composeRule.onNodeWithTag("settings_theme_row")
         row.assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_theme_row_badge", useUnmergedTree = true)
-            .assertIsDisplayed()
         row.performClick()
         assertTrue(opened)
     }
 
     @Test
-    fun `theme settings screen renders preview presets swatches corners photo controls and reset`() {
+    fun `theme settings screen renders pinned preview tabs hex picker direction and reset`() {
         var selectedPreset: String? = null
         var selectedCorner: VPlayerCornerStyle? = null
         var selectedAccent: Long? = null
+        var lastDirection: Boolean? = null
         var pickPhotoClicked = false
         var resetClicked = false
 
@@ -167,6 +187,8 @@ class ThemeCustomizationTest {
                         backgroundImagePath = "/tmp/nonexistent_bg.jpg",
                         backgroundDimPercent = 30,
                     ),
+                    isRtl = true,
+                    onSelectLayoutDirection = { lastDirection = it },
                     onSelectPreset = { selectedPreset = it },
                     onSelectAccentColor = { selectedAccent = it },
                     onSelectBackgroundColor = {},
@@ -183,25 +205,40 @@ class ThemeCustomizationTest {
         }
         composeRule.waitForIdle()
 
+        // Pinned preview visible on Colors tab
         composeRule.onNodeWithTag("theme_preview_card").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("theme_settings_list")
-            .performScrollToNode(hasTestTag("theme_group_presets"))
         composeRule.onNodeWithTag("theme_preset_navy").performClick()
         assertEquals(VPlayerThemePresets.ID_NAVY, selectedPreset)
 
         composeRule.onNodeWithTag("theme_settings_list")
-            .performScrollToNode(hasTestTag("theme_group_colors"))
-        composeRule.onNodeWithTag("theme_accent_swatch_2").performClick()
-        assertEquals(VPlayerThemePresets.accentSwatches[2], selectedAccent)
+            .performScrollToNode(hasTestTag("theme_accent_swatch_15"))
+        composeRule.onNodeWithTag("theme_accent_swatch_15").performClick()
+        assertEquals(VPlayerThemePresets.accentSwatches[15], selectedAccent)
 
+        // HEX picker validation and apply
         composeRule.onNodeWithTag("theme_settings_list")
-            .performScrollToNode(hasTestTag("theme_group_corners"))
+            .performScrollToNode(hasTestTag("theme_hex_input"))
+        composeRule.onNodeWithTag("theme_hex_input").performTextReplacement("#12AB34")
+        composeRule.onNodeWithTag("theme_hex_apply_button").performClick()
+        assertEquals(0xFF12AB34L, selectedAccent)
+
+        // Switch to Shape & Font tab -> layout direction moved inside Theme
+        composeRule.onNodeWithTag("theme_tab_shape_font").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("theme_preview_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_settings_list")
+            .performScrollToNode(hasTestTag("settings_direction_ltr"))
+        composeRule.onNodeWithTag("settings_direction_ltr").performClick()
+        assertEquals(false, lastDirection)
+        composeRule.onNodeWithTag("theme_settings_list")
+            .performScrollToNode(hasTestTag("theme_corner_soft"))
         composeRule.onNodeWithTag("theme_corner_soft").performClick()
         assertEquals(VPlayerCornerStyle.SOFT, selectedCorner)
 
-        composeRule.onNodeWithTag("theme_settings_list")
-            .performScrollToNode(hasTestTag("theme_pick_bg_button"))
+        // Switch to Background tab
+        composeRule.onNodeWithTag("theme_tab_background").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_pick_bg_button").performClick()
         assertTrue(pickPhotoClicked)
         composeRule.onNodeWithTag("theme_remove_bg_button").assertIsDisplayed()
@@ -213,5 +250,30 @@ class ThemeCustomizationTest {
             .performScrollToNode(hasTestTag("theme_reset_default_button"))
         composeRule.onNodeWithTag("theme_reset_default_button").performClick()
         assertTrue(resetClicked)
+    }
+
+    @Test
+    fun `permissions welcome screen displays single grant button and skip action`() {
+        var grantAllClicked = false
+        var skipped = false
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                PermissionsWelcomeScreen(
+                    hasAudioPermission = false,
+                    hasVideoPermission = false,
+                    hasNotificationPermission = false,
+                    onGrantAllClick = { grantAllClicked = true },
+                    onContinueForNowClick = { skipped = true },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("permissions_welcome_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("welcome_grant_all_button").assertIsDisplayed().performClick()
+        assertTrue(grantAllClicked)
+        composeRule.onNodeWithTag("welcome_skip_button").assertIsDisplayed().performClick()
+        assertTrue(skipped)
     }
 }

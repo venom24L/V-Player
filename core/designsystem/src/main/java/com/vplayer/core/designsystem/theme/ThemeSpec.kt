@@ -13,6 +13,9 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Corner rounding presets applied app-wide through [MaterialTheme.shapes].
@@ -42,7 +45,7 @@ data class VPlayerThemePreset(
 )
 
 /**
- * Built-in presets and curated OLED-friendly color swatches for customization.
+ * Built-in presets and 16-color curated palettes for accent, background, and card customization.
  */
 object VPlayerThemePresets {
     const val ID_NOTHING_BLACK = "nothing_black"
@@ -103,37 +106,63 @@ object VPlayerThemePresets {
     fun byId(id: String?): VPlayerThemePreset =
         all.firstOrNull { it.id == id } ?: NothingBlack
 
+    // 16 accent colors (4x4 grid)
     val accentSwatches: List<Long> = listOf(
         0xFFD71921L, // Nothing Red
         0xFFFF3B47L, // Crimson
         0xFFFF7A00L, // Amber Orange
         0xFFE6C229L, // Warm Gold
         0xFF28C76FL, // Emerald
+        0xFF00C896L, // Mint
         0xFF00B8D4L, // Cyan
         0xFF4E9FFFL, // Electric Blue
+        0xFF3A7BD5L, // Cobalt
+        0xFF6366F1L, // Indigo
         0xFF9B6BFFL, // Violet
+        0xFFD946EFL, // Magenta
+        0xFFFF5C8AL, // Rose Pink
+        0xFFC29B61L, // Sand Gold
+        0xFFB8C1CCL, // Silver Mist
         0xFFFFFFFFL, // Pure White
     )
 
+    // 16 background colors (4x4 grid)
     val backgroundSwatches: List<Long> = listOf(
         0xFF000000L, // Pure OLED Black
-        0xFF0E0E10L, // Deep Obsidian
+        0xFF0A0A0CL, // Deep Obsidian
+        0xFF121215L, // Carbon
         0xFF18191CL, // Charcoal Gray
         0xFF0A1220L, // Midnight Navy
+        0xFF0C1821L, // Abyss Slate
+        0xFF071A19L, // Deep Teal
         0xFF081A16L, // Deep Forest
+        0xFF12190EL, // Dark Moss
         0xFF170708L, // Dark Burgundy
+        0xFF1D0D12L, // Wine Shadow
         0xFF191221L, // Night Plum
+        0xFF1A1612L, // Espresso
+        0xFFE8E6E1L, // Warm Paper
         0xFFF4F4F4L, // Soft Light
+        0xFFFFFFFFL, // Pure White
     )
 
+    // 16 card/surface colors (4x4 grid)
     val cardSwatches: List<Long> = listOf(
         0xFF0D0D0DL, // OLED Card
-        0xFF1A1A1EL, // Slate Card
-        0xFF25262CL, // Raised Gray
+        0xFF16161AL, // Graphite Card
+        0xFF1E1F24L, // Slate Card
+        0xFF282930L, // Raised Gray
         0xFF131F36L, // Navy Surface
+        0xFF162836L, // Steel Blue Surface
+        0xFF0E2B29L, // Teal Surface
         0xFF112923L, // Forest Surface
+        0xFF1E2918L, // Moss Surface
         0xFF260E10L, // Crimson Surface
+        0xFF311620L, // Wine Surface
         0xFF261C33L, // Plum Surface
+        0xFF2B241DL, // Espresso Surface
+        0xFFE2DED7L, // Warm Sand Card
+        0xFFF1F1F3L, // Soft Light Card
         0xFFFFFFFFL, // Pure White Card
     )
 }
@@ -171,6 +200,17 @@ data class VPlayerThemeSpec(
 }
 
 /**
+ * Scaled auxiliary typography tokens outside [MaterialTheme.typography] so durations,
+ * file metadata, and numeric counters obey the user's custom font size everywhere.
+ */
+@Immutable
+data class VPlayerScaledTextStyles(
+    val timeCounter: TextStyle = VPlayerTimeCounterStyle,
+    val duration: TextStyle = VPlayerDurationTextStyle,
+    val monoDetail: TextStyle = VPlayerMonoDetailStyle,
+)
+
+/**
  * Resolved color, shape, typography, and readability shadow values derived from [VPlayerThemeSpec].
  */
 @Immutable
@@ -181,8 +221,85 @@ data class ResolvedVPlayerTheme(
     val extendedColors: VPlayerExtendedColors,
     val shapes: Shapes,
     val typography: Typography,
+    val scaledTextStyles: VPlayerScaledTextStyles,
     val textShadow: Shadow?,
 )
+
+/**
+ * Parses a HEX color string accepting `#RGB`, `RGB`, `#RRGGBB`, `RRGGBB`, `#AARRGGBB`, or `AARRGGBB`.
+ * Returns an opaque ARGB Long (`0xFFRRGGBBL`), or `null` when invalid.
+ */
+fun parseHexColor(raw: String): Long? {
+    val cleaned = raw.trim().removePrefix("#").uppercase(Locale.US)
+    if (cleaned.isEmpty() || !cleaned.all { it in '0'..'9' || it in 'A'..'F' }) return null
+    val rgbHex = when (cleaned.length) {
+        3 -> buildString(6) {
+            for (ch in cleaned) {
+                append(ch)
+                append(ch)
+            }
+        }
+        6 -> cleaned
+        8 -> cleaned.substring(2)
+        else -> return null
+    }
+    return rgbHex.toLongOrNull(16)?.let { (it and 0x00FFFFFFL) or 0xFF000000L }
+}
+
+/**
+ * Formats a Compose [Color] as an uppercase `#RRGGBB` string.
+ */
+fun formatHexColor(color: Color): String {
+    val r = (color.red * 255f).toInt().coerceIn(0, 255)
+    val g = (color.green * 255f).toInt().coerceIn(0, 255)
+    val b = (color.blue * 255f).toInt().coerceIn(0, 255)
+    return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
+}
+
+/**
+ * Computes WCAG 2.1 contrast ratio between two opaque colors (range `1.0f..21.0f`).
+ */
+fun contrastRatio(foreground: Color, background: Color): Float {
+    val l1 = foreground.luminance()
+    val l2 = background.luminance()
+    val lighter = max(l1, l2)
+    val darker = min(l1, l2)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+/**
+ * Picks whichever ink yields higher WCAG contrast against [background], guaranteeing legibility
+ * for any arbitrary user-picked HEX color (light, dark, neon, pastel, or mid-tone).
+ */
+fun bestReadableInk(
+    background: Color,
+    darkInk: Color = Color(0xFF0A0A0A),
+    lightInk: Color = Color(0xFFFFFFFF),
+): Color {
+    val darkRatio = contrastRatio(darkInk, background)
+    val lightRatio = contrastRatio(lightInk, background)
+    return if (darkRatio >= lightRatio) darkInk else lightInk
+}
+
+/**
+ * Derives a secondary text color guaranteed to keep at least [minContrast] against [background]
+ * when possible, falling back gracefully toward the highest-contrast ink.
+ */
+private fun accessibleVariantInk(
+    background: Color,
+    primaryInk: Color,
+    minContrast: Float = 4.5f,
+): Color {
+    var factor = 0.68f
+    while (factor <= 1.0f) {
+        val candidate = blendColors(background, primaryInk, factor)
+        if (contrastRatio(candidate, background) >= minContrast) {
+            return candidate
+        }
+        factor += 0.08f
+    }
+    return primaryInk
+}
 
 fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
     val preset = VPlayerThemePresets.byId(spec.presetId)
@@ -190,38 +307,30 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
     val background = spec.customBackgroundArgb?.let(::toOpaqueColor) ?: preset.background
     val surface = spec.customCardArgb?.let(::toOpaqueColor) ?: preset.surface
 
-    val isLightBg = background.luminance() > 0.5f
-    val isLightSurface = surface.luminance() > 0.5f
-    val isLightAccent = accent.luminance() > 0.55f
+    val onBackground = bestReadableInk(background)
+    val onSurface = bestReadableInk(surface)
+    val onPrimary = bestReadableInk(accent)
+    val isLightBg = onBackground.luminance() < 0.5f
+    val isLightSurface = onSurface.luminance() < 0.5f
 
-    val onBackground = if (isLightBg) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
-    val onBackgroundVariant = if (isLightBg) Color(0xFF525252) else Color(0xFFA0A0A6)
-    val onSurface = if (isLightSurface) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
-    val onSurfaceVariant = if (isLightSurface) Color(0xFF5A5A5A) else Color(0xFF9A9AA0)
-    val onPrimary = if (isLightAccent) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
+    val onBackgroundVariant = accessibleVariantInk(background, onBackground, minContrast = 4.6f)
+    val onSurfaceVariant = accessibleVariantInk(surface, onSurface, minContrast = 4.6f)
 
-    val outline = when {
-        isLightSurface -> Color(0xFFD0D0D0)
-        isLightBg -> Color(0xFFC8C8C8)
-        else -> blendColors(surface, Color.White, 0.16f)
-    }
-    val outlineSubtle = when {
-        isLightSurface -> Color(0xFFE3E3E3)
-        else -> blendColors(surface, Color.White, 0.10f)
-    }
-    val dotGrid = if (isLightBg) {
-        Color(0xFFC6C6C6)
-    } else {
-        blendColors(background, Color.White, 0.15f)
-    }
-    val textMuted = if (isLightBg) Color(0xFF7D7D7D) else Color(0xFF626268)
+    // Ensure outline, dot grid, and muted captions adapt smoothly to both dark and light extremes.
+    val outline = blendColors(surface, onSurface, if (isLightSurface) 0.22f else 0.18f)
+    val outlineSubtle = blendColors(surface, onSurface, if (isLightSurface) 0.12f else 0.11f)
+    val dotGrid = blendColors(background, onBackground, if (isLightBg) 0.16f else 0.15f)
+    val textMuted = blendColors(background, onBackground, 0.45f)
+
+    // Compute a readable accent variant for text labels placed directly on surface/background.
+    val primaryOnSurface = if (contrastRatio(accent, surface) >= 3.0f) accent else onSurface
 
     val colorScheme = if (isLightBg) {
         lightColorScheme(
             primary = accent,
             onPrimary = onPrimary,
-            primaryContainer = surface,
-            onPrimaryContainer = onSurface,
+            primaryContainer = blendColors(surface, accent, 0.14f),
+            onPrimaryContainer = bestReadableInk(blendColors(surface, accent, 0.14f)),
             secondary = onBackground,
             onSecondary = background,
             secondaryContainer = surface,
@@ -230,17 +339,19 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
             onBackground = onBackground,
             surface = surface,
             onSurface = onSurface,
-            surfaceVariant = surface,
+            surfaceVariant = blendColors(surface, onSurface, 0.06f),
             onSurfaceVariant = onSurfaceVariant,
             outline = outline,
             outlineVariant = outlineSubtle,
+            error = Color(0xFFB3261E),
+            onError = Color.White,
         )
     } else {
         darkColorScheme(
             primary = accent,
             onPrimary = onPrimary,
-            primaryContainer = surface,
-            onPrimaryContainer = onSurface,
+            primaryContainer = blendColors(surface, accent, 0.18f),
+            onPrimaryContainer = bestReadableInk(blendColors(surface, accent, 0.18f)),
             secondary = onBackground,
             onSecondary = background,
             secondaryContainer = surface,
@@ -249,10 +360,12 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
             onBackground = onBackground,
             surface = surface,
             onSurface = onSurface,
-            surfaceVariant = surface,
+            surfaceVariant = blendColors(surface, onSurface, 0.06f),
             onSurfaceVariant = onSurfaceVariant,
             outline = outline,
             outlineVariant = outlineSubtle,
+            error = Color(0xFFFF6B6B),
+            onError = Color(0xFF1A0000),
         )
     }
 
@@ -261,6 +374,8 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
         outlineSubtle = outlineSubtle,
         textMuted = textMuted,
         accentRed = accent,
+        readableAccentOnSurface = primaryOnSurface,
+        onBackgroundVariant = onBackgroundVariant,
     )
 
     val shapes = buildShapes(spec.cornerStyle)
@@ -268,10 +383,16 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
         hasBackgroundImage = spec.hasBackgroundImage,
         dimPercent = spec.safeDimPercent,
     )
+    val scale = spec.safeFontScale
     val typography = buildScaledTypography(
         base = VPlayerTypography,
-        scale = spec.safeFontScale,
+        scale = scale,
         shadow = textShadow,
+    )
+    val scaledTextStyles = VPlayerScaledTextStyles(
+        timeCounter = VPlayerTimeCounterStyle.applyScaleAndShadow(scale, textShadow),
+        duration = VPlayerDurationTextStyle.applyScaleAndShadow(scale, textShadow),
+        monoDetail = VPlayerMonoDetailStyle.applyScaleAndShadow(scale, textShadow),
     )
 
     return ResolvedVPlayerTheme(
@@ -281,6 +402,7 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
         extendedColors = extendedColors,
         shapes = shapes,
         typography = typography,
+        scaledTextStyles = scaledTextStyles,
         textShadow = textShadow,
     )
 }
@@ -322,17 +444,24 @@ fun buildShapes(style: VPlayerCornerStyle): Shapes = when (style) {
     )
 }
 
+private fun TextStyle.applyScaleAndShadow(scale: Float, shadow: Shadow?): TextStyle =
+    if (scale == 1.0f && shadow == null) {
+        this
+    } else {
+        copy(
+            fontSize = fontSize * scale,
+            lineHeight = lineHeight * scale,
+            shadow = shadow,
+        )
+    }
+
 private fun buildScaledTypography(
     base: Typography,
     scale: Float,
     shadow: Shadow?,
 ): Typography {
     if (scale == 1.0f && shadow == null) return base
-    fun TextStyle.applySpec(): TextStyle = copy(
-        fontSize = fontSize * scale,
-        lineHeight = lineHeight * scale,
-        shadow = shadow,
-    )
+    fun TextStyle.applySpec(): TextStyle = applyScaleAndShadow(scale, shadow)
     return Typography(
         displayLarge = base.displayLarge.applySpec(),
         displayMedium = base.displayMedium.applySpec(),

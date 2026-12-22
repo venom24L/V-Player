@@ -5,6 +5,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,21 +29,28 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RoundedCorner
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -49,23 +60,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -78,15 +96,40 @@ import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerCornerStyle
-import com.vplayer.core.designsystem.theme.VPlayerMonoDetailStyle
+import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.VPlayerThemePreset
 import com.vplayer.core.designsystem.theme.VPlayerThemePresets
 import com.vplayer.core.designsystem.theme.VPlayerThemeSpec
+import com.vplayer.core.designsystem.theme.bestReadableInk
+import com.vplayer.core.designsystem.theme.contrastRatio
+import com.vplayer.core.designsystem.theme.formatHexColor
+import com.vplayer.core.designsystem.theme.parseHexColor
 import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
 import com.vplayer.core.player.engine.AppThemePreferences
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+private enum class ThemeTab(
+    val key: String,
+    @param:StringRes val labelRes: Int,
+    val icon: ImageVector,
+) {
+    COLORS("colors", DsR.string.theme_tab_colors, Icons.Rounded.Palette),
+    SHAPE_FONT("shape_font", DsR.string.theme_tab_shape_font, Icons.Rounded.FormatSize),
+    BACKGROUND("background", DsR.string.theme_tab_background, Icons.Rounded.Wallpaper),
+}
+
+private enum class ColorTarget(
+    val key: String,
+    @param:StringRes val labelRes: Int,
+) {
+    ACCENT("accent", DsR.string.theme_target_accent),
+    BACKGROUND("background", DsR.string.theme_target_background),
+    CARDS("cards", DsR.string.theme_target_cards),
+}
 
 /**
  * Converts persisted [AppThemePreferences] into a Compose [VPlayerThemeSpec].
@@ -153,7 +196,9 @@ fun ThemeSettingsRoute(
 
     ThemeSettingsScreen(
         themeSpec = themeSpec,
+        isRtl = appPreferences.isRtl,
         snackbarHostState = snackbarHostState,
+        onSelectLayoutDirection = viewModel::setLayoutDirection,
         onSelectPreset = viewModel::applyThemePreset,
         onSelectAccentColor = viewModel::setCustomAccentColor,
         onSelectBackgroundColor = viewModel::setCustomBackgroundColor,
@@ -181,7 +226,9 @@ fun ThemeSettingsRoute(
 @Composable
 fun ThemeSettingsScreen(
     themeSpec: VPlayerThemeSpec,
+    isRtl: Boolean = true,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onSelectLayoutDirection: (Boolean) -> Unit = {},
     onSelectPreset: (String) -> Unit,
     onSelectAccentColor: (Long) -> Unit,
     onSelectBackgroundColor: (Long) -> Unit,
@@ -198,9 +245,9 @@ fun ThemeSettingsScreen(
     BackHandler(onBack = onDismiss)
 
     val resolved = remember(themeSpec) { resolveVPlayerTheme(themeSpec) }
-    val activeAccent = resolved.colorScheme.primary
-    val activeBackground = resolved.colorScheme.background
-    val activeCard = resolved.colorScheme.surface
+    val animationsEnabled = LocalAnimationsEnabled.current
+    var selectedTab by rememberSaveable { mutableStateOf(ThemeTab.COLORS) }
+    var selectedTarget by rememberSaveable { mutableStateOf(ColorTarget.ACCENT) }
 
     Scaffold(
         modifier = modifier
@@ -258,324 +305,436 @@ fun ThemeSettingsScreen(
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                LazyColumn(
+                // Pinned live preview card stays visible above tabs while scrolling options.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                ) {
+                    ThemePreviewCard(themeSpec = themeSpec)
+                }
+
+                // Tab bar keeping vertical scrolling minimal.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ThemeTab.entries.forEach { tab ->
+                        NothingPillTab(
+                            label = stringResource(tab.labelRes),
+                            isSelected = selectedTab == tab,
+                            activeStyle = NothingPillTabActiveStyle.RED_OUTLINE,
+                            onClick = { selectedTab = tab },
+                            testTag = "theme_tab_${tab.key}",
+                        )
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        if (!animationsEnabled) {
+                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        } else {
+                            fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                        }
+                    },
+                    label = "theme_tab_content",
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
-                        )
-                        .testTag("theme_settings_list"),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 16.dp,
-                        bottom = 32.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    // 1. Live Preview Card
-                    item(key = "theme_preview") {
-                        ThemePreviewCard(themeSpec = themeSpec)
-                    }
-
-                    // 2. Ready-made Presets
-                    item(key = "theme_presets") {
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.theme_presets_title),
-                            testTag = "theme_group_presets",
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                VPlayerThemePresets.all.forEach { preset ->
-                                    val isSelected = themeSpec.presetId == preset.id &&
-                                        themeSpec.customAccentArgb == null &&
-                                        themeSpec.customBackgroundArgb == null &&
-                                        themeSpec.customCardArgb == null
-                                    ThemePresetChip(
-                                        preset = preset,
-                                        label = stringResource(themePresetLabelRes(preset.id)),
-                                        isSelected = isSelected,
-                                        onClick = { onSelectPreset(preset.id) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. Custom Colors: Accent, Background, Card
-                    item(key = "theme_colors") {
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.theme_custom_colors_title),
-                            testTag = "theme_group_colors",
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                ColorSwatchPickerRow(
-                                    label = stringResource(DsR.string.theme_color_accent),
-                                    swatches = VPlayerThemePresets.accentSwatches,
-                                    selectedColor = activeAccent,
-                                    onSelect = onSelectAccentColor,
-                                    testTagPrefix = "theme_accent",
-                                )
-                                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                                ColorSwatchPickerRow(
-                                    label = stringResource(DsR.string.theme_color_background),
-                                    swatches = VPlayerThemePresets.backgroundSwatches,
-                                    selectedColor = activeBackground,
-                                    onSelect = onSelectBackgroundColor,
-                                    testTagPrefix = "theme_bg",
-                                )
-                                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                                ColorSwatchPickerRow(
-                                    label = stringResource(DsR.string.theme_color_cards),
-                                    swatches = VPlayerThemePresets.cardSwatches,
-                                    selectedColor = activeCard,
-                                    onSelect = onSelectCardColor,
-                                    testTagPrefix = "theme_card",
-                                )
-                            }
-                        }
-                    }
-
-                    // 4. Corner Shape
-                    item(key = "theme_corners") {
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.theme_corners_title),
-                            testTag = "theme_group_corners",
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                VPlayerCornerStyle.entries.forEach { style ->
-                                    NothingPillTab(
-                                        label = stringResource(cornerStyleLabelRes(style)),
-                                        isSelected = themeSpec.cornerStyle == style,
-                                        activeStyle = NothingPillTabActiveStyle.RED_OUTLINE,
-                                        onClick = { onSelectCornerStyle(style) },
-                                        testTag = "theme_corner_${style.key}",
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 5. Font Size Slider (85% – 130%)
-                    item(key = "theme_font_scale") {
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.theme_font_scale_title),
-                            testTag = "theme_group_font_scale",
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = stringResource(DsR.string.theme_preview_track_title),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = stringResource(
-                                            DsR.string.theme_font_scale_value_fmt,
-                                            (themeSpec.safeFontScale * 100f).roundToInt(),
-                                        ),
-                                        style = VPlayerMonoDetailStyle,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.testTag("theme_font_scale_value"),
-                                    )
-                                }
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                    Slider(
-                                        value = themeSpec.safeFontScale,
-                                        onValueChange = { onFontScaleChange(it) },
-                                        valueRange = VPlayerThemeSpec.MIN_FONT_SCALE..VPlayerThemeSpec.MAX_FONT_SCALE,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = MaterialTheme.colorScheme.primary,
-                                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                                            inactiveTrackColor = MaterialTheme.colorScheme.outline,
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("theme_font_scale_slider"),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 6. User Background Photo + Dim Slider (0% – 100%, ZERO live blur)
-                    item(key = "theme_background_photo") {
-                        SettingsGroupCard(
-                            title = stringResource(DsR.string.theme_background_title),
-                            subtitle = stringResource(DsR.string.theme_background_subtitle),
-                            testTag = "theme_group_background_photo",
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Surface(
-                                        onClick = onPickBackgroundImage,
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.background,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("theme_pick_bg_button"),
+                        ),
+                ) { tab ->
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("theme_settings_list"),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 10.dp,
+                            bottom = 28.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        when (tab) {
+                            ThemeTab.COLORS -> {
+                                item(key = "theme_presets") {
+                                    SettingsGroupCard(
+                                        title = stringResource(DsR.string.theme_presets_title),
+                                        icon = Icons.Rounded.ColorLens,
+                                        testTag = "theme_group_presets",
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Image,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Text(
-                                                text = stringResource(DsR.string.theme_background_pick),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-
-                                    if (themeSpec.hasBackgroundImage) {
-                                        Surface(
-                                            onClick = onRemoveBackgroundImage,
-                                            shape = MaterialTheme.shapes.small,
-                                            color = MaterialTheme.colorScheme.background,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                             modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("theme_remove_bg_button"),
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Text(
-                                                    text = stringResource(DsR.string.theme_background_remove),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
+                                            VPlayerThemePresets.all.forEach { preset ->
+                                                val isSelected = themeSpec.presetId == preset.id &&
+                                                    themeSpec.customAccentArgb == null &&
+                                                    themeSpec.customBackgroundArgb == null &&
+                                                    themeSpec.customCardArgb == null
+                                                ThemePresetChip(
+                                                    preset = preset,
+                                                    label = stringResource(themePresetLabelRes(preset.id)),
+                                                    isSelected = isSelected,
+                                                    onClick = { onSelectPreset(preset.id) },
                                                 )
                                             }
                                         }
                                     }
                                 }
 
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = stringResource(DsR.string.theme_background_dim_label),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onBackground,
-                                        )
-                                        Text(
-                                            text = stringResource(
-                                                DsR.string.theme_background_dim_value_fmt,
-                                                themeSpec.safeDimPercent,
-                                            ),
-                                            style = VPlayerMonoDetailStyle,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.testTag("theme_dim_value"),
-                                        )
+                                item(key = "theme_color_grid_and_hex") {
+                                    val activeSwatches = when (selectedTarget) {
+                                        ColorTarget.ACCENT -> VPlayerThemePresets.accentSwatches
+                                        ColorTarget.BACKGROUND -> VPlayerThemePresets.backgroundSwatches
+                                        ColorTarget.CARDS -> VPlayerThemePresets.cardSwatches
                                     }
-                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                        Slider(
-                                            value = themeSpec.safeDimPercent.toFloat(),
-                                            onValueChange = { onDimPercentChange(it.roundToInt()) },
-                                            valueRange = 0f..100f,
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = MaterialTheme.colorScheme.primary,
-                                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                                inactiveTrackColor = MaterialTheme.colorScheme.outline,
-                                            ),
+                                    val activeColor = when (selectedTarget) {
+                                        ColorTarget.ACCENT -> resolved.colorScheme.primary
+                                        ColorTarget.BACKGROUND -> resolved.colorScheme.background
+                                        ColorTarget.CARDS -> resolved.colorScheme.surface
+                                    }
+                                    val contrastReference = when (selectedTarget) {
+                                        ColorTarget.ACCENT -> resolved.colorScheme.onPrimary
+                                        ColorTarget.BACKGROUND -> resolved.colorScheme.onBackground
+                                        ColorTarget.CARDS -> resolved.colorScheme.onSurface
+                                    }
+                                    val onSelectTargetColor: (Long) -> Unit = when (selectedTarget) {
+                                        ColorTarget.ACCENT -> onSelectAccentColor
+                                        ColorTarget.BACKGROUND -> onSelectBackgroundColor
+                                        ColorTarget.CARDS -> onSelectCardColor
+                                    }
+                                    val tagPrefix = when (selectedTarget) {
+                                        ColorTarget.ACCENT -> "theme_accent"
+                                        ColorTarget.BACKGROUND -> "theme_bg"
+                                        ColorTarget.CARDS -> "theme_card"
+                                    }
+
+                                    SettingsGroupCard(
+                                        title = stringResource(DsR.string.theme_custom_colors_title),
+                                        icon = Icons.Rounded.Palette,
+                                        testTag = "theme_group_colors",
+                                    ) {
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("theme_dim_slider"),
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            // Target selector pills
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                ColorTarget.entries.forEach { target ->
+                                                    NothingPillTab(
+                                                        label = stringResource(target.labelRes),
+                                                        isSelected = selectedTarget == target,
+                                                        activeStyle = NothingPillTabActiveStyle.FILLED_WHITE,
+                                                        onClick = { selectedTarget = target },
+                                                        testTag = "theme_color_target_${target.key}",
+                                                    )
+                                                }
+                                            }
+
+                                            // 4x4 Grid = 16 curated swatches
+                                            ColorSwatchGrid(
+                                                swatches = activeSwatches,
+                                                selectedColor = activeColor,
+                                                onSelect = onSelectTargetColor,
+                                                testTagPrefix = tagPrefix,
+                                            )
+
+                                            DottedDivider()
+
+                                            // Free HEX color picker with live WCAG contrast badge
+                                            HexColorPickerRow(
+                                                activeColor = activeColor,
+                                                inkColor = contrastReference,
+                                                onApplyColor = onSelectTargetColor,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            ThemeTab.SHAPE_FONT -> {
+                                item(key = "theme_direction") {
+                                    SettingsGroupCard(
+                                        title = stringResource(DsR.string.theme_direction_section),
+                                        subtitle = stringResource(DsR.string.settings_direction_subtitle),
+                                        icon = Icons.Rounded.SwapHoriz,
+                                        testTag = "settings_group_direction",
+                                    ) {
+                                        SettingsOptionRow(
+                                            label = stringResource(DsR.string.settings_direction_rtl),
+                                            badge = stringResource(DsR.string.settings_direction_rtl_badge),
+                                            isSelected = isRtl,
+                                            onClick = { onSelectLayoutDirection(true) },
+                                            testTag = "settings_direction_rtl",
                                         )
+                                        DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                        SettingsOptionRow(
+                                            label = stringResource(DsR.string.settings_direction_ltr),
+                                            badge = stringResource(DsR.string.settings_direction_ltr_badge),
+                                            isSelected = !isRtl,
+                                            onClick = { onSelectLayoutDirection(false) },
+                                            testTag = "settings_direction_ltr",
+                                        )
+                                    }
+                                }
+
+                                item(key = "theme_corners") {
+                                    SettingsGroupCard(
+                                        title = stringResource(DsR.string.theme_corners_title),
+                                        icon = Icons.Rounded.RoundedCorner,
+                                        testTag = "theme_group_corners",
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            VPlayerCornerStyle.entries.forEach { style ->
+                                                NothingPillTab(
+                                                    label = stringResource(cornerStyleLabelRes(style)),
+                                                    isSelected = themeSpec.cornerStyle == style,
+                                                    activeStyle = NothingPillTabActiveStyle.RED_OUTLINE,
+                                                    onClick = { onSelectCornerStyle(style) },
+                                                    testTag = "theme_corner_${style.key}",
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                item(key = "theme_font_scale") {
+                                    SettingsGroupCard(
+                                        title = stringResource(DsR.string.theme_font_scale_title),
+                                        icon = Icons.Rounded.FormatSize,
+                                        testTag = "theme_group_font_scale",
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(DsR.string.theme_preview_track_title),
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(
+                                                    text = stringResource(
+                                                        DsR.string.theme_font_scale_value_fmt,
+                                                        (themeSpec.safeFontScale * 100f).roundToInt(),
+                                                    ),
+                                                    style = VPlayerThemeExtras.textStyles.monoDetail,
+                                                    color = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                                    modifier = Modifier.testTag("theme_font_scale_value"),
+                                                )
+                                            }
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                Slider(
+                                                    value = themeSpec.safeFontScale,
+                                                    onValueChange = { onFontScaleChange(it) },
+                                                    valueRange = VPlayerThemeSpec.MIN_FONT_SCALE..VPlayerThemeSpec.MAX_FONT_SCALE,
+                                                    colors = SliderDefaults.colors(
+                                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                                                        inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("theme_font_scale_slider"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            ThemeTab.BACKGROUND -> {
+                                item(key = "theme_background_photo") {
+                                    SettingsGroupCard(
+                                        title = stringResource(DsR.string.theme_background_title),
+                                        subtitle = stringResource(DsR.string.theme_background_subtitle),
+                                        icon = Icons.Rounded.Image,
+                                        testTag = "theme_group_background_photo",
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Surface(
+                                                    onClick = onPickBackgroundImage,
+                                                    shape = MaterialTheme.shapes.small,
+                                                    color = MaterialTheme.colorScheme.background,
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("theme_pick_bg_button"),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(
+                                                            8.dp,
+                                                            Alignment.CenterHorizontally,
+                                                        ),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Image,
+                                                            contentDescription = null,
+                                                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                        Text(
+                                                            text = stringResource(DsR.string.theme_background_pick),
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = MaterialTheme.colorScheme.onBackground,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+
+                                                if (themeSpec.hasBackgroundImage) {
+                                                    Surface(
+                                                        onClick = onRemoveBackgroundImage,
+                                                        shape = MaterialTheme.shapes.small,
+                                                        color = MaterialTheme.colorScheme.background,
+                                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("theme_remove_bg_button"),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(
+                                                                horizontal = 14.dp,
+                                                                vertical = 10.dp,
+                                                            ),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Close,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                            Text(
+                                                                text = stringResource(DsR.string.theme_background_remove),
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(DsR.string.theme_background_dim_label),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        text = stringResource(
+                                                            DsR.string.theme_background_dim_value_fmt,
+                                                            themeSpec.safeDimPercent,
+                                                        ),
+                                                        style = VPlayerThemeExtras.textStyles.monoDetail,
+                                                        color = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                                        modifier = Modifier.testTag("theme_dim_value"),
+                                                    )
+                                                }
+                                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                    Slider(
+                                                        value = themeSpec.safeDimPercent.toFloat(),
+                                                        onValueChange = { onDimPercentChange(it.roundToInt()) },
+                                                        valueRange = 0f..100f,
+                                                        colors = SliderDefaults.colors(
+                                                            thumbColor = MaterialTheme.colorScheme.primary,
+                                                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                                                            inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                                                        ),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("theme_dim_slider"),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // 7. Reset to Default Button
-                    item(key = "theme_reset") {
-                        Surface(
-                            onClick = onResetToDefault,
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("theme_reset_default_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        item(key = "theme_reset") {
+                            Surface(
+                                onClick = onResetToDefault,
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .testTag("theme_reset_default_button"),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = stringResource(DsR.string.theme_reset_default),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(DsR.string.theme_reset_default),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -608,8 +767,8 @@ private fun ThemePreviewCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -679,7 +838,7 @@ private fun ThemePreviewCard(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
+                                    painter = painterResource(VPlayerTransportIcons.Play),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(18.dp),
@@ -689,7 +848,6 @@ private fun ThemePreviewCard(
                     }
                 }
 
-                // Mini progress indicator (always LTR)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Box(
                         modifier = Modifier
@@ -724,12 +882,13 @@ private fun ThemePresetChip(
     } else {
         MaterialTheme.colorScheme.outline
     }
+    val readableChipText = remember(preset.background) { bestReadableInk(preset.background) }
     Surface(
         shape = MaterialTheme.shapes.small,
         color = preset.background,
         border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
         modifier = Modifier
-            .heightIn(min = 56.dp)
+            .heightIn(min = 50.dp)
             .semantics {
                 this.selected = isSelected
                 this.role = Role.RadioButton
@@ -759,7 +918,7 @@ private fun ThemePresetChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (preset.isLight) Color(0xFF0A0A0A) else Color(0xFFFFFFFF),
+                color = readableChipText,
                 maxLines = 1,
             )
             if (isSelected) {
@@ -774,71 +933,192 @@ private fun ThemePresetChip(
     }
 }
 
+/**
+ * 4-column swatch grid displaying all 16 curated colors clearly without horizontal scrolling.
+ */
 @Composable
-private fun ColorSwatchPickerRow(
-    label: String,
+private fun ColorSwatchGrid(
     swatches: List<Long>,
     selectedColor: Color,
     onSelect: (Long) -> Unit,
     testTagPrefix: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            swatches.forEachIndexed { index, argb ->
-                val color = Color((argb and 0x00FFFFFFL) or 0xFF000000L)
-                val isSelected = colorsClose(color, selectedColor)
-                val cd = stringResource(DsR.string.theme_color_swatch_cd, index + 1)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            this.contentDescription = cd
-                            this.selected = isSelected
-                            this.role = Role.RadioButton
-                        }
-                        .testTag("${testTagPrefix}_swatch_$index")
-                        .clip(CircleShape)
-                        .clickable { onSelect(argb) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        modifier = Modifier.size(34.dp),
-                        shape = CircleShape,
-                        color = color,
-                        border = BorderStroke(
-                            width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onBackground
-                            } else {
-                                MaterialTheme.colorScheme.outline
-                            },
-                        ),
+    val rows = remember(swatches) { swatches.chunked(4) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        rows.forEachIndexed { rowIndex, rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                rowItems.forEachIndexed { colIndex, argb ->
+                    val index = rowIndex * 4 + colIndex
+                    val color = Color((argb and 0x00FFFFFFL) or 0xFF000000L)
+                    val isSelected = colorsClose(color, selectedColor)
+                    val cd = stringResource(DsR.string.theme_color_swatch_cd, index + 1)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics {
+                                this.contentDescription = cd
+                                this.selected = isSelected
+                                this.role = Role.RadioButton
+                            }
+                            .testTag("${testTagPrefix}_swatch_$index")
+                            .clip(CircleShape)
+                            .clickable { onSelect(argb) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (isSelected) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = if (color.luminance() > 0.55f) Color.Black else Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                        Surface(
+                            modifier = Modifier.size(36.dp),
+                            shape = CircleShape,
+                            color = color,
+                            border = BorderStroke(
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                            ),
+                        ) {
+                            if (isSelected) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = bestReadableInk(color),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HexColorPickerRow(
+    activeColor: Color,
+    inkColor: Color,
+    onApplyColor: (Long) -> Unit,
+) {
+    var hexInput by remember { mutableStateOf(formatHexColor(activeColor)) }
+    LaunchedEffect(activeColor) {
+        hexInput = formatHexColor(activeColor)
+    }
+    val parsedArgb = remember(hexInput) { parseHexColor(hexInput) }
+    val previewColor = remember(parsedArgb, activeColor) {
+        parsedArgb?.let { Color(it) } ?: activeColor
+    }
+    val previewContrast = remember(previewColor, inkColor) {
+        contrastRatio(bestReadableInk(previewColor), previewColor)
+    }
+    val isInvalid = hexInput.isNotBlank() && parsedArgb == null
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = MaterialTheme.shapes.small,
+                color = previewColor,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Aa",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = bestReadableInk(previewColor),
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = hexInput,
+                onValueChange = { input ->
+                    hexInput = input.filter { it == '#' || it.isLetterOrDigit() }.take(9)
+                },
+                singleLine = true,
+                isError = isInvalid,
+                label = {
+                    Text(text = stringResource(DsR.string.theme_hex_label))
+                },
+                textStyle = VPlayerThemeExtras.textStyles.monoDetail.copy(
+                    textDirection = TextDirection.Ltr,
+                ),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_hex_input"),
+            )
+
+            Surface(
+                onClick = {
+                    parsedArgb?.let(onApplyColor)
+                },
+                enabled = parsedArgb != null,
+                shape = MaterialTheme.shapes.small,
+                color = if (parsedArgb != null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outline
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("theme_hex_apply_button"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = stringResource(DsR.string.theme_hex_apply),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (parsedArgb != null) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isInvalid) {
+                Text(
+                    text = stringResource(DsR.string.theme_hex_invalid),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("theme_hex_error"),
+                )
+            } else {
+                Text(
+                    text = stringResource(DsR.string.theme_contrast_badge_fmt, previewContrast),
+                    style = VPlayerThemeExtras.textStyles.monoDetail,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("theme_contrast_badge"),
+                )
             }
         }
     }

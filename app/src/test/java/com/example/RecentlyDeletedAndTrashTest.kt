@@ -137,7 +137,12 @@ class RecentlyDeletedAndTrashTest {
             v3Sql.close()
 
             val migratedDb = Room.databaseBuilder(context, VPlayerDatabase::class.java, dbName)
-                .addMigrations(VPlayerDatabase.MIGRATION_2_3, VPlayerDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    VPlayerDatabase.MIGRATION_2_3,
+                    VPlayerDatabase.MIGRATION_3_4,
+                    VPlayerDatabase.MIGRATION_4_5,
+                    VPlayerDatabase.MIGRATION_5_6,
+                )
                 .allowMainThreadQueries()
                 .build()
             dbToClose = migratedDb
@@ -293,7 +298,7 @@ class RecentlyDeletedAndTrashTest {
     }
 
     @Test
-    fun `settings screen shows recently deleted row with badge count`() {
+    fun `settings screen shows recently deleted row directly on compact hub`() {
         var opened = false
         composeRule.setContent {
             VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
@@ -308,12 +313,8 @@ class RecentlyDeletedAndTrashTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_recently_deleted_row"))
         val row = composeRule.onNodeWithTag("settings_recently_deleted_row")
         row.assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_recently_deleted_row_badge", useUnmergedTree = true)
-            .assertIsDisplayed()
         row.performClick()
         assertTrue(opened)
     }
