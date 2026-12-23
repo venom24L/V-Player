@@ -137,6 +137,9 @@ class PlaybackService : MediaSessionService() {
     @Volatile
     private var currentSeekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS
     private var currentLanguage: AppLanguage = AppLanguage.SYSTEM
+    private var isApplyingRestoredPrefs: Boolean = false
+    private var speedSetExternallyBeforeRestore: Boolean = false
+    private var shuffleSetExternallyBeforeRestore: Boolean = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -223,10 +226,19 @@ class PlaybackService : MediaSessionService() {
                     .onFailure { AppErrorLog.warn("PlaybackService.prefs", "Failed to load saved shuffle", it) }
                     .getOrDefault(false)
             }
-            mediaSession?.player?.setPlaybackParameters(
-                PlaybackParameters(savedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
-            )
-            exoPlayerInstance?.shuffleModeEnabled = savedShuffle
+            isApplyingRestoredPrefs = true
+            try {
+                if (!speedSetExternallyBeforeRestore) {
+                    mediaSession?.player?.setPlaybackParameters(
+                        PlaybackParameters(savedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
+                    )
+                }
+                if (!shuffleSetExternallyBeforeRestore) {
+                    exoPlayerInstance?.shuffleModeEnabled = savedShuffle
+                }
+            } finally {
+                isApplyingRestoredPrefs = false
+            }
         }
 
         // Keep seek interval and localized notification labels synchronized live without restarting playback.
@@ -420,7 +432,16 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            if (!isApplyingRestoredPrefs) {
+                speedSetExternallyBeforeRestore = true
+            }
+        }
+
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            if (!isApplyingRestoredPrefs) {
+                shuffleSetExternallyBeforeRestore = true
+            }
             updateNotificationCustomLayout()
             val exo = exoPlayerInstance ?: return
             if (shuffleModeEnabled) {

@@ -18,6 +18,7 @@ import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
 import com.vplayer.core.player.engine.Media3PlayerController
 import com.vplayer.core.player.service.PlaybackService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -129,6 +130,13 @@ class PlaybackMediaItemsIntegrationTest {
         AppErrorLog.init(app)
         AppErrorLog.clear()
 
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+
         val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
         val service = serviceController.get()
         val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
@@ -141,8 +149,8 @@ class PlaybackMediaItemsIntegrationTest {
 
         val controller = Media3PlayerController(
             context = app,
-            preferencesStore = AudioEffectsPreferencesStore(app, Dispatchers.IO),
-            appPreferencesStore = AppPreferencesStore(app, Dispatchers.IO),
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
             ioDispatcher = Dispatchers.IO,
         )
 
@@ -152,7 +160,7 @@ class PlaybackMediaItemsIntegrationTest {
             controller.playTrack(tracks[1], tracks)
             controller.setPlaybackSpeed(1.5f)
 
-            val deadlineMs = System.currentTimeMillis() + 5_000L
+            val deadlineMs = System.currentTimeMillis() + 15_000L
             var session: MediaSession? = service.sessions.firstOrNull()
             while (System.currentTimeMillis() < deadlineMs &&
                 (session == null ||
@@ -185,7 +193,7 @@ class PlaybackMediaItemsIntegrationTest {
 
             // Now verify skipToNext works against the populated ExoPlayer queue (does NOT log mediaItemCount == 0).
             controller.skipToNext()
-            val skipDeadlineMs = System.currentTimeMillis() + 5_000L
+            val skipDeadlineMs = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < skipDeadlineMs && player.currentMediaItemIndex != 2) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(15L)

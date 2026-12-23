@@ -20,17 +20,22 @@ class AppPreferencesPersistenceTest {
     fun `sort option selected tab and shuffle state persist across new AppPreferencesStore instance`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val writer = AppPreferencesStore(context, Dispatchers.IO)
+        try {
+            writer.setSortOption(sortByKey = "DURATION", sortDirectionKey = "DESC")
+            writer.setSelectedTabKey("ALBUMS")
+            writer.setShuffleEnabled(true)
 
-        writer.setSortOption(sortByKey = "DURATION", sortDirectionKey = "DESC")
-        writer.setSelectedTabKey("ALBUMS")
-        writer.setShuffleEnabled(true)
+            val reader = AppPreferencesStore(context, Dispatchers.IO)
+            val restored = reader.preferencesFlow.first()
 
-        val reader = AppPreferencesStore(context, Dispatchers.IO)
-        val restored = reader.preferencesFlow.first()
-
-        assertEquals("DURATION", restored.sortByKey)
-        assertEquals("DESC", restored.sortDirectionKey)
-        assertEquals("ALBUMS", restored.selectedTabKey)
-        assertTrue(restored.isShuffleEnabled)
+            assertEquals("DURATION", restored.sortByKey)
+            assertEquals("DESC", restored.sortDirectionKey)
+            assertEquals("ALBUMS", restored.selectedTabKey)
+            assertTrue(restored.isShuffleEnabled)
+        } finally {
+            writer.setShuffleEnabled(false)
+            writer.setSortOption(sortByKey = "NAME", sortDirectionKey = "ASC")
+            writer.setSelectedTabKey("TRACKS")
+        }
     }
 }

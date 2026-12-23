@@ -91,6 +91,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Print failing test details
+        if: failure()
+        run: |
+          python3 -c '
+          import glob, xml.etree.ElementTree as ET
+          for p in sorted(glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)):
+              root = ET.parse(p).getroot()
+              for tc in root.findall("testcase"):
+                  for bad in tc.findall("failure") + tc.findall("error"):
+                      print(f"FAILED: {tc.attrib.get(\"classname\")}.{tc.attrib.get(\"name\")}")
+                      print(bad.attrib.get("message", ""))
+                      print((bad.text or "")[:2000])
+                      print("-" * 60)
+          '
+
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
