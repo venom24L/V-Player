@@ -141,6 +141,7 @@ class SimplifiedLyricsAndMigrationTest {
                     VPlayerDatabase.MIGRATION_3_4,
                     VPlayerDatabase.MIGRATION_4_5,
                     VPlayerDatabase.MIGRATION_5_6,
+                    VPlayerDatabase.MIGRATION_6_7,
                 )
                 .allowMainThreadQueries()
                 .build()

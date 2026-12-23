@@ -17,8 +17,8 @@ import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.local.db.TrackLyricsDao
 import com.vplayer.core.data.local.db.TrackLyricsEntity
 import com.vplayer.core.data.local.db.toDomain
-import com.vplayer.core.data.local.mediastore.AudioScanResult
 import com.vplayer.core.data.local.mediastore.AudioScanner
+import com.vplayer.core.data.local.mediastore.IncrementalAudioScanResult
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.local.mediastore.SafScanResult
 import com.vplayer.core.data.model.LibrarySyncResult
@@ -382,13 +382,26 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     override suspend fun refreshAudioLibrary(includeShortAudio: Boolean): LibrarySyncResult =
         withContext(ioDispatcher) {
-            when (val scanResult = audioScanner.scanAudioTracks(includeShortAudio = includeShortAudio)) {
-                is AudioScanResult.PermissionDenied -> {
+            val existingRows = runCatching {
+                trackDao.getTracksByTypeAndSource(
+                    mediaType = MediaType.AUDIO.name,
+                    source = MediaTrackSource.MEDIASTORE.name,
+                )
+            }.getOrDefault(emptyList())
+            val existingById = existingRows.associateBy { it.id }
+
+            when (
+                val scanResult = audioScanner.scanAudioTracksIncremental(
+                    existingById = existingById,
+                    includeShortAudio = includeShortAudio,
+                )
+            ) {
+                is IncrementalAudioScanResult.PermissionDenied -> {
                     // Permission denied: leave cached Room database untouched.
                     LibrarySyncResult.PermissionDenied
                 }
 
-                is AudioScanResult.Failure -> {
+                is IncrementalAudioScanResult.Failure -> {
                     // Scan failed: leave cached Room database untouched.
                     LibrarySyncResult.Error(
                         message = scanResult.message,
@@ -396,23 +409,28 @@ class LocalMediaLibraryRepository @Inject constructor(
                     )
                 }
 
-                is AudioScanResult.Success -> {
+                is IncrementalAudioScanResult.Success -> {
                     try {
-                        trackDao.syncTracksPreservingUserData(
-                            mediaType = MediaType.AUDIO.name,
-                            scannedTracks = scanResult.tracks,
-                            source = MediaTrackSource.MEDIASTORE.name,
-                        )
+                        if (scanResult.newTracks.isNotEmpty() ||
+                            scanResult.updatedTracks.isNotEmpty() ||
+                            scanResult.deletedIds.isNotEmpty()
+                        ) {
+                            trackDao.applyIncrementalSync(
+                                newTracks = scanResult.newTracks,
+                                updatedTracks = scanResult.updatedTracks,
+                                deletedIds = scanResult.deletedIds,
+                            )
+                        }
                         // If a previously trashed track was restored externally via the system app,
                         // normal MediaStore queries return it again — clear isTrashed while keeping user data.
-                        val trashedIds = trackDao.getTrashedTracksByType(MediaType.AUDIO.name)
-                            .filter { it.source == MediaTrackSource.MEDIASTORE.name }
+                        val trashedIds = existingRows
+                            .filter { it.isTrashed }
                             .mapTo(HashSet()) { it.id }
                         if (trashedIds.isNotEmpty()) {
-                            for (track in scanResult.tracks) {
-                                if (track.id in trashedIds) {
+                            for (id in trashedIds) {
+                                if (id in scanResult.presentTrackIds) {
                                     trackDao.setTrashed(
-                                        trackId = track.id,
+                                        trackId = id,
                                         isTrashed = false,
                                         trashedAtMs = null,
                                         trashExpiresAtMs = null,
@@ -420,7 +438,11 @@ class LocalMediaLibraryRepository @Inject constructor(
                                 }
                             }
                         }
-                        LibrarySyncResult.Success(syncedTrackCount = scanResult.tracks.size)
+                        com.vplayer.core.data.logging.AppErrorLog.info(
+                            tag = "LibrarySync",
+                            message = scanResult.stats.toLogMessage(),
+                        )
+                        LibrarySyncResult.Success(syncedTrackCount = scanResult.stats.scannedCount)
                     } catch (throwable: Throwable) {
                         LibrarySyncResult.Error(
                             message = throwable.localizedMessage ?: context.getString(DataR.string.error_db_sync_failed),
@@ -462,6 +484,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                                             dateAdded = track.dateAdded,
                                             uri = track.uri,
                                             albumArtUri = track.albumArtUri,
+                                            dateModified = track.dateModified,
                                         )
                                     }
                                 }
@@ -559,6 +582,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                             dateAdded = video.dateAdded,
                             uri = video.uri,
                             albumArtUri = video.albumArtUri,
+                            dateModified = video.dateModified,
                         )
                     }
                 }

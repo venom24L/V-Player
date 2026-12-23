@@ -3,13 +3,14 @@ package com.vplayer.core.data.local.mediastore
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import com.vplayer.core.data.R as DataR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MediaType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -29,10 +30,27 @@ sealed interface AudioScanResult {
 }
 
 /**
+ * Result returned by [AudioScanner.scanAudioTracksIncremental].
+ */
+sealed interface IncrementalAudioScanResult {
+    data class Success(
+        val newTracks: List<TrackEntity>,
+        val updatedTracks: List<TrackEntity>,
+        val deletedIds: List<Long>,
+        val presentTrackIds: Set<Long>,
+        val stats: IncrementalSyncStats,
+    ) : IncrementalAudioScanResult
+
+    data object PermissionDenied : IncrementalAudioScanResult
+    data class Failure(val message: String, val cause: Throwable? = null) : IncrementalAudioScanResult
+}
+
+/**
  * Safe, IO-bound MediaStore scanner that indexes local audio files into [TrackEntity] rows.
- * - Filters out clips shorter than 15 seconds (notifications, UI chimes, short voice clips).
+ * - Uses per-track embedded artwork URIs (`vplayer-art://`) instead of shared MediaStore albumId
+ *   URIs so songs in the same folder never show another song's cover art.
+ * - Supports incremental sync so unchanged files skip ID3 tag lookups and Room UPDATE writes.
  * - Uses RELATIVE_PATH on Android 10+ (API 29+) and DATA only on older versions.
- * - Sanitizes long names, control characters, and mixed Arabic/English strings without crashing.
  */
 @Singleton
 class AudioScanner @Inject constructor(
@@ -40,11 +58,27 @@ class AudioScanner @Inject constructor(
     private val contentResolver: ContentResolver,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    suspend fun scanAudioTracks(includeShortAudio: Boolean = false): AudioScanResult = withContext(ioDispatcher) {
-        if (!MediaPermissionHelper.hasAudioReadPermission(context)) {
-            return@withContext AudioScanResult.PermissionDenied
+    suspend fun scanAudioTracks(includeShortAudio: Boolean = false): AudioScanResult =
+        when (
+            val result = scanAudioTracksIncremental(
+                existingById = emptyMap(),
+                includeShortAudio = includeShortAudio,
+            )
+        ) {
+            is IncrementalAudioScanResult.Success -> AudioScanResult.Success(result.newTracks + result.updatedTracks)
+            is IncrementalAudioScanResult.PermissionDenied -> AudioScanResult.PermissionDenied
+            is IncrementalAudioScanResult.Failure -> AudioScanResult.Failure(result.message, result.cause)
         }
 
+    suspend fun scanAudioTracksIncremental(
+        existingById: Map<Long, TrackEntity>,
+        includeShortAudio: Boolean = false,
+    ): IncrementalAudioScanResult = withContext(ioDispatcher) {
+        if (!MediaPermissionHelper.hasAudioReadPermission(context)) {
+            return@withContext IncrementalAudioScanResult.PermissionDenied
+        }
+
+        val startMs = SystemClock.elapsedRealtime()
         val minDurationMs = if (includeShortAudio) 0L else MIN_AUDIO_DURATION_MS
 
         val collectionUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -66,27 +100,31 @@ class AudioScanner @Inject constructor(
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
             folderColumn,
         )
 
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= ?"
         val selectionArgs = arrayOf(minDurationMs.toString())
-        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
         try {
-            val scanned = mutableListOf<TrackEntity>()
+            val newTracks = mutableListOf<TrackEntity>()
+            val updatedTracks = mutableListOf<TrackEntity>()
+            val fingerprints = mutableListOf<MediaStoreTrackFingerprint>()
+            var metadataReadsCount = 0
+
             val cursor = contentResolver.query(
                 collectionUri,
                 projection,
                 selection,
                 selectionArgs,
                 sortOrder,
-            ) ?: return@withContext AudioScanResult.Failure(
+            ) ?: return@withContext IncrementalAudioScanResult.Failure(
                 message = context.getString(DataR.string.error_mediastore_unavailable),
             )
 
@@ -96,18 +134,21 @@ class AudioScanner @Inject constructor(
                 val titleIdx = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
                 val artistIdx = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
                 val albumIdx = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
-                val albumIdIdx = c.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
                 val durationIdx = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
                 val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
                 val mimeTypeIdx = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
                 val dateAddedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val dateModifiedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
                 val folderColIdx = c.getColumnIndex(folderColumn)
 
                 if (idIdx < 0 || durationIdx < 0) {
-                    return@withContext AudioScanResult.Failure(
+                    return@withContext IncrementalAudioScanResult.Failure(
                         message = context.getString(DataR.string.error_mediastore_columns_missing),
                     )
                 }
+
+                val unknownTitle = context.getString(DataR.string.fallback_unknown_title)
+                val unknownArtist = context.getString(DataR.string.fallback_unknown_artist)
 
                 while (c.moveToNext()) {
                     // Guard each row individually so a corrupted tag never aborts the whole scan.
@@ -116,15 +157,52 @@ class AudioScanner @Inject constructor(
                         val duration = c.getLong(durationIdx).coerceAtLeast(0L)
                         if (id <= 0L || duration < minDurationMs) return@runCatching
 
-                        val displayName = safeString(c, displayNameIdx)
-                            .substringBeforeLast('.')
+                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                        val mimeType = sanitizeText(
+                            raw = safeString(c, mimeTypeIdx),
+                            fallback = DEFAULT_MIME_TYPE,
+                            maxLength = 64,
+                        )
+                        val dateAdded = if (dateAddedIdx >= 0 && !c.isNull(dateAddedIdx)) {
+                            c.getLong(dateAddedIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val dateModified = if (dateModifiedIdx >= 0 && !c.isNull(dateModifiedIdx)) {
+                            c.getLong(dateModifiedIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+
+                        val rawFolder = safeString(c, folderColIdx)
+                        val folderPath = extractFolderPath(rawFolder)
+                        val contentUriObj = ContentUris.withAppendedId(collectionUri, id)
+                        val contentUri = contentUriObj.toString()
+
+                        val fingerprint = MediaStoreTrackFingerprint(
+                            id = id,
+                            duration = duration,
+                            size = size,
+                            dateAdded = dateAdded,
+                            dateModified = dateModified,
+                            mimeType = mimeType,
+                            folderPath = folderPath,
+                            contentUri = contentUri,
+                        )
+                        fingerprints.add(fingerprint)
+
+                        val existing = existingById[id]
+                        // Skip full tag decoding and Room UPDATE for unchanged files.
+                        if (existing != null && !IncrementalLibrarySync.needsFullRead(existing, fingerprint)) {
+                            return@runCatching
+                        }
+
+                        metadataReadsCount++
+                        val displayName = safeString(c, displayNameIdx).substringBeforeLast('.')
                         val rawTitle = safeString(c, titleIdx)
                         val rawArtist = safeString(c, artistIdx)
                         val rawAlbum = safeString(c, albumIdx)
-                        val unknownTitle = context.getString(DataR.string.fallback_unknown_title)
-                        val unknownArtist = context.getString(DataR.string.fallback_unknown_artist)
 
-                        val contentUriObj = ContentUris.withAppendedId(collectionUri, id)
                         val artistNeedsLookup = rawArtist != MediaStore.UNKNOWN_STRING &&
                             rawArtist.isNotBlank() &&
                             AudioTagEncodingFixer.needsRawTagLookup(rawArtist)
@@ -170,62 +248,68 @@ class AudioScanner @Inject constructor(
                             )
                         }
 
-                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).coerceAtLeast(0L) else 0L
-                        val mimeType = sanitizeText(
-                            raw = safeString(c, mimeTypeIdx),
-                            fallback = DEFAULT_MIME_TYPE,
-                            maxLength = 64,
-                        )
-                        val dateAdded = if (dateAddedIdx >= 0 && !c.isNull(dateAddedIdx)) {
-                            c.getLong(dateAddedIdx).coerceAtLeast(0L)
-                        } else {
-                            0L
-                        }
-
-                        val rawFolder = safeString(c, folderColIdx)
-                        val folderPath = extractFolderPath(rawFolder)
                         val folderName = extractFolderName(folderPath)
-
-                        val contentUri = ContentUris.withAppendedId(collectionUri, id).toString()
-                        val albumArtUri = if (albumIdIdx >= 0 && !c.isNull(albumIdIdx)) {
-                            val albumId = c.getLong(albumIdIdx)
-                            if (albumId > 0L) {
-                                ContentUris.withAppendedId(ALBUM_ART_BASE_URI, albumId).toString()
-                            } else {
-                                null
-                            }
-                        } else {
-                            null
-                        }
-
-                        scanned.add(
-                            TrackEntity(
-                                id = id,
-                                title = title,
-                                artist = artist,
-                                album = album,
-                                folderName = folderName,
-                                folderPath = folderPath,
-                                duration = duration,
-                                size = size,
-                                mimeType = mimeType,
-                                dateAdded = dateAdded,
-                                uri = contentUri,
-                                albumArtUri = albumArtUri,
-                                mediaType = MediaType.AUDIO.name,
-                                source = com.vplayer.core.data.model.MediaTrackSource.MEDIASTORE.name,
-                            ),
+                        val embeddedArtUri = EmbeddedTrackArtwork.buildUri(
+                            trackId = id,
+                            dateModifiedSec = dateModified,
+                            contentUri = contentUri,
                         )
+
+                        val entity = TrackEntity(
+                            id = id,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            folderName = folderName,
+                            folderPath = folderPath,
+                            duration = duration,
+                            size = size,
+                            mimeType = mimeType,
+                            dateAdded = dateAdded,
+                            uri = contentUri,
+                            albumArtUri = embeddedArtUri,
+                            mediaType = MediaType.AUDIO.name,
+                            source = MediaTrackSource.MEDIASTORE.name,
+                            dateModified = dateModified,
+                        )
+                        if (existing == null) {
+                            newTracks.add(entity)
+                        } else {
+                            updatedTracks.add(entity)
+                        }
                     }
                 }
             }
-            AudioScanResult.Success(scanned)
+
+            val plan = IncrementalLibrarySync.computePlan(
+                existingById = existingById,
+                scannedFingerprints = fingerprints,
+            )
+            val presentIds = fingerprints.mapTo(HashSet(fingerprints.size)) { it.id }
+            val durationMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+            val stats = IncrementalSyncStats(
+                durationMs = durationMs,
+                scannedCount = fingerprints.size,
+                metadataReadsCount = metadataReadsCount,
+                addedCount = newTracks.size,
+                updatedCount = updatedTracks.size,
+                deletedCount = plan.deletedIds.size,
+                unchangedCount = plan.unchangedIds.size,
+            )
+
+            IncrementalAudioScanResult.Success(
+                newTracks = newTracks,
+                updatedTracks = updatedTracks,
+                deletedIds = plan.deletedIds,
+                presentTrackIds = presentIds,
+                stats = stats,
+            )
         } catch (securityException: SecurityException) {
             AppErrorLog.warn("AudioScanner", "SecurityException querying MediaStore", securityException)
-            AudioScanResult.PermissionDenied
+            IncrementalAudioScanResult.PermissionDenied
         } catch (throwable: Throwable) {
             AppErrorLog.record("AudioScanner", "Unexpected AudioScanner failure", throwable)
-            AudioScanResult.Failure(
+            IncrementalAudioScanResult.Failure(
                 message = throwable.localizedMessage ?: context.getString(DataR.string.error_audio_scan_unexpected),
                 cause = throwable,
             )
@@ -278,6 +362,5 @@ class AudioScanner @Inject constructor(
         private const val MAX_PATH_LENGTH = 512
         private const val DEFAULT_MIME_TYPE = "audio/*"
         private const val DEFAULT_FOLDER = "Music"
-        private val ALBUM_ART_BASE_URI: Uri = Uri.parse("content://media/external/audio/albumart")
     }
 }

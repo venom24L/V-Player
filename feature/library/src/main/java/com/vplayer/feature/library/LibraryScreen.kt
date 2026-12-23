@@ -234,6 +234,19 @@ fun LibraryRoute(
                 onOpenFullPlayer()
             }
         },
+        onPlayNextTracks = { tracks ->
+            if (tracks.isNotEmpty()) {
+                viewModel.playNext(tracks)
+                scope.launch {
+                    val message = if (tracks.size == 1) {
+                        context.getString(DsR.string.lib_msg_play_next_one)
+                    } else {
+                        context.getString(DsR.string.lib_msg_play_next_many, tracks.size)
+                    }
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        },
         onOpenArtist = viewModel::openArtist,
         onCloseArtist = viewModel::closeArtist,
         onOpenAlbum = viewModel::openAlbum,
@@ -502,6 +515,7 @@ fun LibraryScreen(
     onDeleteTracks: (List<MediaTrack>) -> Unit = { tracks ->
         tracks.firstOrNull()?.let(onDeleteTrack)
     },
+    onPlayNextTracks: (List<MediaTrack>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -977,6 +991,10 @@ fun LibraryScreen(
     if (showTrackMenu && selectedTracks.isNotEmpty()) {
         TrackActionsBottomSheet(
             tracks = selectedTracks,
+            onPlayNext = {
+                onPlayNextTracks(selectedTracks)
+                selectedTrackIds = emptySet()
+            },
             onAddToPlaylist = {
                 tracksForPlaylist = selectedTracks
             },

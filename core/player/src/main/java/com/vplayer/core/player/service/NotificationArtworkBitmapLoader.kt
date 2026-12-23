@@ -1,35 +1,33 @@
 package com.vplayer.core.player.service
 
-import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.util.LruCache
-import android.util.Size
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
 /**
- * Memory-bounded [BitmapLoader] producing crisp 512px album art for the MediaStyle notification,
- * lock screen, and Samsung One UI Now Bar without loading full-resolution covers on the main thread.
+ * Memory-bounded [BitmapLoader] producing crisp 512px per-track embedded album art for the
+ * MediaStyle notification, lock screen, and Samsung One UI Now Bar.
  *
- * Resolution order:
- * 1. Embedded [MediaMetadata.artworkData] (downsampled)
- * 2. [MediaMetadata.artworkUri] via `loadThumbnail` (API 29+) or downsampled `openInputStream`
- * 3. Embedded ID3 picture from the track's `EXTRA_CONTENT_URI` via [MediaMetadataRetriever]
+ * Strictly ignores MediaStore's shared `albumId` artwork URI so unrelated songs never display
+ * another song's cover art. Caches by `(trackId, dateModifiedSec)` and falls back to the
+ * Nothing-style [DefaultVinylArtwork] when no embedded picture exists.
  */
 @OptIn(UnstableApi::class)
 internal class NotificationArtworkBitmapLoader(
     private val context: Context,
+    private val accentArgbProvider: () -> Int = { DefaultVinylArtwork.DEFAULT_ACCENT_ARGB },
 ) : BitmapLoader {
 
     private val executor = MoreExecutors.listeningDecorator(
@@ -48,37 +46,61 @@ internal class NotificationArtworkBitmapLoader(
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
         executor.submit(Callable {
             decodeDownsampledBytes(data, TARGET_ART_PX)
-                ?: throw IllegalArgumentException("Failed to decode notification artwork bytes")
+                ?: DefaultVinylArtwork.getOrCreateBitmap(
+                    accentArgb = accentArgbProvider(),
+                    sizePx = TARGET_ART_PX,
+                )
         })
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> =
         executor.submit(Callable {
-            val cacheKey = "uri:$uri"
-            cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@Callable it }
-            val loaded = loadFromUri(context.contentResolver, uri, TARGET_ART_PX)
-                ?: throw IllegalStateException("Unable to load notification artwork from $uri")
-            cache.put(cacheKey, loaded)
-            loaded
+            val raw = uri.toString()
+            val embeddedRequest = EmbeddedTrackArtwork.parseUri(raw)
+            if (embeddedRequest != null) {
+                val key = embeddedRequest.cacheKey
+                cache.get(key)?.takeIf { !it.isRecycled }?.let { return@Callable it }
+                val loaded = EmbeddedTrackArtwork.loadBitmap(context, embeddedRequest, TARGET_ART_PX)
+                if (loaded != null) {
+                    cache.put(key, loaded)
+                    return@Callable loaded
+                }
+            }
+            DefaultVinylArtwork.getOrCreateBitmap(
+                accentArgb = accentArgbProvider(),
+                sizePx = TARGET_ART_PX,
+            )
         })
 
-    override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
+    override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap> {
         val artworkData = metadata.artworkData
-        val artworkUri = metadata.artworkUri
-        val contentUriRaw = metadata.extras
-            ?.getString(PlaybackService.EXTRA_CONTENT_URI)
-            ?.takeIf { it.isNotBlank() }
+        val extras = metadata.extras
+        val trackId = extras?.getLong(PlaybackService.EXTRA_TRACK_ID, -1L) ?: -1L
+        val dateModifiedSec = extras?.getLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L
+        val contentUriRaw = extras?.getString(PlaybackService.EXTRA_CONTENT_URI)?.takeIf { it.isNotBlank() }
+        val embeddedRequest = metadata.artworkUri?.toString()?.let { EmbeddedTrackArtwork.parseUri(it) }
+            ?: if (trackId > 0L && contentUriRaw != null) {
+                EmbeddedTrackArtwork.ArtRequest(
+                    trackId = trackId,
+                    dateModifiedSec = dateModifiedSec,
+                    contentUri = contentUriRaw,
+                )
+            } else {
+                null
+            }
 
-        if (artworkData == null && artworkUri == null && contentUriRaw == null) {
-            return null
+        if (artworkData == null && embeddedRequest == null) {
+            return Futures.immediateFuture(
+                DefaultVinylArtwork.getOrCreateBitmap(
+                    accentArgb = accentArgbProvider(),
+                    sizePx = TARGET_ART_PX,
+                ),
+            )
         }
 
-        val cacheKey = when {
-            artworkUri != null -> "uri:$artworkUri"
-            contentUriRaw != null -> "embedded:$contentUriRaw"
-            else -> "bytes:${artworkData.contentHashCode()}:${artworkData?.size ?: 0}"
-        }
+        val cacheKey = embeddedRequest?.cacheKey
+            ?: "bytes:${artworkData.contentHashCode()}:${artworkData?.size ?: 0}"
         cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { cached ->
-            return com.google.common.util.concurrent.Futures.immediateFuture(cached)
+            return Futures.immediateFuture(cached)
         }
 
         return executor.submit(Callable {
@@ -88,71 +110,23 @@ internal class NotificationArtworkBitmapLoader(
             if (artworkData != null && artworkData.isNotEmpty()) {
                 bitmap = decodeDownsampledBytes(artworkData, TARGET_ART_PX)
             }
-            if (bitmap == null && artworkUri != null) {
-                bitmap = loadFromUri(context.contentResolver, artworkUri, TARGET_ART_PX)
-            }
-            if (bitmap == null && contentUriRaw != null) {
-                bitmap = runCatching { Uri.parse(contentUriRaw) }.getOrNull()?.let { uri ->
-                    loadEmbeddedPicture(context, uri, TARGET_ART_PX)
-                }
+            if (bitmap == null && embeddedRequest != null) {
+                bitmap = EmbeddedTrackArtwork.loadBitmap(context, embeddedRequest, TARGET_ART_PX)
             }
             if (bitmap != null) {
                 cache.put(cacheKey, bitmap)
                 return@Callable bitmap
             }
-            throw IllegalStateException("No artwork available for metadata key=$cacheKey")
+            DefaultVinylArtwork.getOrCreateBitmap(
+                accentArgb = accentArgbProvider(),
+                sizePx = TARGET_ART_PX,
+            )
         })
     }
 
     fun release() {
         executor.shutdownNow()
         cache.evictAll()
-    }
-
-    private fun loadFromUri(
-        resolver: ContentResolver,
-        uri: Uri,
-        targetPx: Int,
-    ): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == ContentResolver.SCHEME_CONTENT) {
-            val thumb = runCatching {
-                resolver.loadThumbnail(uri, Size(targetPx, targetPx), null)
-            }.getOrNull()
-            if (thumb != null) return thumb
-        }
-
-        return runCatching {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            }
-            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@runCatching null
-            val sampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, targetPx)
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            }
-        }.getOrNull()
-    }
-
-    private fun loadEmbeddedPicture(
-        context: Context,
-        contentUri: Uri,
-        targetPx: Int,
-    ): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, contentUri)
-            val bytes = retriever.embeddedPicture ?: return null
-            decodeDownsampledBytes(bytes, targetPx)
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { retriever.release() }
-        }
     }
 
     private fun decodeDownsampledBytes(data: ByteArray, targetPx: Int): Bitmap? {

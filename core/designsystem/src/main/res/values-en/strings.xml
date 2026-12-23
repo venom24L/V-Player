@@ -94,6 +94,7 @@
     <string name="sort_dir_desc">Descending</string>
 
     <!-- Track Actions Sheet & Dialogs -->
+    <string name="action_play_next">Play next</string>
     <string name="action_add_playlist">Add to playlist</string>
     <string name="action_share">Share file</string>
     <string name="action_file_info">File info</string>
@@ -443,4 +444,6 @@
     <string name="lib_cd_fast_scroll_down">Scroll to bottom</string>
     <string name="lib_cd_fast_scroll_handle">Fast scroll handle</string>
     <string name="mini_player_cd_toggle_time">Toggle remaining time or total duration</string>
+    <string name="lib_msg_play_next_one">Playing track next</string>
+    <string name="lib_msg_play_next_many">Playing %1$d tracks next</string>
 </resources>

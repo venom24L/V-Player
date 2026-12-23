@@ -1,13 +1,21 @@
 package com.vplayer.feature.player
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,14 +75,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +108,7 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.DotMatrixFont
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
@@ -175,21 +190,84 @@ fun NowPlayingScreen(
     var showFileInfoDialog by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf<ActivePlayerSheet?>(null) }
 
-    // Load and cache cover ONCE per album art URI; always display original colors.
-    var artworkPair by remember(track?.albumArtUri) { mutableStateOf<CachedArtworkPair?>(null) }
-    LaunchedEffect(track?.albumArtUri) {
+    // Load and cache embedded cover ONCE per (trackId, dateModifiedSec); always display original colors.
+    var artworkPair by remember(track?.id, track?.dateModifiedSec) { mutableStateOf<CachedArtworkPair?>(null) }
+    LaunchedEffect(track?.id, track?.dateModifiedSec, track?.contentUri) {
         artworkPair = HalftoneArtworkHelper.loadOrCreateArtwork(
             context = context,
-            albumArtUri = track?.albumArtUri,
+            trackId = track?.id,
+            dateModifiedSec = track?.dateModifiedSec ?: 0L,
+            contentUri = track?.contentUri,
         )
     }
     val displayedArtwork: ImageBitmap? = artworkPair?.original
 
     val headerTitleText = stringResource(DsR.string.np_header_title)
+    val density = LocalDensity.current
+    val dismissScope = rememberCoroutineScope()
+    val dismissOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+    val dismissVelocityThreshold = remember(density) { with(density) { 900.dp.toPx() } }
+    val dismissTravelPx = remember(density) { with(density) { 720.dp.toPx() } }
+
+    val topDragGestureModifier = Modifier.pointerInput(animationsEnabled, dismissThresholdPx) {
+        var velocityTracker = VelocityTracker()
+        detectVerticalDragGestures(
+            onDragStart = {
+                velocityTracker = VelocityTracker()
+            },
+            onVerticalDrag = { change, dragAmount ->
+                val next = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
+                if (next > 0f || dragAmount > 0f) {
+                    change.consume()
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    dismissScope.launch {
+                        dismissOffsetY.snapTo(next)
+                    }
+                }
+            },
+            onDragCancel = {
+                dismissScope.launch {
+                    if (animationsEnabled) {
+                        dismissOffsetY.animateTo(0f, VPlayerMotion.stateFloatSpec(true))
+                    } else {
+                        dismissOffsetY.snapTo(0f)
+                    }
+                }
+            },
+            onDragEnd = {
+                val velocityY = runCatching { velocityTracker.calculateVelocity().y }.getOrDefault(0f)
+                val shouldDismiss = dismissOffsetY.value >= dismissThresholdPx ||
+                    (velocityY >= dismissVelocityThreshold && dismissOffsetY.value >= dismissThresholdPx * 0.35f)
+                if (shouldDismiss) {
+                    dismissScope.launch {
+                        if (animationsEnabled) {
+                            dismissOffsetY.animateTo(
+                                targetValue = dismissTravelPx,
+                                animationSpec = tween(durationMillis = 160),
+                            )
+                        }
+                        onDismiss()
+                    }
+                } else {
+                    dismissScope.launch {
+                        if (animationsEnabled) {
+                            dismissOffsetY.animateTo(0f, VPlayerMotion.stateFloatSpec(true))
+                        } else {
+                            dismissOffsetY.snapTo(0f)
+                        }
+                    }
+                }
+            },
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dismissOffsetY.value.coerceAtLeast(0f)
+            }
             .background(MaterialTheme.colorScheme.background)
             .testTag("now_playing_screen"),
     ) {
@@ -204,6 +282,15 @@ fun NowPlayingScreen(
                 .align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // Pull-down-to-dismiss top area (header bar + album art)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .then(topDragGestureModifier)
+                    .testTag("np_pull_down_area"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             // 1. Top bar: back button, album/section label in Monospace, quick menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -336,6 +423,7 @@ fun NowPlayingScreen(
                     .fillMaxWidth(0.88f)
                     .aspectRatio(1f),
             )
+            } // End pull-down-to-dismiss top area
 
             Spacer(modifier = Modifier.height(22.dp))
 
@@ -461,10 +549,15 @@ fun NowPlayingScreen(
                             .testTag("np_progress_bar"),
                     )
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Absorb taps on the time labels row so they can never hit GlyphProgressBar or change track.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
+                            .pointerInput(Unit) { detectTapGestures {} }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .testTag("np_time_labels_row"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
@@ -539,9 +632,10 @@ fun NowPlayingScreen(
                             testTag = "np_prev_button",
                         )
 
-                        // Large circular outlined Play/Pause button with white border & equal visual icon height
+                        // Large circular Play/Pause button with full circular progress ring
                         NothingHeroPlayPauseButton(
                             isPlaying = playerState.isPlaying,
+                            progress = progress,
                             onClick = onTogglePlayPause,
                         )
 
@@ -616,7 +710,13 @@ fun NowPlayingScreen(
             }
         }
 
-        if (activeSheet == ActivePlayerSheet.QUEUE) {
+        AnimatedVisibility(
+            visible = activeSheet == ActivePlayerSheet.QUEUE,
+            enter = fadeIn(animationSpec = VPlayerMotion.screenEnterFloatSpec(animationsEnabled)) +
+                slideInVertically(animationSpec = VPlayerMotion.screenEnterOffsetSpec(animationsEnabled)) { it / 10 },
+            exit = fadeOut(animationSpec = VPlayerMotion.screenExitFloatSpec(animationsEnabled)) +
+                slideOutVertically(animationSpec = VPlayerMotion.screenExitOffsetSpec(animationsEnabled)) { it / 10 },
+        ) {
             QueueScreen(
                 queue = playerState.queue,
                 currentTrack = track,
@@ -739,49 +839,8 @@ private fun DottedArtworkFrame(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    DottedLargeMusicNote(
-                        color = if (isPlaying) {
-                            MaterialTheme.colorScheme.onBackground
-                        } else {
-                            VPlayerThemeExtras.colors.textMuted
-                        },
-                        dotAccent = MaterialTheme.colorScheme.primary,
-                        showAccentDot = isPlaying,
-                        modifier = Modifier.fillMaxSize(0.45f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DottedLargeMusicNote(
-    color: Color,
-    dotAccent: Color,
-    showAccentDot: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val pattern = arrayOf(
-            intArrayOf(0, 0, 1, 1, 1),
-            intArrayOf(0, 0, 1, 0, 1),
-            intArrayOf(0, 0, 1, 0, 0),
-            intArrayOf(0, 1, 1, 0, 0),
-            intArrayOf(1, 1, 1, 0, 0),
-        )
-        val cellW = size.width / 5f
-        val cellH = size.height / 5f
-        val radius = minOf(cellW, cellH) * 0.30f
-
-        for (r in pattern.indices) {
-            for (c in pattern[r].indices) {
-                if (pattern[r][c] == 1) {
-                    val isTopRightDot = r == 0 && c == 4 && showAccentDot
-                    drawCircle(
-                        color = if (isTopRightDot) dotAccent else color,
-                        radius = radius,
-                        center = Offset(c * cellW + cellW / 2f, r * cellH + cellH / 2f),
+                    VinylArtworkPlaceholder(
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -792,6 +851,7 @@ private fun DottedLargeMusicNote(
 @Composable
 private fun NothingHeroPlayPauseButton(
     isPlaying: Boolean,
+    progress: Float,
     onClick: () -> Unit,
 ) {
     val label = stringResource(
@@ -799,13 +859,9 @@ private fun NothingHeroPlayPauseButton(
     )
     val accent = MaterialTheme.colorScheme.primary
     val borderColor = MaterialTheme.colorScheme.onBackground
-    val animationsEnabled = LocalAnimationsEnabled.current
+    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     val interactionSource = remember { MutableInteractionSource() }
-    val activeDotState = animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
-        label = "hero_play_dot",
-    )
+    val clampedProgress = progress.coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
@@ -822,37 +878,45 @@ private fun NothingHeroPlayPauseButton(
             .testTag("np_play_pause_button"),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            modifier = Modifier.size(76.dp),
-            shape = CircleShape,
-            color = Color.Transparent,
-            border = BorderStroke(1.5.dp, borderColor),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                CrossfadePlayPauseIcon(
-                    isPlaying = isPlaying,
-                    contentDescription = null,
-                    tint = borderColor,
-                    iconSize = 24.dp,
+        // Full circular progress ring replacing the old corner dot
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 3.dp.toPx()
+            val inset = strokePx / 2f
+            val arcSize = androidx.compose.ui.geometry.Size(
+                width = size.width - strokePx,
+                height = size.height - strokePx,
+            )
+            drawCircle(
+                color = trackColor,
+                radius = (size.minDimension - strokePx) / 2f,
+                style = Stroke(width = strokePx),
+            )
+            if (clampedProgress > 0f) {
+                drawArc(
+                    color = accent,
+                    startAngle = -90f,
+                    sweepAngle = clampedProgress * 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
                 )
             }
         }
 
-        // Signature Nothing red dot reveals smoothly via GPU alpha & scale (never popping abruptly)
-        Canvas(
+        Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp)
-                .size(10.dp)
-                .graphicsLayer {
-                    val p = activeDotState.value
-                    alpha = p
-                    val s = 0.5f + 0.5f * p
-                    scaleX = s
-                    scaleY = s
-                },
+                .size(66.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.35f)),
+            contentAlignment = Alignment.Center,
         ) {
-            drawCircle(color = accent)
+            CrossfadePlayPauseIcon(
+                isPlaying = isPlaying,
+                contentDescription = null,
+                tint = borderColor,
+                iconSize = 26.dp,
+            )
         }
     }
 }

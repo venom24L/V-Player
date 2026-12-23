@@ -41,7 +41,7 @@ enum class AppLanguage(val storageKey: String, val languageTag: String?) {
 
     companion object {
         fun fromStorageKey(raw: String?): AppLanguage =
-            entries.firstOrNull { it.storageKey == raw } ?: SYSTEM
+            entries.firstOrNull { it.storageKey == raw } ?: ENGLISH
     }
 }
 
@@ -71,14 +71,14 @@ data class AppThemePreferences(
 /**
  * Persisted app-level preferences.
  * - [isRtl] defaults to `true` even when the system language is English.
- * - [language] defaults to [AppLanguage.SYSTEM] so device locale is respected until overridden.
+ * - [language] defaults to [AppLanguage.ENGLISH] unless the user has saved another language.
  * - [showShortAudio] defaults to `false` (hides clips shorter than 15 seconds).
  * - [showSystemHiddenFiles] defaults to `false` (excludes SAF-indexed `.nomedia` / dot-prefixed files).
  * - [totalPlayTimeMs] is always derived from [musicPlayTimeMs] + [videoPlayTimeMs] and never stored separately.
  */
 data class AppPreferences(
     val isRtl: Boolean = true,
-    val language: AppLanguage = AppLanguage.SYSTEM,
+    val language: AppLanguage = AppLanguage.ENGLISH,
     val musicPlayTimeMs: Long = 0L,
     val videoPlayTimeMs: Long = 0L,
     val showShortAudio: Boolean = false,
@@ -100,8 +100,8 @@ data class AppPreferences(
         const val MIN_SEEK_INTERVAL_SECONDS = 1
         const val MAX_SEEK_INTERVAL_SECONDS = 600
         const val DEFAULT_SEEK_INTERVAL_SECONDS = 15
-        const val DEFAULT_SORT_BY_KEY = "NAME"
-        const val DEFAULT_SORT_DIRECTION_KEY = "ASC"
+        const val DEFAULT_SORT_BY_KEY = "DATE_ADDED"
+        const val DEFAULT_SORT_DIRECTION_KEY = "DESC"
         const val DEFAULT_SELECTED_TAB_KEY = "TRACKS"
 
         fun clampSeekIntervalSeconds(seconds: Int): Int =

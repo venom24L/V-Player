@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -155,6 +156,7 @@ fun TrackActionsBottomSheet(
     onHide: () -> Unit = {},
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
+    onPlayNext: () -> Unit = {},
 ) {
     if (tracks.isEmpty()) return
     val isSingle = tracks.size == 1
@@ -203,6 +205,16 @@ fun TrackActionsBottomSheet(
             DottedDivider()
             Spacer(modifier = Modifier.height(6.dp))
 
+            SheetActionItem(
+                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                label = stringResource(DsR.string.action_play_next),
+                tint = MaterialTheme.colorScheme.primary,
+                onClick = {
+                    onDismiss()
+                    onPlayNext()
+                },
+                testTag = "action_play_next",
+            )
             SheetActionItem(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                 label = stringResource(DsR.string.action_add_playlist),

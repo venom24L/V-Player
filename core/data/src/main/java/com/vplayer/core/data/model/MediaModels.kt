@@ -40,8 +40,8 @@ enum class SortDirection {
  * Combined sort configuration passed to Room-backed Flows.
  */
 data class TrackSortOption(
-    val sortBy: TrackSortBy = TrackSortBy.NAME,
-    val direction: SortDirection = SortDirection.ASC,
+    val sortBy: TrackSortBy = TrackSortBy.DATE_ADDED,
+    val direction: SortDirection = SortDirection.DESC,
 )
 
 /**
@@ -60,6 +60,7 @@ data class MediaTrack(
     val dateAddedSec: Long,
     val contentUri: String,
     val albumArtUri: String?,
+    val dateModifiedSec: Long = 0L,
     val playCount: Int = 0,
     val isFavorite: Boolean = false,
     val lastPlayedPositionMs: Long = 0L,

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- General / Brand -->
-    <string name="ui_brand_title">في بلاير</string>
+    <string name="ui_brand_title">V-Player</string>
     <string name="ui_close">إغلاق</string>
     <string name="ui_cancel">إلغاء</string>
     <string name="ui_save">حفظ</string>
@@ -94,6 +94,7 @@
     <string name="sort_dir_desc">تنازلي</string>
 
     <!-- Track Actions Sheet & Dialogs -->
+    <string name="action_play_next">تشغيل تالياً</string>
     <string name="action_add_playlist">إضافة إلى قائمة تشغيل</string>
     <string name="action_share">مشاركة الملف</string>
     <string name="action_file_info">معلومات الملف</string>
@@ -443,4 +444,6 @@
     <string name="lib_cd_fast_scroll_down">انتقال للأسفل</string>
     <string name="lib_cd_fast_scroll_handle">شريط التمرير السريع</string>
     <string name="mini_player_cd_toggle_time">تبديل عرض الوقت المتبقي أو المدة الكلية</string>
+    <string name="lib_msg_play_next_one">سيتم تشغيل المقطع تالياً</string>
+    <string name="lib_msg_play_next_many">سيتم تشغيل %1$d مقاطع تالياً</string>
 </resources>

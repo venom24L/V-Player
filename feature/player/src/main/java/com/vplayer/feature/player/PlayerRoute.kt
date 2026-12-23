@@ -80,7 +80,9 @@ fun PlayerRoute(
         onStartSleepTimer = viewModel::startSleepTimer,
         onCancelSleepTimer = viewModel::cancelSleepTimer,
         onPlayQueueIndex = viewModel::playQueueIndex,
-        onMoveQueueItem = viewModel::moveQueueItem,
+        onMoveQueueItem = { from, to ->
+            viewModel.moveQueueItemInEffectiveOrder(from, to, rotateFromCurrent = true)
+        },
         onRemoveQueueItem = viewModel::removeQueueItem,
         onSetShuffleEnabled = viewModel::setShuffleEnabled,
         onIncrementRepeatCount = viewModel::incrementTrackRepeatCount,

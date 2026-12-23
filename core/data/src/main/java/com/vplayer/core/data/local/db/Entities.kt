@@ -58,6 +58,7 @@ data class TrackEntity(
     val trashExpiresAtMs: Long? = null,
     @ColumnInfo(defaultValue = "0") val lastPlayedAtMs: Long = 0L,
     @ColumnInfo(defaultValue = "0") val skipCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val dateModified: Long = 0L,
 )
 
 /**
@@ -147,31 +148,50 @@ data class TrackFolderSummary(
     val totalDuration: Long,
 )
 
-fun TrackEntity.toDomain(): MediaTrack = MediaTrack(
-    id = id,
-    title = title,
-    artist = artist,
-    album = album,
-    folderName = folderName,
-    folderPath = folderPath,
-    durationMs = duration,
-    sizeBytes = size,
-    mimeType = mimeType,
-    dateAddedSec = dateAdded,
-    contentUri = uri,
-    albumArtUri = albumArtUri,
-    playCount = playCount,
-    isFavorite = isFavorite,
-    lastPlayedPositionMs = lastPlayedPosition,
-    mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO),
-    isHidden = isHidden,
-    source = runCatching { MediaTrackSource.valueOf(source) }.getOrDefault(MediaTrackSource.MEDIASTORE),
-    isTrashed = isTrashed,
-    trashedAtMs = trashedAtMs,
-    trashExpiresAtMs = trashExpiresAtMs,
-    lastPlayedAtMs = lastPlayedAtMs,
-    skipCount = skipCount,
-)
+fun TrackEntity.toDomain(): MediaTrack {
+    val resolvedType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO)
+    val resolvedArtUri = if (resolvedType == MediaType.AUDIO) {
+        if (albumArtUri.isNullOrBlank() || albumArtUri.startsWith(SHARED_ALBUM_ART_PREFIX)) {
+            com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.buildUri(
+                trackId = id,
+                dateModifiedSec = dateModified,
+                contentUri = uri,
+            )
+        } else {
+            albumArtUri
+        }
+    } else {
+        albumArtUri
+    }
+    return MediaTrack(
+        id = id,
+        title = title,
+        artist = artist,
+        album = album,
+        folderName = folderName,
+        folderPath = folderPath,
+        durationMs = duration,
+        sizeBytes = size,
+        mimeType = mimeType,
+        dateAddedSec = dateAdded,
+        contentUri = uri,
+        albumArtUri = resolvedArtUri,
+        dateModifiedSec = dateModified,
+        playCount = playCount,
+        isFavorite = isFavorite,
+        lastPlayedPositionMs = lastPlayedPosition,
+        mediaType = resolvedType,
+        isHidden = isHidden,
+        source = runCatching { MediaTrackSource.valueOf(source) }.getOrDefault(MediaTrackSource.MEDIASTORE),
+        isTrashed = isTrashed,
+        trashedAtMs = trashedAtMs,
+        trashExpiresAtMs = trashExpiresAtMs,
+        lastPlayedAtMs = lastPlayedAtMs,
+        skipCount = skipCount,
+    )
+}
+
+private const val SHARED_ALBUM_ART_PREFIX = "content://media/external/audio/albumart"
 
 fun TrackFolderSummary.toDomain(): MediaFolder = MediaFolder(
     name = folderName,

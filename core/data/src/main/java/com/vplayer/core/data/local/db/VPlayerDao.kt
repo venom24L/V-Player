@@ -387,6 +387,7 @@ interface TrackDao {
             size = :size,
             mimeType = :mimeType,
             dateAdded = :dateAdded,
+            dateModified = :dateModified,
             uri = :uri,
             albumArtUri = :albumArtUri
         WHERE id = :id
@@ -405,10 +406,14 @@ interface TrackDao {
         dateAdded: Long,
         uri: String,
         albumArtUri: String?,
+        dateModified: Long = 0L,
     )
 
     @Query("SELECT id FROM tracks WHERE mediaType = :mediaType AND source = :source AND isTrashed = 0")
     suspend fun getTrackIdsByTypeAndSource(mediaType: String, source: String): List<Long>
+
+    @Query("SELECT * FROM tracks WHERE mediaType = :mediaType AND source = :source")
+    suspend fun getTracksByTypeAndSource(mediaType: String, source: String): List<TrackEntity>
 
     @Query("SELECT * FROM tracks WHERE mediaType = :mediaType")
     suspend fun getTracksByType(mediaType: String): List<TrackEntity>
@@ -454,6 +459,7 @@ interface TrackDao {
                     dateAdded = track.dateAdded,
                     uri = track.uri,
                     albumArtUri = track.albumArtUri,
+                    dateModified = track.dateModified,
                 )
             }
         }
@@ -464,6 +470,63 @@ interface TrackDao {
         // Chunk deletions to stay safely under SQLite's 999 bound-variable limit on API 24-28.
         removedIds.chunked(SQLITE_MAX_BIND_PARAMS).forEach { chunk ->
             deleteTracksByIds(chunk)
+        }
+    }
+
+    /**
+     * Applies an incremental sync plan inside a single Room transaction:
+     * inserts only new tracks, updates metadata only for changed tracks (preserving all user data),
+     * and deletes only removed tracks. Unchanged rows are never written.
+     */
+    @Transaction
+    suspend fun applyIncrementalSync(
+        newTracks: List<TrackEntity>,
+        updatedTracks: List<TrackEntity>,
+        deletedIds: List<Long>,
+    ) {
+        if (newTracks.isNotEmpty()) {
+            val insertResults = insertNewTracks(newTracks)
+            newTracks.forEachIndexed { index, track ->
+                if (insertResults.getOrNull(index) == -1L) {
+                    updateTrackMetadata(
+                        id = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        folderName = track.folderName,
+                        folderPath = track.folderPath,
+                        duration = track.duration,
+                        size = track.size,
+                        mimeType = track.mimeType,
+                        dateAdded = track.dateAdded,
+                        uri = track.uri,
+                        albumArtUri = track.albumArtUri,
+                        dateModified = track.dateModified,
+                    )
+                }
+            }
+        }
+        for (track in updatedTracks) {
+            updateTrackMetadata(
+                id = track.id,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                folderName = track.folderName,
+                folderPath = track.folderPath,
+                duration = track.duration,
+                size = track.size,
+                mimeType = track.mimeType,
+                dateAdded = track.dateAdded,
+                uri = track.uri,
+                albumArtUri = track.albumArtUri,
+                dateModified = track.dateModified,
+            )
+        }
+        if (deletedIds.isNotEmpty()) {
+            deletedIds.chunked(SQLITE_MAX_BIND_PARAMS).forEach { chunk ->
+                deleteTracksByIds(chunk)
+            }
         }
     }
 

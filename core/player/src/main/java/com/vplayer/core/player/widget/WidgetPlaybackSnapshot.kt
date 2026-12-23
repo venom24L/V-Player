@@ -42,6 +42,7 @@ data class WidgetPlaybackSnapshot(
     val mimeType: String = "",
     val isPlaying: Boolean = false,
     val seekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
+    val dateModifiedSec: Long = 0L,
 )
 
 /**
@@ -70,6 +71,7 @@ class WidgetPlaybackStore @Inject constructor(
     private val keyMimeType = stringPreferencesKey("mime_type")
     private val keyIsPlaying = booleanPreferencesKey("is_playing")
     private val keySeekIntervalSeconds = intPreferencesKey("seek_interval_seconds")
+    private val keyDateModifiedSec = longPreferencesKey("date_modified_sec")
 
     val snapshotFlow: Flow<WidgetPlaybackSnapshot> = context.widgetPlaybackDataStore.data.map { prefs ->
         prefs.toSnapshot()
@@ -98,6 +100,7 @@ class WidgetPlaybackStore @Inject constructor(
             prefs[keyMimeType] = snapshot.mimeType
             prefs[keyIsPlaying] = snapshot.isPlaying
             prefs[keySeekIntervalSeconds] = AppPreferences.clampSeekIntervalSeconds(snapshot.seekIntervalSeconds)
+            prefs[keyDateModifiedSec] = snapshot.dateModifiedSec
         }
     }
 
@@ -132,6 +135,7 @@ class WidgetPlaybackStore @Inject constructor(
         seekIntervalSeconds = AppPreferences.clampSeekIntervalSeconds(
             this[keySeekIntervalSeconds] ?: AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
         ),
+        dateModifiedSec = this[keyDateModifiedSec] ?: 0L,
     )
 }
 

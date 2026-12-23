@@ -2,22 +2,20 @@ package com.vplayer.feature.player
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.net.Uri
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * Cached pair of original & Nothing-style grayscale halftone artwork bitmaps.
- * Computed at most once per album art URI off the main thread.
+ * Computed at most once per `(trackId, dateModifiedSec)` off the main thread.
  */
 data class CachedArtworkPair(
     val original: ImageBitmap,
@@ -25,8 +23,9 @@ data class CachedArtworkPair(
 )
 
 /**
- * Lightweight bitmap loader and grayscale halftone processor tuned for 4GB RAM devices.
- * Bounded LruCache holds at most 8 processed covers to prevent OOM during fast track skipping.
+ * Lightweight per-track embedded bitmap loader and grayscale halftone processor tuned for 4GB RAM.
+ * Never loads shared MediaStore `albumId` artwork URIs. Caches up to 8 processed covers keyed by
+ * `(trackId, dateModifiedSec)`.
  */
 object HalftoneArtworkHelper {
 
@@ -36,68 +35,65 @@ object HalftoneArtworkHelper {
 
     suspend fun loadOrCreateArtwork(
         context: Context,
-        albumArtUri: String?,
+        trackId: Long?,
+        dateModifiedSec: Long,
+        contentUri: String?,
     ): CachedArtworkPair? {
-        if (albumArtUri.isNullOrBlank()) return null
-        artworkCache.get(albumArtUri)?.let { return it }
+        if (trackId == null || trackId <= 0L || contentUri.isNullOrBlank()) return null
+        val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec)
+        artworkCache.get(cacheKey)?.let { return it }
 
-        val decoded = withContext(Dispatchers.IO) {
-            decodeDownsampledBitmap(context, albumArtUri, TARGET_DIMENSION_PX)
+        val raw = withContext(Dispatchers.IO) {
+            EmbeddedTrackArtwork.loadBitmap(
+                context = context,
+                trackId = trackId,
+                dateModifiedSec = dateModifiedSec,
+                contentUri = contentUri,
+                targetPx = TARGET_DIMENSION_PX,
+            )
         } ?: return null
 
+        val squared = withContext(Dispatchers.Default) {
+            cropAndScaleSquare(raw, TARGET_DIMENSION_PX)
+        }
         val halftoneBitmap = withContext(Dispatchers.Default) {
-            renderGrayscaleHalftone(decoded, HALFTONE_CELL_PX)
+            renderGrayscaleHalftone(squared, HALFTONE_CELL_PX)
         }
 
         val pair = CachedArtworkPair(
-            original = decoded.asImageBitmap(),
+            original = squared.asImageBitmap(),
             halftone = halftoneBitmap.asImageBitmap(),
         )
-        artworkCache.put(albumArtUri, pair)
+        artworkCache.put(cacheKey, pair)
         return pair
     }
 
-    private fun decodeDownsampledBitmap(
+    suspend fun loadOrCreateArtwork(
         context: Context,
-        uriString: String,
-        targetSizePx: Int,
-    ): Bitmap? {
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
-        return runCatching {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            }
-            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+        albumArtUri: String?,
+    ): CachedArtworkPair? {
+        val request = EmbeddedTrackArtwork.parseUri(albumArtUri) ?: return null
+        return loadOrCreateArtwork(
+            context = context,
+            trackId = request.trackId,
+            dateModifiedSec = request.dateModifiedSec,
+            contentUri = request.contentUri,
+        )
+    }
 
-            var sampleSize = 1
-            val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
-            while (maxDim / (sampleSize * 2) >= targetSizePx) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: return null
-
-            // Crop cleanly to square at targetSizePx for crisp dot-halftone alignment
-            val side = minOf(raw.width, raw.height)
-            val xOffset = (raw.width - side) / 2
-            val yOffset = (raw.height - side) / 2
-            val squared = Bitmap.createBitmap(raw, xOffset, yOffset, side, side)
-            if (squared !== raw) raw.recycle()
-            if (side != targetSizePx) {
-                val scaled = Bitmap.createScaledBitmap(squared, targetSizePx, targetSizePx, true)
-                if (scaled !== squared) squared.recycle()
-                scaled
-            } else {
-                squared
-            }
-        }.getOrNull()
+    private fun cropAndScaleSquare(raw: Bitmap, targetSizePx: Int): Bitmap {
+        val side = minOf(raw.width, raw.height)
+        val xOffset = (raw.width - side) / 2
+        val yOffset = (raw.height - side) / 2
+        val squared = Bitmap.createBitmap(raw, xOffset, yOffset, side, side)
+        if (squared !== raw) raw.recycle()
+        return if (side != targetSizePx) {
+            val scaled = Bitmap.createScaledBitmap(squared, targetSizePx, targetSizePx, true)
+            if (scaled !== squared) squared.recycle()
+            scaled
+        } else {
+            squared
+        }
     }
 
     /**

@@ -96,17 +96,17 @@ class PlayTimeTrackerTest {
             videoPlayTimeMs = 500_000L,
         )
         assertEquals(true, prefs.isRtl)
-        assertEquals(AppLanguage.SYSTEM, prefs.language)
+        assertEquals(AppLanguage.ENGLISH, prefs.language)
         assertEquals(2_000_000L, prefs.totalPlayTimeMs)
     }
 
     @Test
-    fun `appLanguage storage key parsing falls back to system`() {
+    fun `appLanguage storage key parsing falls back to english`() {
         assertEquals(AppLanguage.ARABIC, AppLanguage.fromStorageKey("ar"))
         assertEquals(AppLanguage.ENGLISH, AppLanguage.fromStorageKey("en"))
         assertEquals(AppLanguage.SYSTEM, AppLanguage.fromStorageKey("system"))
-        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromStorageKey(null))
-        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromStorageKey("unknown"))
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.fromStorageKey(null))
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.fromStorageKey("unknown"))
         assertEquals("ar", AppLanguage.ARABIC.languageTag)
         assertEquals("en", AppLanguage.ENGLISH.languageTag)
         assertEquals(null, AppLanguage.SYSTEM.languageTag)

@@ -299,13 +299,14 @@ class LibraryViewModel @Inject constructor(
         )
 
     init {
+        val launchStartMs = android.os.SystemClock.elapsedRealtime()
         viewModelScope.launch {
             val saved = runCatching { appPreferencesStore.preferencesFlow.first() }.getOrNull()
             if (saved != null) {
                 val restoredSortBy = TrackSortBy.entries.firstOrNull { it.name == saved.sortByKey }
-                    ?: TrackSortBy.NAME
+                    ?: TrackSortBy.DATE_ADDED
                 val restoredDirection = SortDirection.entries.firstOrNull { it.name == saved.sortDirectionKey }
-                    ?: SortDirection.ASC
+                    ?: SortDirection.DESC
                 sortOption.value = TrackSortOption(sortBy = restoredSortBy, direction = restoredDirection)
                 val restoredTab = LibraryTab.entries.firstOrNull { it.name == saved.selectedTabKey }
                 if (restoredTab != null && !restoredTab.isComingSoon) {
@@ -313,8 +314,26 @@ class LibraryViewModel @Inject constructor(
                 }
             }
         }
+        // Display Room cache immediately on launch before background incremental sync runs.
+        viewModelScope.launch {
+            val initialCached = runCatching {
+                mediaLibraryRepository.observeAudioTracks(
+                    sortOption = sortOption.value,
+                    includeShortAudio = appPreferences.value.showShortAudio,
+                    includeSystemHidden = appPreferences.value.showSystemHiddenFiles,
+                ).first()
+            }.getOrDefault(emptyList())
+            val elapsedMs = (android.os.SystemClock.elapsedRealtime() - launchStartMs).coerceAtLeast(0L)
+            AppErrorLog.info(
+                tag = "LibraryLoad",
+                message = "roomFirstLoadMs=$elapsedMs count=${initialCached.size}",
+            )
+            if (initialCached.isNotEmpty() || !hasPermission.value) {
+                isLoading.value = false
+            }
+        }
         if (hasPermission.value) {
-            refreshLibrary(initial = true)
+            refreshLibrary(initial = false, silent = true)
         } else {
             isLoading.value = false
         }
@@ -510,6 +529,15 @@ class LibraryViewModel @Inject constructor(
         )
         playerController.setShuffleEnabled(true)
         playerController.playTrack(track = first, queue = shuffled)
+    }
+
+    fun playNext(tracks: List<MediaTrack>) {
+        if (tracks.isEmpty()) return
+        AppErrorLog.info(
+            tag = "LibraryViewModel.playNext",
+            message = "count=${tracks.size} ids=${tracks.joinToString(",") { it.id.toString() }}",
+        )
+        playerController.playNext(tracks)
     }
 
     fun togglePlayPause() = playerController.togglePlayPause()

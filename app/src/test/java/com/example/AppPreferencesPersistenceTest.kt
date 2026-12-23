@@ -37,8 +37,31 @@ class AppPreferencesPersistenceTest {
         } finally {
             writer.setShuffleEnabled(false)
             writer.setMiniPlayerShowTotalDuration(false)
-            writer.setSortOption(sortByKey = "NAME", sortDirectionKey = "ASC")
+            writer.setSortOption(sortByKey = "DATE_ADDED", sortDirectionKey = "DESC")
             writer.setSelectedTabKey("TRACKS")
+        }
+    }
+
+    @Test
+    fun `defaults are English and DATE_ADDED DESC while preserving explicit user choice`() = runBlocking {
+        val defaults = com.vplayer.core.player.engine.AppPreferences()
+        assertEquals(com.vplayer.core.player.engine.AppLanguage.ENGLISH, defaults.language)
+        assertEquals("DATE_ADDED", defaults.sortByKey)
+        assertEquals("DESC", defaults.sortDirectionKey)
+
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = AppPreferencesStore(context, Dispatchers.IO)
+        try {
+            store.setLanguage(com.vplayer.core.player.engine.AppLanguage.ARABIC)
+            store.setSortOption(sortByKey = "NAME", sortDirectionKey = "ASC")
+
+            val restored = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first()
+            assertEquals(com.vplayer.core.player.engine.AppLanguage.ARABIC, restored.language)
+            assertEquals("NAME", restored.sortByKey)
+            assertEquals("ASC", restored.sortDirectionKey)
+        } finally {
+            store.setLanguage(com.vplayer.core.player.engine.AppLanguage.ENGLISH)
+            store.setSortOption(sortByKey = "DATE_ADDED", sortDirectionKey = "DESC")
         }
     }
 }

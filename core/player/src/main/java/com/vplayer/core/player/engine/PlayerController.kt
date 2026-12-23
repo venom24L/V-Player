@@ -32,6 +32,12 @@ interface PlayerController {
     fun setShuffleEnabled(enabled: Boolean) {}
     fun setPlaybackSpeed(speed: Float)
     fun moveQueueItem(fromIndex: Int, toIndex: Int)
+    fun moveQueueItemInEffectiveOrder(
+        fromDisplayPos: Int,
+        toDisplayPos: Int,
+        rotateFromCurrent: Boolean = true,
+    ) = moveQueueItem(fromDisplayPos, toDisplayPos)
+    fun playNext(tracks: List<MediaTrack>) {}
     fun playQueueIndex(index: Int)
     fun removeQueueItem(index: Int)
 

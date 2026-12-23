@@ -249,6 +249,11 @@ class PlayerViewModel @Inject constructor(
 
     // Queue management
     fun moveQueueItem(fromIndex: Int, toIndex: Int) = playerController.moveQueueItem(fromIndex, toIndex)
+    fun moveQueueItemInEffectiveOrder(
+        fromDisplayPos: Int,
+        toDisplayPos: Int,
+        rotateFromCurrent: Boolean = true,
+    ) = playerController.moveQueueItemInEffectiveOrder(fromDisplayPos, toDisplayPos, rotateFromCurrent)
     fun playQueueIndex(index: Int) = playerController.playQueueIndex(index)
     fun removeQueueItem(index: Int) = playerController.removeQueueItem(index)
 

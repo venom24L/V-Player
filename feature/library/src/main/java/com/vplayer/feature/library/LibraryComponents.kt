@@ -1,10 +1,10 @@
 package com.vplayer.feature.library
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -65,11 +65,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -94,8 +92,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vplayer.core.designsystem.components.CrossfadePlayPauseIcon
-import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingIconButton
+import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
@@ -229,9 +227,8 @@ fun AlbumArtThumbnail(
         contentAlignment = Alignment.Center,
     ) {
         if (albumArtUri.isNullOrBlank() || !imageLoaded) {
-            DottedMusicNoteIcon(
-                color = VPlayerThemeExtras.colors.textMuted,
-                modifier = Modifier.size(size * 0.56f),
+            VinylArtworkPlaceholder(
+                modifier = Modifier.fillMaxSize(),
             )
         }
         if (!albumArtUri.isNullOrBlank()) {
@@ -256,52 +253,6 @@ fun AlbumArtThumbnail(
         }
     }
 }
-
-/**
- * Lightweight dotted music note icon rendered in a single Canvas draw pass.
- */
-@Composable
-private fun DottedMusicNoteIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier.drawWithCache {
-            val cols = 5
-            val rows = 5
-            val pattern = NOTE_DOT_PATTERN
-            val cellW = size.width / cols
-            val cellH = size.height / rows
-            val diameter = (minOf(cellW, cellH) * 0.60f).coerceAtLeast(2.4f)
-            val points = buildList(10) {
-                for (r in 0 until rows) {
-                    for (c in 0 until cols) {
-                        if (pattern[r][c] == 1) {
-                            add(Offset(x = c * cellW + cellW / 2f, y = r * cellH + cellH / 2f))
-                        }
-                    }
-                }
-            }
-            onDrawBehind {
-                drawPoints(
-                    points = points,
-                    pointMode = PointMode.Points,
-                    color = color,
-                    strokeWidth = diameter,
-                    cap = StrokeCap.Round,
-                )
-            }
-        },
-    )
-}
-
-private val NOTE_DOT_PATTERN = arrayOf(
-    intArrayOf(0, 0, 1, 1, 1),
-    intArrayOf(0, 0, 1, 0, 1),
-    intArrayOf(0, 0, 1, 0, 0),
-    intArrayOf(0, 1, 1, 0, 0),
-    intArrayOf(1, 1, 1, 0, 0),
-)
 
 @Composable
 private fun rememberIsAppResumed(): Boolean {
@@ -541,9 +492,9 @@ fun LibraryTrackItemRow(
 }
 
 /**
- * Persistent Mini Player docked cleanly above the system navigation bar.
- * Displays mini cover, title, live clickable time (remaining `-MM:SS` vs total `MM:SS`),
- * and thin-bordered Play/Pause + Next buttons.
+ * Floating rounded Mini Player card docked above the system navigation bar.
+ * Displays larger vinyl/cover art, track title & artist, clickable time (remaining `-MM:SS` vs total `MM:SS`),
+ * clean Play/Pause + Next transport buttons (strictly LTR), and a thin LTR theme-colored progress bar.
  */
 @Composable
 fun MiniPlayerBar(
@@ -558,6 +509,11 @@ fun MiniPlayerBar(
     val track = playerState.currentTrack ?: return
     val totalDurationMs = if (playerState.durationMs > 0L) playerState.durationMs else track.durationMs
     val remainingMs = (totalDurationMs - playerState.positionMs).coerceAtLeast(0L)
+    val progress = if (totalDurationMs > 0L) {
+        (playerState.positionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val timeText = if (showTotalDuration) {
         formatDurationMs(totalDurationMs)
     } else {
@@ -569,175 +525,201 @@ fun MiniPlayerBar(
         if (playerState.isPlaying) DsR.string.player_cd_pause else DsR.string.player_cd_play,
     )
     val playButtonInteraction = remember { MutableInteractionSource() }
-    val activeDotState = animateFloatAsState(
-        targetValue = if (playerState.isPlaying) 1f else 0f,
-        animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
-        label = "mini_play_dot",
+    val playBorderColor by animateColorAsState(
+        targetValue = if (playerState.isPlaying) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "mini_play_border",
     )
+    val cardShape = RoundedCornerShape(20.dp)
+    val progressTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val progressFillColor = MaterialTheme.colorScheme.primary
 
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("mini_player_bar"),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
-            // Hairline dotted accent top edge showing active state subtly
-            DottedDivider(
-                color = if (playerState.isPlaying) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.outline
-                },
-                dotDiameter = 2.dp,
-                dotSpacing = 6.dp,
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 66.dp)
-                    .clickable(onClick = onOpenFullPlayer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Crossfade(
-                    targetState = track.id to track.albumArtUri,
-                    animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
-                    label = "mini_cover_crossfade",
-                ) { (_, artUri) ->
-                    AlbumArtThumbnail(
-                        albumArtUri = artUri,
-                        contentDescription = track.title,
-                        size = 44.dp,
-                        cornerRadius = 8.dp,
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .testTag("mini_player_bar"),
+            shape = cardShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 0.dp,
+            shadowElevation = 4.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp)
+                        .clickable(onClick = onOpenFullPlayer)
+                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Crossfade(
-                        targetState = track.id to track.title,
+                        targetState = track.id to track.albumArtUri,
                         animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
-                        label = "mini_title_crossfade",
-                    ) { (_, title) ->
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                textDirection = TextDirection.ContentOrRtl,
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        label = "mini_cover_crossfade",
+                    ) { (_, artUri) ->
+                        AlbumArtThumbnail(
+                            albumArtUri = artUri,
+                            contentDescription = track.title,
+                            size = 52.dp,
+                            cornerRadius = 12.dp,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .semantics { contentDescription = toggleTimeCd }
-                            .clickable(
-                                role = Role.Button,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true),
-                                onClick = onToggleTimeDisplay,
-                            )
-                            .padding(vertical = 2.dp, horizontal = 2.dp)
-                            .testTag("mini_player_time"),
-                        contentAlignment = Alignment.CenterStart,
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = timeText,
-                            style = VPlayerThemeExtras.textStyles.duration,
-                            color = if (playerState.isPlaying) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
+                        Crossfade(
+                            targetState = track.id to track.title,
+                            animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+                            label = "mini_title_crossfade",
+                        ) { (_, title) ->
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = "·",
+                                style = VPlayerThemeExtras.textStyles.duration,
+                                color = VPlayerThemeExtras.colors.textMuted,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .semantics { contentDescription = toggleTimeCd }
+                                    .clickable(
+                                        role = Role.Button,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = true),
+                                        onClick = onToggleTimeDisplay,
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("mini_player_time"),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = timeText,
+                                    style = VPlayerThemeExtras.textStyles.duration,
+                                    color = if (playerState.isPlaying) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Transport buttons stay strictly LTR regardless of UI layout direction.
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("mini_player_transport"),
+                        ) {
+                            // Clean circular Play/Pause button (no corner dot) with 48dp touch target
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .pressScale(interactionSource = playButtonInteraction)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = playPauseCd }
+                                    .clickable(
+                                        role = Role.Button,
+                                        interactionSource = playButtonInteraction,
+                                        indication = ripple(bounded = true),
+                                        onClick = onTogglePlayPause,
+                                    )
+                                    .testTag("mini_player_play_pause"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .border(
+                                            width = 1.25.dp,
+                                            color = playBorderColor,
+                                            shape = CircleShape,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CrossfadePlayPauseIcon(
+                                        isPlaying = playerState.isPlaying,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        iconSize = 20.dp,
+                                    )
+                                }
+                            }
+
+                            NothingIconButton(
+                                painter = painterResource(VPlayerTransportIcons.Next),
+                                contentDescription = stringResource(DsR.string.player_cd_next),
+                                visualSize = 42.dp,
+                                iconSize = 20.dp,
+                                tintOverride = MaterialTheme.colorScheme.onBackground,
+                                onClick = onSkipNext,
+                                testTag = "mini_player_next",
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
-
-                // Transport buttons stay strictly LTR regardless of UI layout direction.
+                // Thin theme-colored progress bar along bottom edge (strictly LTR)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.testTag("mini_player_transport"),
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .testTag("mini_player_progress"),
                     ) {
-                        // Crossfade Play/Pause button with subtle red dot reveal & 0.94 press scale
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .pressScale(interactionSource = playButtonInteraction)
-                                .clip(CircleShape)
-                                .semantics { contentDescription = playPauseCd }
-                                .clickable(
-                                    role = Role.Button,
-                                    interactionSource = playButtonInteraction,
-                                    indication = ripple(bounded = true),
-                                    onClick = onTogglePlayPause,
-                                )
-                                .testTag("mini_player_play_pause"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (playerState.isPlaying) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outline
-                                        },
-                                        shape = CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CrossfadePlayPauseIcon(
-                                    isPlaying = playerState.isPlaying,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    iconSize = 20.dp,
-                                )
-                            }
-                            val dotColor = MaterialTheme.colorScheme.primary
-                            Canvas(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(5.dp)
-                                    .size(6.dp)
-                                    .graphicsLayer {
-                                        val p = activeDotState.value
-                                        alpha = p
-                                        val s = 0.5f + 0.5f * p
-                                        scaleX = s
-                                        scaleY = s
-                                    },
-                            ) {
-                                drawCircle(color = dotColor)
-                            }
+                        drawRect(color = progressTrackColor)
+                        if (progress > 0f) {
+                            drawRect(
+                                color = progressFillColor,
+                                size = androidx.compose.ui.geometry.Size(
+                                    width = size.width * progress,
+                                    height = size.height,
+                                ),
+                            )
                         }
-
-                        NothingIconButton(
-                            painter = painterResource(VPlayerTransportIcons.Next),
-                            contentDescription = stringResource(DsR.string.player_cd_next),
-                            visualSize = 42.dp,
-                            iconSize = 20.dp,
-                            tintOverride = MaterialTheme.colorScheme.onBackground,
-                            onClick = onSkipNext,
-                            testTag = "mini_player_next",
-                        )
                     }
                 }
             }

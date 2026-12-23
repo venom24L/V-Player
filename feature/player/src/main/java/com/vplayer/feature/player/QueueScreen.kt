@@ -2,6 +2,9 @@ package com.vplayer.feature.player
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,7 +40,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.FormatListNumbered
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
@@ -48,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,9 +92,13 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
 import com.vplayer.core.designsystem.components.formatDurationMs
 import androidx.compose.ui.res.pluralStringResource
+import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
+import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.player.engine.QueueOrderOperations
 import com.vplayer.core.player.engine.TrackRepeatController
 
 /**
@@ -127,19 +135,34 @@ fun QueueScreen(
         TrackRepeatController.normalize(trackRepeatCount)
     }
 
+    val animationsEnabled = LocalAnimationsEnabled.current
     var draggingIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var showRepeatCounter by remember { mutableStateOf(false) }
 
-    val displayEntries = remember(queue, isShuffleEnabled, shuffleOrder) {
-        if (isShuffleEnabled &&
-            shuffleOrder.size == queue.size &&
-            shuffleOrder.all { it in queue.indices }
-        ) {
-            shuffleOrder.map { realIndex -> IndexedValue(realIndex, queue[realIndex]) }
-        } else {
-            queue.mapIndexed { index, track -> IndexedValue(index, track) }
+    val displayEntries = remember(queue, currentTrack?.id, isShuffleEnabled, shuffleOrder) {
+        QueueOrderOperations.buildDisplayOrderFromCurrent(
+            queue = queue,
+            currentTrackId = currentTrack?.id,
+            isShuffleEnabled = isShuffleEnabled,
+            shuffleOrder = shuffleOrder,
+        )
+    }
+
+    val listState = rememberLazyListState()
+    var lastFollowedTrackId by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(currentTrack?.id, displayEntries.firstOrNull()?.value?.id) {
+        val activeId = currentTrack?.id ?: return@LaunchedEffect
+        val activeIndex = displayEntries.indexOfFirst { it.value.id == activeId }
+        if (activeIndex < 0 || lastFollowedTrackId == activeId) return@LaunchedEffect
+        if (!listState.isScrollInProgress) {
+            if (animationsEnabled && lastFollowedTrackId != null) {
+                listState.animateScrollToItem(activeIndex)
+            } else {
+                listState.scrollToItem(activeIndex)
+            }
         }
+        lastFollowedTrackId = activeId
     }
 
     val latestQueueSize by rememberUpdatedState(displayEntries.size)
@@ -206,6 +229,7 @@ fun QueueScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -231,10 +255,10 @@ fun QueueScreen(
                                     alpha = if (isDragging) 0.92f else 1f
                                 }
                                 .background(
-                                    if (isDragging) {
-                                        MaterialTheme.colorScheme.surface
-                                    } else {
-                                        Color.Transparent
+                                    when {
+                                        isDragging -> MaterialTheme.colorScheme.surface
+                                        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        else -> Color.Transparent
                                     },
                                 )
                                 .heightIn(min = 58.dp)
@@ -243,6 +267,15 @@ fun QueueScreen(
                                 .testTag("queue_item_$index"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (isActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
@@ -356,8 +389,22 @@ fun QueueScreen(
             // 3. Inline compact repeat counter panel (only visible after tapping Repeat)
             AnimatedVisibility(
                 visible = showRepeatCounter,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
+                enter = fadeIn(VPlayerMotion.stateFloatSpec(animationsEnabled)) +
+                    expandVertically(
+                        animationSpec = if (animationsEnabled) {
+                            tween(durationMillis = VPlayerMotion.STATE_DURATION_MS)
+                        } else {
+                            snap()
+                        },
+                    ),
+                exit = fadeOut(VPlayerMotion.stateFloatSpec(animationsEnabled)) +
+                    shrinkVertically(
+                        animationSpec = if (animationsEnabled) {
+                            tween(durationMillis = VPlayerMotion.STATE_DURATION_MS)
+                        } else {
+                            snap()
+                        },
+                    ),
             ) {
                 RepeatCounterPanel(
                     repeatCount = normalizedRepeatCount,
@@ -420,22 +467,21 @@ private fun QueueNowPlayingBar(
             contentAlignment = Alignment.Center,
         ) {
             val artUri = currentTrack?.albumArtUri
+            var artLoaded by remember(artUri) { mutableStateOf(false) }
+            if (artUri.isNullOrBlank() || !artLoaded) {
+                VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
+            }
             if (!artUri.isNullOrBlank()) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(artUri)
-                        .crossfade(true)
+                        .crossfade(false)
                         .build(),
                     contentDescription = currentTrack.title,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { artLoaded = true },
+                    onError = { artLoaded = false },
                     modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -700,17 +746,26 @@ private fun QueueModeSegment(
     testTag: String,
     modifier: Modifier = Modifier,
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
     val activeColor = MaterialTheme.colorScheme.primary
-    val borderColor = when {
-        isActive -> activeColor
-        isExpanded -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
-        else -> MaterialTheme.colorScheme.outline
-    }
-    val containerColor = if (isActive) {
-        activeColor.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.background
-    }
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isActive -> activeColor
+            isExpanded -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+            else -> MaterialTheme.colorScheme.outline
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "queue_mode_border",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isActive) {
+            activeColor.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.background
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "queue_mode_container",
+    )
     val contentColor = MaterialTheme.colorScheme.onBackground
 
     Surface(

@@ -39,6 +39,10 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
+            .components {
+                add(EmbeddedTrackArtworkFetcher.UriKeyer())
+                add(EmbeddedTrackArtworkFetcher.Factory(this@VPlayerApplication))
+            }
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, percent = 0.15)

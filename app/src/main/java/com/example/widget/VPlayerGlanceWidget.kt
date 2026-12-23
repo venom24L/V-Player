@@ -39,10 +39,16 @@ import com.example.MainActivity
 import com.example.R
 import com.vplayer.core.designsystem.R as DsR
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
 import android.os.LocaleList
+import android.util.Size
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppPreferencesStore
+import com.vplayer.core.player.service.DefaultVinylArtwork
 import com.vplayer.core.player.service.PlaybackService
 import com.vplayer.core.player.widget.WidgetColdStartResolver
 import com.vplayer.core.player.widget.WidgetPlaybackSnapshot
@@ -51,7 +57,9 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @EntryPoint
@@ -86,6 +94,16 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
             .getOrDefault(AppPreferences())
         val effectiveSeekSeconds = AppPreferences.clampSeekIntervalSeconds(snapshot.seekIntervalSeconds)
         val localizedContext = createLocalizedContext(context, appPrefs.language)
+        val accentArgb = DefaultVinylArtwork.resolveAccentArgb(appPrefs.theme)
+        val artworkBitmap = withContext(Dispatchers.IO) {
+            loadWidgetArtworkBitmap(
+                context = context,
+                trackId = snapshot.trackId,
+                dateModifiedSec = snapshot.dateModifiedSec,
+                contentUri = snapshot.contentUri,
+                accentArgb = accentArgb,
+            )
+        }
 
         provideContent {
             val currentSize = LocalSize.current
@@ -95,6 +113,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                     serviceContext = context,
                     textContext = localizedContext,
                     snapshot = snapshot,
+                    artworkBitmap = artworkBitmap,
                     seekSeconds = effectiveSeekSeconds,
                 )
             } else {
@@ -102,6 +121,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                     serviceContext = context,
                     textContext = localizedContext,
                     snapshot = snapshot,
+                    artworkBitmap = artworkBitmap,
                     seekSeconds = effectiveSeekSeconds,
                 )
             }
@@ -113,6 +133,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
         serviceContext: Context,
         textContext: Context,
         snapshot: WidgetPlaybackSnapshot,
+        artworkBitmap: Bitmap,
         seekSeconds: Int,
     ) {
         val title = snapshot.title.ifBlank { textContext.getString(DsR.string.widget_empty_title) }
@@ -122,23 +143,34 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(ImageProvider(R.drawable.widget_nothing_bg))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // Vinyl default cover or track artwork
+                Image(
+                    provider = ImageProvider(artworkBitmap),
+                    contentDescription = title,
+                    modifier = GlanceModifier
+                        .size(44.dp)
+                        .clickable(actionStartActivity<MainActivity>()),
+                )
+
+                Spacer(modifier = GlanceModifier.width(8.dp))
+
                 // Active red / idle muted status dot
                 Image(
                     provider = ImageProvider(
                         if (snapshot.isPlaying) R.drawable.widget_dot_active else R.drawable.widget_dot_idle,
                     ),
                     contentDescription = textContext.getString(DsR.string.lib_cd_playback_status),
-                    modifier = GlanceModifier.size(8.dp),
+                    modifier = GlanceModifier.size(7.dp),
                 )
 
-                Spacer(modifier = GlanceModifier.width(8.dp))
+                Spacer(modifier = GlanceModifier.width(6.dp))
 
                 // Track title + artist (tapping opens MainActivity directly)
                 Column(
@@ -193,6 +225,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
         serviceContext: Context,
         textContext: Context,
         snapshot: WidgetPlaybackSnapshot,
+        artworkBitmap: Bitmap,
         seekSeconds: Int,
     ) {
         val title = snapshot.title.ifBlank { textContext.getString(DsR.string.widget_empty_title) }
@@ -205,13 +238,19 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Header row: localized brand label + status dot
+            // Header row: vinyl/cover art + localized brand label + status dot
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .clickable(actionStartActivity<MainActivity>()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Image(
+                    provider = ImageProvider(artworkBitmap),
+                    contentDescription = title,
+                    modifier = GlanceModifier.size(28.dp),
+                )
+                Spacer(modifier = GlanceModifier.width(8.dp))
                 Text(
                     text = textContext.getString(DsR.string.ui_brand_title),
                     style = TextStyle(
@@ -432,6 +471,30 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
     private fun serviceCommandIntent(context: Context, action: String): Intent = Intent().apply {
         component = ComponentName(context, PlaybackService::class.java)
         this.action = action
+    }
+
+    private fun loadWidgetArtworkBitmap(
+        context: Context,
+        trackId: Long?,
+        dateModifiedSec: Long,
+        contentUri: String,
+        accentArgb: Int,
+    ): Bitmap {
+        val targetPx = DefaultVinylArtwork.DEFAULT_WIDGET_PX
+        if (trackId != null && trackId > 0L && contentUri.isNotBlank()) {
+            val loaded = com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.loadBitmap(
+                context = context,
+                trackId = trackId,
+                dateModifiedSec = dateModifiedSec,
+                contentUri = contentUri,
+                targetPx = targetPx,
+            )
+            if (loaded != null) return loaded
+        }
+        return DefaultVinylArtwork.getOrCreateBitmap(
+            accentArgb = accentArgb,
+            sizePx = targetPx,
+        )
     }
 
     companion object {

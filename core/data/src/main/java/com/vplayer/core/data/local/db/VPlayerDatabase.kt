@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistTrackCrossRef::class,
         TrackLyricsEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class VPlayerDatabase : RoomDatabase() {
@@ -79,6 +79,25 @@ abstract class VPlayerDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN lastPlayedAtMs INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE tracks ADD COLUMN skipCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
+         * Adds `dateModified` for fast incremental sync and per-track embedded artwork cache keys,
+         * and clears legacy shared `content://media/external/audio/albumart/...` URIs for audio
+         * rows so unrelated songs never display each other's artwork. Preserves all user data.
+         */
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN dateModified INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    UPDATE tracks
+                    SET albumArtUri = NULL
+                    WHERE mediaType = 'AUDIO'
+                      AND albumArtUri LIKE 'content://media/external/audio/albumart%'
+                    """.trimIndent(),
+                )
             }
         }
     }
