@@ -48,7 +48,7 @@ class PlayerViewModel @Inject constructor(
     private val lyricsBundleFlow = MutableStateFlow(LyricsBundle())
     private val isLyricsLoadingFlow = MutableStateFlow(false)
     private val lyricsErrorFlow = MutableStateFlow<String?>(null)
-    private val isHalftoneEnabledFlow = MutableStateFlow(true)
+    private val isHalftoneEnabledFlow = MutableStateFlow(false)
 
     init {
         viewModelScope.launch {
@@ -227,7 +227,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     // Transport & speed
-    fun setUiVisible(visible: Boolean) = playerController.setUiVisible(visible)
+    fun setUiVisible(visible: Boolean) = playerController.setUiVisible(visible, source = "player")
     fun clearError() = playerController.clearError()
     fun togglePlayPause() = playerController.togglePlayPause()
     fun seekTo(positionMs: Long) = playerController.seekTo(positionMs)
@@ -238,6 +238,7 @@ class PlayerViewModel @Inject constructor(
     fun skipToNext() = playerController.skipToNext()
     fun skipToPrevious() = playerController.skipToPrevious()
     fun toggleShuffle() = playerController.toggleShuffle()
+    fun enableOrReshuffle() = playerController.enableOrReshuffle()
     fun setShuffleEnabled(enabled: Boolean) = playerController.setShuffleEnabled(enabled)
     fun setRepeatMode(mode: RepeatModeState) = playerController.setRepeatMode(mode)
     fun setTrackRepeatCount(count: Int) = playerController.setTrackRepeatCount(count)

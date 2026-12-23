@@ -384,7 +384,7 @@ class LibraryVisibilityAndMigrationTest {
         composeRule.setContent {
             VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
                 TrackActionsBottomSheet(
-                    track = sampleTrack,
+                    tracks = listOf(sampleTrack),
                     onAddToPlaylist = {},
                     onShare = {},
                     onShowInfo = {},

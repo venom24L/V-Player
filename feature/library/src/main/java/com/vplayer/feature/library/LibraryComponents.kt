@@ -9,9 +9,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,9 +34,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import androidx.compose.material3.Icon
@@ -387,21 +392,31 @@ fun RedWaveIndicator(
  * - Single-line title with proper RTL/LTR handling
  * - Artist + tabular monospace duration below title
  * - Dotted frame + red wave indicator for active track
- * - 48.dp '...' context menu button
+ * - Long-press selects & opens the actions menu (no trailing 3-dot button)
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryTrackItemRow(
     track: MediaTrack,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
-    onMoreClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    isSelected: Boolean = false,
+    selectionMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val activeFrameColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    val haptics = LocalHapticFeedback.current
+    val activeFrameColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isSelected) 0.9f else 0.55f)
     val activeFrameShape = MaterialTheme.shapes.medium
-    val frameModifier = if (isActive) {
-        Modifier
+    val frameModifier = when {
+        isSelected -> Modifier
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(activeFrameShape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+            .border(width = 1.dp, color = activeFrameColor, shape = activeFrameShape)
+
+        isActive -> Modifier
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(activeFrameShape)
             .background(MaterialTheme.colorScheme.surface)
@@ -420,8 +435,8 @@ fun LibraryTrackItemRow(
                     )
                 }
             }
-    } else {
-        Modifier.padding(horizontal = 4.dp)
+
+        else -> Modifier.padding(horizontal = 4.dp)
     }
 
     Row(
@@ -429,8 +444,14 @@ fun LibraryTrackItemRow(
             .fillMaxWidth()
             .then(frameModifier)
             .heightIn(min = 64.dp)
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -459,7 +480,7 @@ fun LibraryTrackItemRow(
                     style = MaterialTheme.typography.titleMedium.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
-                    color = if (isActive) {
+                    color = if (isActive || isSelected) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onBackground
@@ -497,15 +518,23 @@ fun LibraryTrackItemRow(
             }
         }
 
-        IconButton(
-            onClick = onMoreClick,
-            modifier = Modifier.testTag("track_more_${track.id}"),
-        ) {
+        if (selectionMode || isSelected) {
+            Spacer(modifier = Modifier.width(8.dp))
             Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = stringResource(DsR.string.lib_cd_more_options, track.title),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                imageVector = if (isSelected) {
+                    Icons.Rounded.CheckCircle
+                } else {
+                    Icons.Rounded.RadioButtonUnchecked
+                },
+                contentDescription = null,
+                tint = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .size(22.dp)
+                    .testTag("track_select_badge_${track.id}"),
             )
         }
     }
@@ -513,7 +542,8 @@ fun LibraryTrackItemRow(
 
 /**
  * Persistent Mini Player docked cleanly above the system navigation bar.
- * Displays mini cover, title, remaining time, and thin-bordered Play/Pause + Next buttons.
+ * Displays mini cover, title, live clickable time (remaining `-MM:SS` vs total `MM:SS`),
+ * and thin-bordered Play/Pause + Next buttons.
  */
 @Composable
 fun MiniPlayerBar(
@@ -521,10 +551,19 @@ fun MiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onOpenFullPlayer: () -> Unit,
+    showTotalDuration: Boolean = false,
+    onToggleTimeDisplay: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val track = playerState.currentTrack ?: return
-    val remainingMs = (playerState.durationMs - playerState.positionMs).coerceAtLeast(0L)
+    val totalDurationMs = if (playerState.durationMs > 0L) playerState.durationMs else track.durationMs
+    val remainingMs = (totalDurationMs - playerState.positionMs).coerceAtLeast(0L)
+    val timeText = if (showTotalDuration) {
+        formatDurationMs(totalDurationMs)
+    } else {
+        "-${formatDurationMs(remainingMs)}"
+    }
+    val toggleTimeCd = stringResource(DsR.string.mini_player_cd_toggle_time)
     val animationsEnabled = LocalAnimationsEnabled.current
     val playPauseCd = stringResource(
         if (playerState.isPlaying) DsR.string.player_cd_pause else DsR.string.player_cd_play,
@@ -599,16 +638,31 @@ fun MiniPlayerBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = "-${formatDurationMs(remainingMs)}",
-                        style = VPlayerThemeExtras.textStyles.duration,
-                        color = if (playerState.isPlaying) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .semantics { contentDescription = toggleTimeCd }
+                            .clickable(
+                                role = Role.Button,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(bounded = true),
+                                onClick = onToggleTimeDisplay,
+                            )
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                            .testTag("mini_player_time"),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = timeText,
+                            style = VPlayerThemeExtras.textStyles.duration,
+                            color = if (playerState.isPlaying) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(4.dp))

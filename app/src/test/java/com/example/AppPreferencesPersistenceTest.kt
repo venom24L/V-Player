@@ -24,6 +24,7 @@ class AppPreferencesPersistenceTest {
             writer.setSortOption(sortByKey = "DURATION", sortDirectionKey = "DESC")
             writer.setSelectedTabKey("ALBUMS")
             writer.setShuffleEnabled(true)
+            writer.setMiniPlayerShowTotalDuration(true)
 
             val reader = AppPreferencesStore(context, Dispatchers.IO)
             val restored = reader.preferencesFlow.first()
@@ -32,8 +33,10 @@ class AppPreferencesPersistenceTest {
             assertEquals("DESC", restored.sortDirectionKey)
             assertEquals("ALBUMS", restored.selectedTabKey)
             assertTrue(restored.isShuffleEnabled)
+            assertTrue(restored.showMiniPlayerTotalDuration)
         } finally {
             writer.setShuffleEnabled(false)
+            writer.setMiniPlayerShowTotalDuration(false)
             writer.setSortOption(sortByKey = "NAME", sortDirectionKey = "ASC")
             writer.setSelectedTabKey("TRACKS")
         }

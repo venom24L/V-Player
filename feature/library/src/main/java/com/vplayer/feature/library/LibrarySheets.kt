@@ -142,12 +142,12 @@ fun SortOptionsBottomSheet(
 }
 
 /**
- * Context menu BottomSheet opened via '...' on any track row.
+ * Context menu BottomSheet opened via long-press on any track row (single or multi-select).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackActionsBottomSheet(
-    track: MediaTrack,
+    tracks: List<MediaTrack>,
     onAddToPlaylist: () -> Unit,
     onShare: () -> Unit,
     onShowInfo: () -> Unit,
@@ -156,6 +156,9 @@ fun TrackActionsBottomSheet(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    if (tracks.isEmpty()) return
+    val isSingle = tracks.size == 1
+    val singleTrack = tracks.first()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -169,22 +172,32 @@ fun TrackActionsBottomSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
         ) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    textDirection = TextDirection.ContentOrRtl,
-                ),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = track.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (isSingle) {
+                Text(
+                    text = singleTrack.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        textDirection = TextDirection.ContentOrRtl,
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = singleTrack.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    text = stringResource(DsR.string.lib_selected_count_fmt, tracks.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
             DottedDivider()
@@ -208,24 +221,26 @@ fun TrackActionsBottomSheet(
                 },
                 testTag = "action_share",
             )
-            SheetActionItem(
-                icon = Icons.Rounded.Info,
-                label = stringResource(DsR.string.action_file_info),
-                onClick = {
-                    onDismiss()
-                    onShowInfo()
-                },
-                testTag = "action_info",
-            )
-            SheetActionItem(
-                icon = Icons.Rounded.NotificationsActive,
-                label = stringResource(DsR.string.action_set_ringtone),
-                onClick = {
-                    onDismiss()
-                    onSetRingtone()
-                },
-                testTag = "action_ringtone",
-            )
+            if (isSingle) {
+                SheetActionItem(
+                    icon = Icons.Rounded.Info,
+                    label = stringResource(DsR.string.action_file_info),
+                    onClick = {
+                        onDismiss()
+                        onShowInfo()
+                    },
+                    testTag = "action_info",
+                )
+                SheetActionItem(
+                    icon = Icons.Rounded.NotificationsActive,
+                    label = stringResource(DsR.string.action_set_ringtone),
+                    onClick = {
+                        onDismiss()
+                        onSetRingtone()
+                    },
+                    testTag = "action_ringtone",
+                )
+            }
             SheetActionItem(
                 icon = Icons.Rounded.VisibilityOff,
                 label = stringResource(DsR.string.action_hide),
@@ -236,7 +251,10 @@ fun TrackActionsBottomSheet(
                 testTag = "action_hide",
             )
             DottedDivider(modifier = Modifier.padding(vertical = 6.dp))
-            val deleteLabelRes = if (LibraryMediaActions.checkTrashSupport(track) == TrashSupport.SUPPORTED) {
+            val allTrashSupported = tracks.all {
+                LibraryMediaActions.checkTrashSupport(it) == TrashSupport.SUPPORTED
+            }
+            val deleteLabelRes = if (allTrashSupported) {
                 DsR.string.action_move_to_trash
             } else {
                 DsR.string.action_delete_device

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -38,6 +39,7 @@ import com.vplayer.feature.library.ThemeSettingsRoute
 import com.vplayer.feature.library.toThemeSpec
 import com.vplayer.feature.player.PlayerRoute
 import com.vplayer.feature.player.PlayerViewModel
+import com.vplayer.core.player.service.PlaybackService
 import com.vplayer.feature.video.VideoPlayerRoute
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -50,9 +52,11 @@ class MainActivity : ComponentActivity() {
 
     private val libraryViewModel: LibraryViewModel by viewModels()
     private val playerViewModel: PlayerViewModel by viewModels()
+    private var openPlayerRequestToken by mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consumeOpenPlayerIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -86,6 +90,13 @@ class MainActivity : ComponentActivity() {
             ) {
                 val animationsEnabled = LocalAnimationsEnabled.current
                 var showFullPlayer by rememberSaveable { mutableStateOf(false) }
+                var consumedOpenToken by rememberSaveable { mutableStateOf(0) }
+                LaunchedEffect(openPlayerRequestToken) {
+                    if (openPlayerRequestToken > consumedOpenToken) {
+                        consumedOpenToken = openPlayerRequestToken
+                        showFullPlayer = true
+                    }
+                }
                 var showSettings by rememberSaveable { mutableStateOf(false) }
                 var showThemeSettings by rememberSaveable { mutableStateOf(false) }
                 var showHiddenFiles by rememberSaveable { mutableStateOf(false) }
@@ -247,6 +258,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeOpenPlayerIntent(intent)
+    }
+
+    private fun consumeOpenPlayerIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false) == true) {
+            intent.removeExtra(PlaybackService.EXTRA_OPEN_PLAYER)
+            openPlayerRequestToken++
         }
     }
 }

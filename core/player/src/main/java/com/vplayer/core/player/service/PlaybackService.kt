@@ -2,6 +2,7 @@ package com.vplayer.core.player.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -25,6 +26,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -118,6 +120,7 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var exoPlayerInstance: ExoPlayer? = null
+    private var notificationBitmapLoader: NotificationArtworkBitmapLoader? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var shutdownPersister: PlaybackShutdownPersister
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
@@ -185,10 +188,39 @@ class PlaybackService : MediaSessionService() {
             )
         }.getOrDefault(emptyList())
 
-        mediaSession = MediaSession.Builder(this, forwardingPlayer)
+        val bitmapLoader = NotificationArtworkBitmapLoader(this).also {
+            notificationBitmapLoader = it
+        }
+        val sessionActivityIntent = createSessionActivityPendingIntent()
+
+        val notificationProvider = object : DefaultMediaNotificationProvider(
+            this,
+            NotificationIdProvider { DEFAULT_NOTIFICATION_ID },
+            PLAYBACK_CHANNEL_ID,
+            PlayerR.string.notif_channel_name,
+        ) {
+            override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence {
+                val raw: CharSequence? = super.getNotificationContentTitle(metadata)
+                return raw?.takeIf { it.isNotBlank() } ?: applicationInfo.loadLabel(packageManager)
+            }
+
+            override fun getNotificationContentText(metadata: MediaMetadata): CharSequence {
+                val raw: CharSequence? = super.getNotificationContentText(metadata)
+                return if (raw.isNullOrBlank() || raw.toString() == "<unknown>") "" else raw
+            }
+        }.apply {
+            setSmallIcon(PlayerR.drawable.ic_notif_music)
+        }
+        setMediaNotificationProvider(notificationProvider)
+
+        val sessionBuilder = MediaSession.Builder(this, forwardingPlayer)
             .setCallback(mediaSessionCallback)
+            .setBitmapLoader(bitmapLoader)
             .setCustomLayout(initialCustomLayout)
-            .build()
+        if (sessionActivityIntent != null) {
+            sessionBuilder.setSessionActivity(sessionActivityIntent)
+        }
+        mediaSession = sessionBuilder.build()
         publishRepeatCountToSession()
 
         // Bind sleep timer callbacks strictly on the Main thread.
@@ -283,6 +315,27 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
+    private fun createSessionActivityPendingIntent(): PendingIntent? {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_PLAYER, true)
+        } ?: return null
+        return runCatching {
+            PendingIntent.getActivity(
+                this,
+                SESSION_ACTIVITY_REQUEST_CODE,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }.onFailure { t ->
+            AppErrorLog.warn(
+                tag = "PlaybackService.sessionActivity",
+                message = "Failed creating session activity PendingIntent",
+                throwable = t,
+            )
+        }.getOrNull()
+    }
+
     override fun onDestroy() {
         stopAutoSaveLoop()
 
@@ -335,6 +388,8 @@ class PlaybackService : MediaSessionService() {
         equalizerManager.release()
         shuffleJob?.cancel()
         shuffleJob = null
+        notificationBitmapLoader?.release()
+        notificationBitmapLoader = null
         exoPlayerInstance = null
         mediaSession?.run {
             this.player.removeListener(playbackListener)
@@ -1036,6 +1091,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_DECREMENT_REPEAT_COUNT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_RESHUFFLE, Bundle.EMPTY))
                 .build()
             AppErrorLog.info(
                 tag = "PlaybackService.onConnect",
@@ -1172,6 +1228,27 @@ class PlaybackService : MediaSessionService() {
                         player.shuffleModeEnabled = nextShuffle
                         serviceScope.launch(ioDispatcher) {
                             runCatching { appPreferencesStore.setShuffleEnabled(nextShuffle) }
+                        }
+                        updateNotificationCustomLayout()
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
+                    COMMAND_RESHUFFLE -> {
+                        val wasAlreadyShuffled = player.shuffleModeEnabled
+                        serviceScope.launch(ioDispatcher) {
+                            runCatching { appPreferencesStore.setShuffleEnabled(true) }
+                        }
+                        if (!wasAlreadyShuffled) {
+                            player.shuffleModeEnabled = true
+                        } else {
+                            exoPlayerInstance?.let { exo ->
+                                // Re-seed SmartShuffle without interrupting the currently playing track.
+                                scheduleSmartShuffle(
+                                    exoPlayer = exo,
+                                    currentTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull(),
+                                    lastPlayedInPreviousCycleId = lastShuffleTrackId,
+                                )
+                            }
                         }
                         updateNotificationCustomLayout()
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -1369,8 +1446,11 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_DECREMENT_REPEAT_COUNT: String = "com.vplayer.command.DECREMENT_REPEAT_COUNT"
         const val COMMAND_CYCLE_NOTIFICATION_REPEAT: String = "com.vplayer.command.CYCLE_NOTIFICATION_REPEAT"
         const val COMMAND_TOGGLE_SHUFFLE: String = "com.vplayer.command.TOGGLE_SHUFFLE"
+        const val COMMAND_RESHUFFLE: String = "com.vplayer.command.RESHUFFLE"
+        const val EXTRA_OPEN_PLAYER: String = "com.vplayer.extra.OPEN_PLAYER"
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
+        private const val SESSION_ACTIVITY_REQUEST_CODE: Int = 9_402
 
         /**
          * MediaController strips [MediaItem.localConfiguration] when sending items across Binder IPC.

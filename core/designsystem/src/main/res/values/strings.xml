@@ -428,4 +428,19 @@
     <string name="settings_error_log_share_subject">سجل أخطاء V-Player</string>
     <string name="settings_error_log_share_chooser">مشاركة سجل الأخطاء</string>
     <string name="settings_error_log_share_failed">تعذّر فتح نافذة المشاركة</string>
+
+    <!-- Multi-Select, Fast Scroller & Mini Player Time Toggle -->
+    <string name="lib_selected_count_fmt">محدد: %1$d</string>
+    <string name="lib_select_all">الكل</string>
+    <string name="lib_deselect_all">إلغاء الكل</string>
+    <string name="lib_cd_clear_selection">إلغاء التحديد</string>
+    <string name="lib_cd_selection_actions">خيارات العناصر المحددة</string>
+    <string name="lib_msg_added_many_to_playlist">تمت إضافة %1$d إلى %2$s</string>
+    <string name="lib_msg_tracks_hidden_fmt">تم إخفاء %1$d مقاطع</string>
+    <string name="lib_msg_moved_many_to_trash">تم نقل %1$d مقاطع إلى سلة المهملات</string>
+    <string name="lib_msg_deleted_many_permanently">تم حذف %1$d مقاطع نهائياً</string>
+    <string name="lib_cd_fast_scroll_up">انتقال للأعلى</string>
+    <string name="lib_cd_fast_scroll_down">انتقال للأسفل</string>
+    <string name="lib_cd_fast_scroll_handle">شريط التمرير السريع</string>
+    <string name="mini_player_cd_toggle_time">تبديل عرض الوقت المتبقي أو المدة الكلية</string>
 </resources>

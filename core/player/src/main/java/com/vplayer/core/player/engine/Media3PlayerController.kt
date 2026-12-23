@@ -73,7 +73,9 @@ class Media3PlayerController @Inject constructor(
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var positionTickerJob: Job? = null
-    private var isUiVisible: Boolean = false
+    private val visibleUiSources = mutableSetOf<String>()
+    private val isUiVisible: Boolean
+        get() = visibleUiSources.isNotEmpty()
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     override val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -524,6 +526,25 @@ class Media3PlayerController @Inject constructor(
         setShuffleEnabled(next)
     }
 
+    override fun enableOrReshuffle() {
+        _uiState.update { it.copy(isShuffleEnabled = true) }
+        controllerScope.launch(ioDispatcher) {
+            appPreferencesStore.setShuffleEnabled(true)
+        }
+        withControllerOnMain("enableOrReshuffle") { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_RESHUFFLE, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                sendCustomCommandChecked(controller, command, Bundle.EMPTY) {
+                    controller.shuffleModeEnabled = true
+                    syncFromController()
+                }
+            } else {
+                controller.shuffleModeEnabled = true
+                syncFromController()
+            }
+        }
+    }
+
     override fun setShuffleEnabled(enabled: Boolean) {
         _uiState.update { it.copy(isShuffleEnabled = enabled) }
         controllerScope.launch(ioDispatcher) {
@@ -625,10 +646,18 @@ class Media3PlayerController @Inject constructor(
         }
     }
 
-    override fun setUiVisible(visible: Boolean) {
-        if (isUiVisible == visible) return
-        isUiVisible = visible
-        if (visible) {
+    override fun setUiVisible(visible: Boolean) = setUiVisible(visible, source = "default")
+
+    override fun setUiVisible(visible: Boolean, source: String) {
+        val wasVisible = isUiVisible
+        val changed = if (visible) {
+            visibleUiSources.add(source)
+        } else {
+            visibleUiSources.remove(source)
+        }
+        if (!changed) return
+        val nowVisible = isUiVisible
+        if (nowVisible && !wasVisible) {
             syncFromController()
         }
         updatePositionTicker()
@@ -651,6 +680,7 @@ class Media3PlayerController @Inject constructor(
 
     override fun release() {
         stopPositionTicker()
+        visibleUiSources.clear()
         pendingActions.clear()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }

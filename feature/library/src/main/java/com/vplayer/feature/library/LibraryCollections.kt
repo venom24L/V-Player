@@ -3,6 +3,7 @@ package com.vplayer.feature.library
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -63,7 +65,8 @@ internal fun ArtistsContent(
     onPlayAll: (List<MediaTrack>) -> Unit,
     onShufflePlay: (List<MediaTrack>) -> Unit,
     onTrackClick: (Int) -> Unit,
-    onMoreClick: (MediaTrack) -> Unit,
+    selectedTrackIds: Set<Long> = emptySet(),
+    onTrackLongClick: (MediaTrack) -> Unit = {},
 ) {
     val unknownLabel = stringResource(DsR.string.lib_unknown_label)
 
@@ -83,7 +86,8 @@ internal fun ArtistsContent(
             onPlayAll = { onPlayAll(artistTracks) },
             onShufflePlay = { onShufflePlay(artistTracks) },
             onTrackClick = onTrackClick,
-            onMoreClick = onMoreClick,
+            selectedTrackIds = selectedTrackIds,
+            onTrackLongClick = onTrackLongClick,
             testTagPrefix = "artist_detail",
         )
         return
@@ -99,29 +103,38 @@ internal fun ArtistsContent(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("artists_lazy_column"),
-        contentPadding = PaddingValues(bottom = 16.dp),
-    ) {
-        itemsIndexed(
-            items = artists,
-            key = { _, artist -> artist.key },
-            contentType = { _, _ -> "artist" },
-        ) { index, artist ->
-            val displayName = if (artist.isUnknown) unknownLabel else artist.name
-            CollectionRow(
-                title = displayName,
-                subtitle = "${pluralStringResource(DsR.plurals.tracks_count, artist.trackCount, artist.trackCount)} · ${formatDurationMs(artist.totalDurationMs)}",
-                artworkUri = artist.artworkUri,
-                onClick = { onOpenArtist(artist) },
-                testTag = "artist_row_${artist.key}",
-            )
-            if (index < artists.lastIndex) {
-                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    val listState = rememberLazyListState()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("artists_lazy_column"),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(
+                items = artists,
+                key = { _, artist -> artist.key },
+                contentType = { _, _ -> "artist" },
+            ) { index, artist ->
+                val displayName = if (artist.isUnknown) unknownLabel else artist.name
+                CollectionRow(
+                    title = displayName,
+                    subtitle = "${pluralStringResource(DsR.plurals.tracks_count, artist.trackCount, artist.trackCount)} · ${formatDurationMs(artist.totalDurationMs)}",
+                    artworkUri = artist.artworkUri,
+                    onClick = { onOpenArtist(artist) },
+                    testTag = "artist_row_${artist.key}",
+                )
+                if (index < artists.lastIndex) {
+                    DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                }
             }
         }
+        ElevatorFastScroller(
+            listState = listState,
+            itemCount = artists.size,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -137,7 +150,8 @@ internal fun AlbumsContent(
     onPlayAll: (List<MediaTrack>) -> Unit,
     onShufflePlay: (List<MediaTrack>) -> Unit,
     onTrackClick: (Int) -> Unit,
-    onMoreClick: (MediaTrack) -> Unit,
+    selectedTrackIds: Set<Long> = emptySet(),
+    onTrackLongClick: (MediaTrack) -> Unit = {},
 ) {
     val unknownLabel = stringResource(DsR.string.lib_unknown_label)
 
@@ -162,7 +176,8 @@ internal fun AlbumsContent(
             onPlayAll = { onPlayAll(albumTracks) },
             onShufflePlay = { onShufflePlay(albumTracks) },
             onTrackClick = onTrackClick,
-            onMoreClick = onMoreClick,
+            selectedTrackIds = selectedTrackIds,
+            onTrackLongClick = onTrackLongClick,
             testTagPrefix = "album_detail",
         )
         return
@@ -178,35 +193,44 @@ internal fun AlbumsContent(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("albums_lazy_column"),
-        contentPadding = PaddingValues(bottom = 16.dp),
-    ) {
-        itemsIndexed(
-            items = albums,
-            key = { _, album -> album.key },
-            contentType = { _, _ -> "album" },
-        ) { index, album ->
-            val displayTitle = if (album.isUnknown) unknownLabel else album.title
-            val artistPrefix = when {
-                album.artistLabel != null -> album.artistLabel
-                album.isArtistUnknown -> unknownLabel
-                else -> null
-            }
-            val meta = "${pluralStringResource(DsR.plurals.tracks_count, album.trackCount, album.trackCount)} · ${formatDurationMs(album.totalDurationMs)}"
-            CollectionRow(
-                title = displayTitle,
-                subtitle = if (artistPrefix != null) "$artistPrefix · $meta" else meta,
-                artworkUri = album.artworkUri,
-                onClick = { onOpenAlbum(album) },
-                testTag = "album_row_${album.key}",
-            )
-            if (index < albums.lastIndex) {
-                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    val listState = rememberLazyListState()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("albums_lazy_column"),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(
+                items = albums,
+                key = { _, album -> album.key },
+                contentType = { _, _ -> "album" },
+            ) { index, album ->
+                val displayTitle = if (album.isUnknown) unknownLabel else album.title
+                val artistPrefix = when {
+                    album.artistLabel != null -> album.artistLabel
+                    album.isArtistUnknown -> unknownLabel
+                    else -> null
+                }
+                val meta = "${pluralStringResource(DsR.plurals.tracks_count, album.trackCount, album.trackCount)} · ${formatDurationMs(album.totalDurationMs)}"
+                CollectionRow(
+                    title = displayTitle,
+                    subtitle = if (artistPrefix != null) "$artistPrefix · $meta" else meta,
+                    artworkUri = album.artworkUri,
+                    onClick = { onOpenAlbum(album) },
+                    testTag = "album_row_${album.key}",
+                )
+                if (index < albums.lastIndex) {
+                    DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                }
             }
         }
+        ElevatorFastScroller(
+            listState = listState,
+            itemCount = albums.size,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -275,7 +299,8 @@ private fun CollectionDetailContent(
     onPlayAll: () -> Unit,
     onShufflePlay: () -> Unit,
     onTrackClick: (Int) -> Unit,
-    onMoreClick: (MediaTrack) -> Unit,
+    selectedTrackIds: Set<Long> = emptySet(),
+    onTrackLongClick: (MediaTrack) -> Unit = {},
     testTagPrefix: String,
 ) {
     Column(
@@ -374,7 +399,8 @@ private fun CollectionDetailContent(
             activeTrackId = activeTrackId,
             isPlaying = isPlaying,
             onTrackClick = onTrackClick,
-            onMoreClick = onMoreClick,
+            selectedTrackIds = selectedTrackIds,
+            onTrackLongClick = onTrackLongClick,
         )
     }
 }

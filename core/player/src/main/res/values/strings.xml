@@ -5,4 +5,5 @@
     <string name="notif_repeat_label_fmt">تكرار: %1$s</string>
     <string name="notif_shuffle_on">عشوائي: مفعّل</string>
     <string name="notif_shuffle_off">عشوائي: متوقف</string>
+    <string name="notif_channel_name">التشغيل الصوتي</string>
 </resources>

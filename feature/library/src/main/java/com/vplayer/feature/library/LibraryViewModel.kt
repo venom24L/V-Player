@@ -516,7 +516,14 @@ class LibraryViewModel @Inject constructor(
 
     fun skipToNext() = playerController.skipToNext()
 
-    fun setUiVisible(visible: Boolean) = playerController.setUiVisible(visible)
+    fun setUiVisible(visible: Boolean) = playerController.setUiVisible(visible, source = "library")
+
+    fun toggleMiniPlayerTimeDisplay() {
+        val next = !appPreferences.value.showMiniPlayerTotalDuration
+        viewModelScope.launch {
+            appPreferencesStore.setMiniPlayerShowTotalDuration(next)
+        }
+    }
 
     fun clearPlayerError() = playerController.clearError()
 

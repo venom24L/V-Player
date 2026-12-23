@@ -32,7 +32,6 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -93,8 +92,6 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.GlyphProgressBar
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
-import com.vplayer.core.designsystem.components.NothingPillTab
-import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
@@ -160,6 +157,7 @@ fun NowPlayingScreen(
     onDeleteLyrics: () -> Unit = {},
     onClearLyricsError: () -> Unit = {},
     onClearError: () -> Unit = {},
+    onReshuffle: () -> Unit = onToggleShuffle,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -177,7 +175,7 @@ fun NowPlayingScreen(
     var showFileInfoDialog by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf<ActivePlayerSheet?>(null) }
 
-    // Load and cache both original and grayscale halftone cover ONCE per album art URI.
+    // Load and cache cover ONCE per album art URI; always display original colors.
     var artworkPair by remember(track?.albumArtUri) { mutableStateOf<CachedArtworkPair?>(null) }
     LaunchedEffect(track?.albumArtUri) {
         artworkPair = HalftoneArtworkHelper.loadOrCreateArtwork(
@@ -185,26 +183,9 @@ fun NowPlayingScreen(
             albumArtUri = track?.albumArtUri,
         )
     }
-    val displayedArtwork: ImageBitmap? = if (uiState.isHalftoneEnabled) {
-        artworkPair?.halftone
-    } else {
-        artworkPair?.original
-    }
+    val displayedArtwork: ImageBitmap? = artworkPair?.original
 
     val headerTitleText = stringResource(DsR.string.np_header_title)
-
-    // Assemble metadata line strictly from real available audio specs (no source/folder labels).
-    val metaSeparator = stringResource(DsR.string.np_meta_separator)
-    val bitrateText = uiState.audioDetails.bitrateKbps?.let {
-        stringResource(DsR.string.ui_unit_kbps, it)
-    }
-    val formatText = uiState.audioDetails.formatLabel
-    val metadataLine = remember(bitrateText, formatText, metaSeparator) {
-        buildList {
-            if (bitrateText != null) add(bitrateText)
-            if (formatText != null) add(formatText)
-        }.joinToString(" $metaSeparator ")
-    }
 
     Box(
         modifier = modifier
@@ -269,30 +250,6 @@ fun NowPlayingScreen(
                         onDismissRequest = { showQuickMenu = false },
                         containerColor = MaterialTheme.colorScheme.surface,
                     ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = stringResource(DsR.string.np_menu_halftone),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Grain,
-                                    contentDescription = stringResource(DsR.string.np_menu_halftone),
-                                    tint = if (uiState.isHalftoneEnabled) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            },
-                            onClick = {
-                                showQuickMenu = false
-                                onToggleHalftone()
-                            },
-                        )
-
                         if (track != null) {
                             DropdownMenuItem(
                                 text = {
@@ -370,33 +327,17 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.weight(0.6f))
 
-            // 2. Center: dotted-frame album art + cached Halftone toggle
+            // 2. Center: enlarged dotted-frame album art (strictly non-clickable, original colors)
             DottedArtworkFrame(
                 artwork = displayedArtwork,
                 isPlaying = playerState.isPlaying,
                 contentDescription = track?.title ?: stringResource(DsR.string.np_cd_album_art),
                 modifier = Modifier
-                    .fillMaxWidth(0.76f)
+                    .fillMaxWidth(0.88f)
                     .aspectRatio(1f),
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            NothingPillTab(
-                label = stringResource(
-                    if (uiState.isHalftoneEnabled) {
-                        DsR.string.np_filter_halftone_on
-                    } else {
-                        DsR.string.np_filter_halftone_off
-                    },
-                ),
-                isSelected = uiState.isHalftoneEnabled,
-                activeStyle = NothingPillTabActiveStyle.RED_OUTLINE,
-                onClick = onToggleHalftone,
-                testTag = "np_halftone_toggle",
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             // Track title in large Dot-Matrix font with smooth Marquee (disabled when ANIMATOR_DURATION_SCALE = 0)
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
@@ -446,21 +387,6 @@ fun NowPlayingScreen(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            if (track != null && metadataLine.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = metadataLine,
-                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
-                        textDirection = TextDirection.ContentOrRtl,
-                    ),
-                    color = VPlayerThemeExtras.colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("np_file_metadata"),
                 )
             }
 
@@ -594,14 +520,14 @@ fun NowPlayingScreen(
                         val repeatIconRes = VPlayerTransportIcons.repeatForCount(playerState.trackRepeatCount)
                         val isRepeatActive = playerState.trackRepeatCount != 1
                         NothingIconButton(
-                            painter = painterResource(VPlayerTransportIcons.Shuffle),
-                            contentDescription = stringResource(DsR.string.player_cd_shuffle),
-                            isActive = playerState.isShuffleEnabled,
+                            painter = painterResource(repeatIconRes),
+                            contentDescription = stringResource(DsR.string.player_cd_repeat),
+                            isActive = isRepeatActive,
                             visualSize = 48.dp,
                             iconSize = 24.dp,
                             tintOverride = transportIconTint,
-                            onClick = onToggleShuffle,
-                            testTag = "np_shuffle_button",
+                            onClick = onCycleRepeat,
+                            testTag = "np_repeat_button",
                         )
                         NothingIconButton(
                             painter = painterResource(VPlayerTransportIcons.Previous),
@@ -629,14 +555,14 @@ fun NowPlayingScreen(
                             testTag = "np_next_button",
                         )
                         NothingIconButton(
-                            painter = painterResource(repeatIconRes),
-                            contentDescription = stringResource(DsR.string.player_cd_repeat),
-                            isActive = isRepeatActive,
+                            painter = painterResource(VPlayerTransportIcons.Shuffle),
+                            contentDescription = stringResource(DsR.string.player_cd_shuffle),
+                            isActive = playerState.isShuffleEnabled,
                             visualSize = 48.dp,
                             iconSize = 24.dp,
                             tintOverride = transportIconTint,
-                            onClick = onCycleRepeat,
-                            testTag = "np_repeat_button",
+                            onClick = onReshuffle,
+                            testTag = "np_shuffle_button",
                         )
                     }
                 }
@@ -703,6 +629,7 @@ fun NowPlayingScreen(
                 onMoveItem = onMoveQueueItem,
                 onRemoveIndex = onRemoveQueueItem,
                 onSetShuffleEnabled = onSetShuffleEnabled,
+                onReshuffle = onReshuffle,
                 onIncrementRepeatCount = onIncrementRepeatCount,
                 onDecrementRepeatCount = onDecrementRepeatCount,
                 onDismiss = { activeSheet = null },

@@ -28,6 +28,7 @@ interface PlayerController {
     fun decrementTrackRepeatCount() {}
     fun cycleTrackRepeatCount() {}
     fun toggleShuffle()
+    fun enableOrReshuffle() = setShuffleEnabled(true)
     fun setShuffleEnabled(enabled: Boolean) {}
     fun setPlaybackSpeed(speed: Float)
     fun moveQueueItem(fromIndex: Int, toIndex: Int)
@@ -39,6 +40,7 @@ interface PlayerController {
      * Position ticks only run while UI is visible and playback is active.
      */
     fun setUiVisible(visible: Boolean)
+    fun setUiVisible(visible: Boolean, source: String) = setUiVisible(visible)
 
     /**
      * Future video extension hook: passes the underlying Media3 [Player] reference only when

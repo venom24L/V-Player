@@ -68,6 +68,26 @@ object LibraryMediaActions {
         }.getOrDefault(false)
     }
 
+    fun shareTracks(context: Context, tracks: List<MediaTrack>): Boolean {
+        if (tracks.isEmpty()) return false
+        if (tracks.size == 1) return shareTrack(context, tracks.first())
+        val uris = ArrayList(tracks.mapNotNull { runCatching { Uri.parse(it.contentUri) }.getOrNull() })
+        if (uris.isEmpty()) return false
+        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "audio/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            val chooser = Intent.createChooser(
+                shareIntent,
+                context.getString(DsR.string.lib_chooser_share_title),
+            )
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * Checks whether [track] can be moved to the system Trash using MediaStore.createTrashRequest.
      * - SAF-selected files (or non-MediaStore URIs) are handled separately and reported as [TrashSupport.UNSUPPORTED_SAF].
@@ -138,6 +158,27 @@ object LibraryMediaActions {
             val pendingIntent = MediaStore.createTrashRequest(
                 context.contentResolver,
                 listOf(uri),
+                moveToTrash,
+            )
+            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+        }.getOrNull()
+    }
+
+    fun createTrashRequestForTracks(
+        context: Context,
+        tracks: List<MediaTrack>,
+        moveToTrash: Boolean,
+    ): IntentSenderRequest? {
+        if (tracks.isEmpty()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val uris = tracks
+            .filter { checkTrashSupport(it) == TrashSupport.SUPPORTED }
+            .mapNotNull { runCatching { Uri.parse(it.contentUri) }.getOrNull() }
+        if (uris.isEmpty()) return null
+        return runCatching {
+            val pendingIntent = MediaStore.createTrashRequest(
+                context.contentResolver,
+                uris,
                 moveToTrash,
             )
             IntentSenderRequest.Builder(pendingIntent.intentSender).build()

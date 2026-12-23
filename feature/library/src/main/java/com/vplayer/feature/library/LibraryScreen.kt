@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -38,12 +39,16 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Deselect
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
@@ -127,6 +132,7 @@ fun LibraryRoute(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val appPrefs by viewModel.appPreferences.collectAsStateWithLifecycle()
     val stablePlayerSnapshotFlow = remember(viewModel) {
         viewModel.playerState
             .map { state ->
@@ -154,25 +160,32 @@ fun LibraryRoute(
         viewModel.onPermissionResult(granted)
     }
 
-    var pendingTrashTrack by remember { mutableStateOf<MediaTrack?>(null) }
-    var confirmPermanentDelete by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
+    var pendingTrashTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var confirmPermanentDelete by remember { mutableStateOf<Pair<List<MediaTrack>, TrashSupport>?>(null) }
 
     val trashLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val track = pendingTrashTrack
-        pendingTrashTrack = null
-        if (result.resultCode == Activity.RESULT_OK && track != null) {
+        val tracks = pendingTrashTracks
+        pendingTrashTracks = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && tracks.isNotEmpty()) {
             scope.launch {
                 val nowMs = System.currentTimeMillis()
-                val expiresAtMs = LibraryMediaActions.queryTrashExpiresAtMs(context, track)
-                    ?: (nowMs + LibraryMediaActions.DEFAULT_TRASH_RETENTION_MS)
-                viewModel.markTrackTrashed(
-                    trackId = track.id,
-                    trashedAtMs = nowMs,
-                    expiresAtMs = expiresAtMs,
-                )
-                snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_moved_to_trash))
+                tracks.forEach { track ->
+                    val expiresAtMs = LibraryMediaActions.queryTrashExpiresAtMs(context, track)
+                        ?: (nowMs + LibraryMediaActions.DEFAULT_TRASH_RETENTION_MS)
+                    viewModel.markTrackTrashed(
+                        trackId = track.id,
+                        trashedAtMs = nowMs,
+                        expiresAtMs = expiresAtMs,
+                    )
+                }
+                val message = if (tracks.size == 1) {
+                    context.getString(DsR.string.lib_msg_moved_to_trash)
+                } else {
+                    context.getString(DsR.string.lib_msg_moved_many_to_trash, tracks.size)
+                }
+                snackbarHostState.showSnackbar(message)
             }
         }
     }
@@ -190,6 +203,8 @@ fun LibraryRoute(
         uiState = uiState,
         playerState = stablePlayerSnapshot,
         livePlayerStateFlow = viewModel.playerState,
+        showMiniPlayerTotalDuration = appPrefs.showMiniPlayerTotalDuration,
+        onToggleMiniPlayerTimeDisplay = viewModel::toggleMiniPlayerTimeDisplay,
         snackbarHostState = snackbarHostState,
         onOpenSettings = onOpenSettings,
         onClearPlayerError = viewModel::clearPlayerError,
@@ -239,6 +254,19 @@ fun LibraryRoute(
                 )
             }
         },
+        onAddTracksToPlaylist = { playlist, tracks ->
+            tracks.forEachIndexed { offset, track ->
+                viewModel.addTrackToPlaylist(playlist.id, track.id, playlist.trackCount + offset)
+            }
+            scope.launch {
+                val msg = if (tracks.size == 1) {
+                    context.getString(DsR.string.lib_msg_added_to_playlist, playlist.name)
+                } else {
+                    context.getString(DsR.string.lib_msg_added_many_to_playlist, tracks.size, playlist.name)
+                }
+                snackbarHostState.showSnackbar(msg)
+            }
+        },
         onDeletePlaylist = { playlist ->
             viewModel.deletePlaylist(playlist.id)
             scope.launch {
@@ -247,6 +275,14 @@ fun LibraryRoute(
         },
         onShareTrack = { track ->
             val ok = LibraryMediaActions.shareTrack(context, track)
+            if (!ok) {
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_share_failed))
+                }
+            }
+        },
+        onShareTracks = { tracks ->
+            val ok = LibraryMediaActions.shareTracks(context, tracks)
             if (!ok) {
                 scope.launch {
                     snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_share_failed))
@@ -281,6 +317,17 @@ fun LibraryRoute(
                 snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_track_hidden))
             }
         },
+        onHideTracks = { tracks ->
+            tracks.forEach { viewModel.hideTrack(it.id) }
+            scope.launch {
+                val msg = if (tracks.size == 1) {
+                    context.getString(DsR.string.lib_msg_track_hidden)
+                } else {
+                    context.getString(DsR.string.lib_msg_tracks_hidden_fmt, tracks.size)
+                }
+                snackbarHostState.showSnackbar(msg)
+            }
+        },
         onDeleteTrack = { track ->
             when (val support = LibraryMediaActions.checkTrashSupport(track)) {
                 TrashSupport.SUPPORTED -> {
@@ -290,7 +337,7 @@ fun LibraryRoute(
                         moveToTrash = true,
                     )
                     if (request != null) {
-                        pendingTrashTrack = track
+                        pendingTrashTracks = listOf(track)
                         trashLauncher.launch(request)
                     } else {
                         scope.launch {
@@ -303,7 +350,7 @@ fun LibraryRoute(
                     scope.launch {
                         val capability = LibraryMediaActions.inspectSafDeleteCapability(context, track)
                         if (capability.supportsDelete) {
-                            confirmPermanentDelete = track to support
+                            confirmPermanentDelete = listOf(track) to support
                         } else {
                             snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
                         }
@@ -311,7 +358,46 @@ fun LibraryRoute(
                 }
 
                 TrashSupport.UNSUPPORTED_LEGACY_ANDROID -> {
-                    confirmPermanentDelete = track to support
+                    confirmPermanentDelete = listOf(track) to support
+                }
+            }
+        },
+        onDeleteTracks = { tracks ->
+            if (tracks.isNotEmpty()) {
+                val trashable = tracks.filter {
+                    LibraryMediaActions.checkTrashSupport(it) == TrashSupport.SUPPORTED
+                }
+                if (trashable.size == tracks.size) {
+                    val request = LibraryMediaActions.createTrashRequestForTracks(
+                        context = context,
+                        tracks = trashable,
+                        moveToTrash = true,
+                    )
+                    if (request != null) {
+                        pendingTrashTracks = trashable
+                        trashLauncher.launch(request)
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                        }
+                    }
+                } else {
+                    val firstUnsupported = tracks.firstOrNull {
+                        LibraryMediaActions.checkTrashSupport(it) != TrashSupport.SUPPORTED
+                    } ?: tracks.first()
+                    val support = LibraryMediaActions.checkTrashSupport(firstUnsupported)
+                    if (support == TrashSupport.UNSUPPORTED_SAF) {
+                        scope.launch {
+                            val capability = LibraryMediaActions.inspectSafDeleteCapability(context, firstUnsupported)
+                            if (capability.supportsDelete) {
+                                confirmPermanentDelete = tracks to support
+                            } else {
+                                snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                            }
+                        }
+                    } else {
+                        confirmPermanentDelete = tracks to support
+                    }
                 }
             }
         },
@@ -326,28 +412,37 @@ fun LibraryRoute(
         modifier = modifier,
     )
 
-    confirmPermanentDelete?.let { (track, support) ->
+    confirmPermanentDelete?.let { (tracks, support) ->
+        val label = if (tracks.size == 1) {
+            tracks.first().title
+        } else {
+            context.getString(DsR.string.lib_selected_count_fmt, tracks.size)
+        }
         PermanentDeleteWarningDialog(
-            trackTitle = track.title,
+            trackTitle = label,
             isSafUnsupported = support == TrashSupport.UNSUPPORTED_SAF,
             onConfirm = {
                 confirmPermanentDelete = null
                 scope.launch {
-                    val deleted = if (support == TrashSupport.UNSUPPORTED_SAF) {
-                        LibraryMediaActions.deleteSafDocument(context, track)
-                    } else {
-                        LibraryMediaActions.deleteTrackLegacy(context, track)
+                    var deletedCount = 0
+                    tracks.forEach { track ->
+                        val trackSupport = LibraryMediaActions.checkTrashSupport(track)
+                        val deleted = if (trackSupport == TrashSupport.UNSUPPORTED_SAF) {
+                            LibraryMediaActions.deleteSafDocument(context, track)
+                        } else {
+                            LibraryMediaActions.deleteTrackLegacy(context, track)
+                        }
+                        if (deleted) {
+                            viewModel.deleteTrackRecord(track.id)
+                            deletedCount++
+                        }
                     }
-                    if (deleted) {
-                        viewModel.deleteTrackRecord(track.id)
-                        snackbarHostState.showSnackbar(
-                            context.getString(DsR.string.lib_msg_deleted_permanently),
-                        )
-                    } else {
-                        snackbarHostState.showSnackbar(
-                            context.getString(DsR.string.lib_msg_delete_failed),
-                        )
+                    val message = when {
+                        deletedCount == 0 -> context.getString(DsR.string.lib_msg_delete_failed)
+                        deletedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                        else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedCount)
                     }
+                    snackbarHostState.showSnackbar(message)
                 }
             },
             onDismiss = { confirmPermanentDelete = null },
@@ -393,13 +488,28 @@ fun LibraryScreen(
     onClearPlayerError: () -> Unit = {},
     suppressPlaybackErrorSnackbar: Boolean = false,
     livePlayerStateFlow: StateFlow<PlayerUiState>? = null,
+    showMiniPlayerTotalDuration: Boolean = false,
+    onToggleMiniPlayerTimeDisplay: () -> Unit = {},
+    onAddTracksToPlaylist: (Playlist, List<MediaTrack>) -> Unit = { playlist, tracks ->
+        tracks.forEach { onAddTrackToPlaylist(playlist, it) }
+    },
+    onShareTracks: (List<MediaTrack>) -> Unit = { tracks ->
+        tracks.firstOrNull()?.let(onShareTrack)
+    },
+    onHideTracks: (List<MediaTrack>) -> Unit = { tracks ->
+        tracks.forEach(onHideTrack)
+    },
+    onDeleteTracks: (List<MediaTrack>) -> Unit = { tracks ->
+        tracks.firstOrNull()?.let(onDeleteTrack)
+    },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var showSortSheet by remember { mutableStateOf(false) }
-    var activeTrackMenu by remember { mutableStateOf<MediaTrack?>(null) }
+    var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showTrackMenu by remember { mutableStateOf(false) }
     var trackForInfo by remember { mutableStateOf<MediaTrack?>(null) }
-    var trackForPlaylist by remember { mutableStateOf<MediaTrack?>(null) }
+    var tracksForPlaylist by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(playerState.errorCode, playerState.errorMessage, suppressPlaybackErrorSnackbar) {
@@ -430,12 +540,57 @@ fun LibraryScreen(
         ?: (uiState as? LibraryUiState.NoSearchResults)?.query.orEmpty()
     val playlists = contentState?.playlists.orEmpty()
 
+    val currentVisibleTracks = when {
+        contentState == null -> emptyList()
+        contentState.selectedTab == LibraryTab.TRACKS -> contentState.tracks
+        contentState.selectedTab == LibraryTab.ARTISTS && contentState.selectedArtist != null -> contentState.artistTracks
+        contentState.selectedTab == LibraryTab.ALBUMS && contentState.selectedAlbum != null -> contentState.albumTracks
+        contentState.selectedTab == LibraryTab.FOLDERS && contentState.selectedFolder != null -> contentState.folderTracks
+        else -> emptyList()
+    }
+    val selectedTracks = remember(currentVisibleTracks, selectedTrackIds) {
+        currentVisibleTracks.filter { it.id in selectedTrackIds }
+    }
+
+    LaunchedEffect(
+        currentTab,
+        contentState?.selectedArtist?.key,
+        contentState?.selectedAlbum?.key,
+        contentState?.selectedFolder?.path,
+    ) {
+        selectedTrackIds = emptySet()
+        showTrackMenu = false
+    }
+
+    val handleTrackClick: (List<MediaTrack>, Int) -> Unit = { tracks, idx ->
+        val clicked = tracks.getOrNull(idx)
+        if (selectedTrackIds.isNotEmpty() && clicked != null) {
+            selectedTrackIds = if (clicked.id in selectedTrackIds) {
+                selectedTrackIds - clicked.id
+            } else {
+                selectedTrackIds + clicked.id
+            }
+        } else {
+            onPlayTrack(tracks, idx)
+        }
+    }
+
+    val handleTrackLongClick: (MediaTrack) -> Unit = { track ->
+        selectedTrackIds = selectedTrackIds + track.id
+        showTrackMenu = true
+    }
+
     BackHandler(
-        enabled = contentState?.selectedFolder != null ||
+        enabled = selectedTrackIds.isNotEmpty() ||
+            contentState?.selectedFolder != null ||
             contentState?.selectedArtist != null ||
             contentState?.selectedAlbum != null,
     ) {
         when {
+            selectedTrackIds.isNotEmpty() -> {
+                selectedTrackIds = emptySet()
+                showTrackMenu = false
+            }
             contentState?.selectedArtist != null -> onCloseArtist()
             contentState?.selectedAlbum != null -> onCloseAlbum()
             contentState?.selectedFolder != null -> onCloseFolder()
@@ -454,6 +609,8 @@ fun LibraryScreen(
                 val liveState by livePlayerStateFlow.collectAsStateWithLifecycle()
                 MiniPlayerBar(
                     playerState = liveState,
+                    showTotalDuration = showMiniPlayerTotalDuration,
+                    onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipNext = onSkipNext,
                     onOpenFullPlayer = onOpenFullPlayer,
@@ -461,6 +618,8 @@ fun LibraryScreen(
             } else {
                 MiniPlayerBar(
                     playerState = playerState,
+                    showTotalDuration = showMiniPlayerTotalDuration,
+                    onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipNext = onSkipNext,
                     onOpenFullPlayer = onOpenFullPlayer,
@@ -640,6 +799,80 @@ fun LibraryScreen(
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
 
+                if (selectedTrackIds.isNotEmpty() && currentVisibleTracks.isNotEmpty()) {
+                    val allSelected = selectedTracks.size == currentVisibleTracks.size
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("library_selection_bar"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    selectedTrackIds = emptySet()
+                                    showTrackMenu = false
+                                },
+                                modifier = Modifier.testTag("selection_clear_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(DsR.string.lib_cd_clear_selection),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            Text(
+                                text = stringResource(DsR.string.lib_selected_count_fmt, selectedTracks.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = {
+                                    selectedTrackIds = if (allSelected) {
+                                        emptySet()
+                                    } else {
+                                        currentVisibleTracks.map { it.id }.toSet()
+                                    }
+                                },
+                                modifier = Modifier.testTag("selection_toggle_all_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (allSelected) {
+                                        Icons.Rounded.Deselect
+                                    } else {
+                                        Icons.Rounded.SelectAll
+                                    },
+                                    contentDescription = stringResource(
+                                        if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                                    ),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            IconButton(
+                                onClick = { showTrackMenu = true },
+                                modifier = Modifier.testTag("selection_actions_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(DsR.string.lib_cd_selection_actions),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Body content state switcher
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (uiState) {
@@ -669,8 +902,9 @@ fun LibraryScreen(
                                 activeTrackId = playerState.currentTrack?.id,
                                 isPlaying = playerState.isPlaying,
                                 enableItemAnimations = uiState.searchQuery.isBlank(),
-                                onTrackClick = { idx -> onPlayTrack(uiState.tracks, idx) },
-                                onMoreClick = { track -> activeTrackMenu = track },
+                                onTrackClick = { idx -> handleTrackClick(uiState.tracks, idx) },
+                                selectedTrackIds = selectedTrackIds,
+                                onTrackLongClick = handleTrackLongClick,
                             )
 
                             LibraryTab.ARTISTS -> ArtistsContent(
@@ -683,8 +917,9 @@ fun LibraryScreen(
                                 onCloseArtist = onCloseArtist,
                                 onPlayAll = onPlayAll,
                                 onShufflePlay = onShufflePlay,
-                                onTrackClick = { idx -> onPlayTrack(uiState.artistTracks, idx) },
-                                onMoreClick = { track -> activeTrackMenu = track },
+                                onTrackClick = { idx -> handleTrackClick(uiState.artistTracks, idx) },
+                                selectedTrackIds = selectedTrackIds,
+                                onTrackLongClick = handleTrackLongClick,
                             )
 
                             LibraryTab.ALBUMS -> AlbumsContent(
@@ -697,8 +932,9 @@ fun LibraryScreen(
                                 onCloseAlbum = onCloseAlbum,
                                 onPlayAll = onPlayAll,
                                 onShufflePlay = onShufflePlay,
-                                onTrackClick = { idx -> onPlayTrack(uiState.albumTracks, idx) },
-                                onMoreClick = { track -> activeTrackMenu = track },
+                                onTrackClick = { idx -> handleTrackClick(uiState.albumTracks, idx) },
+                                selectedTrackIds = selectedTrackIds,
+                                onTrackLongClick = handleTrackLongClick,
                             )
 
                             LibraryTab.FOLDERS -> FoldersContent(
@@ -709,8 +945,9 @@ fun LibraryScreen(
                                 isPlaying = playerState.isPlaying,
                                 onOpenFolder = onOpenFolder,
                                 onCloseFolder = onCloseFolder,
-                                onTrackClick = { idx -> onPlayTrack(uiState.folderTracks, idx) },
-                                onMoreClick = { track -> activeTrackMenu = track },
+                                onTrackClick = { idx -> handleTrackClick(uiState.folderTracks, idx) },
+                                selectedTrackIds = selectedTrackIds,
+                                onTrackLongClick = handleTrackLongClick,
                             )
 
                             LibraryTab.PLAYLISTS -> PlaylistsContent(
@@ -737,16 +974,33 @@ fun LibraryScreen(
         )
     }
 
-    activeTrackMenu?.let { track ->
+    if (showTrackMenu && selectedTracks.isNotEmpty()) {
         TrackActionsBottomSheet(
-            track = track,
-            onAddToPlaylist = { trackForPlaylist = track },
-            onShare = { onShareTrack(track) },
-            onShowInfo = { trackForInfo = track },
-            onSetRingtone = { onSetRingtone(track) },
-            onHide = { onHideTrack(track) },
-            onDelete = { onDeleteTrack(track) },
-            onDismiss = { activeTrackMenu = null },
+            tracks = selectedTracks,
+            onAddToPlaylist = {
+                tracksForPlaylist = selectedTracks
+            },
+            onShare = {
+                onShareTracks(selectedTracks)
+                selectedTrackIds = emptySet()
+            },
+            onShowInfo = {
+                trackForInfo = selectedTracks.firstOrNull()
+                selectedTrackIds = emptySet()
+            },
+            onSetRingtone = {
+                selectedTracks.firstOrNull()?.let(onSetRingtone)
+                selectedTrackIds = emptySet()
+            },
+            onHide = {
+                onHideTracks(selectedTracks)
+                selectedTrackIds = emptySet()
+            },
+            onDelete = {
+                onDeleteTracks(selectedTracks)
+                selectedTrackIds = emptySet()
+            },
+            onDismiss = { showTrackMenu = false },
         )
     }
 
@@ -754,12 +1008,16 @@ fun LibraryScreen(
         TrackInfoDialog(track = track, onDismiss = { trackForInfo = null })
     }
 
-    trackForPlaylist?.let { track ->
+    if (tracksForPlaylist.isNotEmpty()) {
+        val pendingTracks = tracksForPlaylist
         PlaylistPickerDialog(
             playlists = playlists,
-            onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, track) },
+            onSelectPlaylist = { playlist ->
+                onAddTracksToPlaylist(playlist, pendingTracks)
+                selectedTrackIds = emptySet()
+            },
             onCreatePlaylistClick = { showCreatePlaylistDialog = true },
-            onDismiss = { trackForPlaylist = null },
+            onDismiss = { tracksForPlaylist = emptyList() },
         )
     }
 
@@ -778,44 +1036,57 @@ internal fun TracksListContent(
     isPlaying: Boolean,
     enableItemAnimations: Boolean = true,
     onTrackClick: (Int) -> Unit,
-    onMoreClick: (MediaTrack) -> Unit,
+    selectedTrackIds: Set<Long> = emptySet(),
+    onTrackLongClick: (MediaTrack) -> Unit = {},
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     val useAnimateItem = enableItemAnimations && animationsEnabled
+    val selectionMode = selectedTrackIds.isNotEmpty()
+    val listState = rememberLazyListState()
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("tracks_lazy_column"),
-        contentPadding = PaddingValues(bottom = 16.dp),
-    ) {
-        itemsIndexed(
-            items = tracks,
-            key = { _, track -> track.id },
-            contentType = { _, _ -> "track" },
-        ) { index, track ->
-            val itemModifier = if (useAnimateItem) {
-                Modifier.animateItem(
-                    fadeInSpec = null, // No fade-in on initial load or scrolling
-                    placementSpec = VPlayerMotion.stateIntOffsetSpec(true), // Sort reorder only
-                    fadeOutSpec = VPlayerMotion.stateFloatSpec(true), // Delete removal only
-                )
-            } else {
-                Modifier
-            }
-            Column(modifier = itemModifier) {
-                LibraryTrackItemRow(
-                    track = track,
-                    isActive = track.id == activeTrackId,
-                    isPlaying = isPlaying && track.id == activeTrackId,
-                    onClick = { onTrackClick(index) },
-                    onMoreClick = { onMoreClick(track) },
-                )
-                if (index < tracks.lastIndex) {
-                    DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("tracks_lazy_column"),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(
+                items = tracks,
+                key = { _, track -> track.id },
+                contentType = { _, _ -> "track" },
+            ) { index, track ->
+                val itemModifier = if (useAnimateItem) {
+                    Modifier.animateItem(
+                        fadeInSpec = null, // No fade-in on initial load or scrolling
+                        placementSpec = VPlayerMotion.stateIntOffsetSpec(true), // Sort reorder only
+                        fadeOutSpec = VPlayerMotion.stateFloatSpec(true), // Delete removal only
+                    )
+                } else {
+                    Modifier
+                }
+                Column(modifier = itemModifier) {
+                    LibraryTrackItemRow(
+                        track = track,
+                        isActive = track.id == activeTrackId,
+                        isPlaying = isPlaying && track.id == activeTrackId,
+                        isSelected = track.id in selectedTrackIds,
+                        selectionMode = selectionMode,
+                        onClick = { onTrackClick(index) },
+                        onLongClick = { onTrackLongClick(track) },
+                    )
+                    if (index < tracks.lastIndex) {
+                        DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
                 }
             }
         }
+        ElevatorFastScroller(
+            listState = listState,
+            itemCount = tracks.size,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -829,7 +1100,8 @@ private fun FoldersContent(
     onOpenFolder: (MediaFolder) -> Unit,
     onCloseFolder: () -> Unit,
     onTrackClick: (Int) -> Unit,
-    onMoreClick: (MediaTrack) -> Unit,
+    selectedTrackIds: Set<Long> = emptySet(),
+    onTrackLongClick: (MediaTrack) -> Unit = {},
 ) {
     if (selectedFolder != null) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -860,7 +1132,8 @@ private fun FoldersContent(
                 activeTrackId = activeTrackId,
                 isPlaying = isPlaying,
                 onTrackClick = onTrackClick,
-                onMoreClick = onMoreClick,
+                selectedTrackIds = selectedTrackIds,
+                onTrackLongClick = onTrackLongClick,
             )
         }
         return
@@ -875,48 +1148,57 @@ private fun FoldersContent(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
-    ) {
-        itemsIndexed(
-            items = folders,
-            key = { _, folder -> folder.path },
-            contentType = { _, _ -> "folder" },
-        ) { index, folder ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenFolder(folder) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = folder.name,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = folder.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+    val listState = rememberLazyListState()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(
+                items = folders,
+                key = { _, folder -> folder.path },
+                contentType = { _, _ -> "folder" },
+            ) { index, folder ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenFolder(folder) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = folder.name,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
                     )
-                    Text(
-                        text = "${pluralStringResource(DsR.plurals.tracks_count, folder.trackCount, folder.trackCount)} · ${formatDurationMs(folder.totalDurationMs)}",
-                        style = VPlayerThemeExtras.textStyles.duration,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = folder.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${pluralStringResource(DsR.plurals.tracks_count, folder.trackCount, folder.trackCount)} · ${formatDurationMs(folder.totalDurationMs)}",
+                            style = VPlayerThemeExtras.textStyles.duration,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (index < folders.lastIndex) {
+                    DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
-            if (index < folders.lastIndex) {
-                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            }
         }
+        ElevatorFastScroller(
+            listState = listState,
+            itemCount = folders.size,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -960,55 +1242,64 @@ private fun PlaylistsContent(
                 onActionClick = onCreatePlaylistClick,
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                itemsIndexed(
-                    items = playlists,
-                    key = { _, playlist -> playlist.id },
-                    contentType = { _, _ -> "playlist" },
-                ) { index, playlist ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = playlist.name,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = playlist.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = pluralStringResource(DsR.plurals.tracks_count, playlist.trackCount, playlist.trackCount),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(onClick = { onDeletePlaylist(playlist) }) {
+            val listState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    itemsIndexed(
+                        items = playlists,
+                        key = { _, playlist -> playlist.id },
+                        contentType = { _, _ -> "playlist" },
+                    ) { index, playlist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = stringResource(DsR.string.lib_cd_delete_playlist, playlist.name),
+                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = playlist.name,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(22.dp),
                             )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playlist.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = pluralStringResource(DsR.plurals.tracks_count, playlist.trackCount, playlist.trackCount),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = { onDeletePlaylist(playlist) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = stringResource(DsR.string.lib_cd_delete_playlist, playlist.name),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
-                    }
-                    if (index < playlists.lastIndex) {
-                        DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        if (index < playlists.lastIndex) {
+                            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                 }
+                ElevatorFastScroller(
+                    listState = listState,
+                    itemCount = playlists.size,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
     }

@@ -91,6 +91,7 @@ data class AppPreferences(
     val sortDirectionKey: String = DEFAULT_SORT_DIRECTION_KEY,
     val selectedTabKey: String = DEFAULT_SELECTED_TAB_KEY,
     val isShuffleEnabled: Boolean = false,
+    val showMiniPlayerTotalDuration: Boolean = false,
 ) {
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
@@ -161,6 +162,7 @@ class AppPreferencesStore @Inject constructor(
                 sortDirectionKey = prefs[KEY_SORT_DIRECTION] ?: AppPreferences.DEFAULT_SORT_DIRECTION_KEY,
                 selectedTabKey = prefs[KEY_SELECTED_TAB] ?: AppPreferences.DEFAULT_SELECTED_TAB_KEY,
                 isShuffleEnabled = prefs[KEY_IS_SHUFFLE_ENABLED] ?: false,
+                showMiniPlayerTotalDuration = prefs[KEY_MINI_PLAYER_SHOW_TOTAL_DURATION] ?: false,
             )
         }
         .flowOn(ioDispatcher)
@@ -199,6 +201,12 @@ class AppPreferencesStore @Inject constructor(
     suspend fun setShuffleEnabled(enabled: Boolean): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_IS_SHUFFLE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setMiniPlayerShowTotalDuration(showTotal: Boolean): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_MINI_PLAYER_SHOW_TOTAL_DURATION] = showTotal
         }
     }
 
@@ -346,5 +354,6 @@ class AppPreferencesStore @Inject constructor(
         val KEY_SORT_DIRECTION = stringPreferencesKey("library_sort_direction")
         val KEY_SELECTED_TAB = stringPreferencesKey("library_selected_tab")
         val KEY_IS_SHUFFLE_ENABLED = booleanPreferencesKey("playback_shuffle_enabled")
+        val KEY_MINI_PLAYER_SHOW_TOTAL_DURATION = booleanPreferencesKey("mini_player_show_total_duration")
     }
 }

@@ -117,6 +117,7 @@ fun QueueScreen(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     shuffleOrder: List<Int> = emptyList(),
+    onReshuffle: () -> Unit = { onSetShuffleEnabled(true) },
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -375,7 +376,7 @@ fun QueueScreen(
                 isRepeatPanelOpen = showRepeatCounter,
                 onRepeatClick = { showRepeatCounter = !showRepeatCounter },
                 onSequentialClick = { onSetShuffleEnabled(false) },
-                onShuffleClick = { onSetShuffleEnabled(true) },
+                onShuffleClick = onReshuffle,
             )
         }
     }

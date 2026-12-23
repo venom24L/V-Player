@@ -174,7 +174,14 @@ class PlaybackMediaItemsIntegrationTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             assertNotNull("PlaybackService session must exist", session)
-            val player = session!!.player
+            val sessionActivity = session!!.sessionActivity
+            assertNotNull("MediaSession sessionActivity must be configured", sessionActivity)
+            val activityIntent = Shadows.shadowOf(sessionActivity).savedIntent
+            assertTrue(
+                "Expected sessionActivity intent to include EXTRA_OPEN_PLAYER=true",
+                activityIntent.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false),
+            )
+            val player = session.player
 
             assertTrue(
                 "Expected ExoPlayer mediaItemCount > 0 after selecting a track, was ${player.mediaItemCount}, log=\n${AppErrorLog.logText.value}",

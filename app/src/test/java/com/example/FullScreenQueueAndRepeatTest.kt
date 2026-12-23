@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -241,17 +242,33 @@ class FullScreenQueueAndRepeatTest {
         }
 
         val tags = listOf(
-            "np_shuffle_button",
+            "np_repeat_button",
             "np_prev_button",
             "np_play_pause_button",
             "np_next_button",
-            "np_repeat_button",
+            "np_shuffle_button",
         )
-        tags.forEach { tag ->
+        val boundsByTag = tags.associateWith { tag ->
             val bounds = composeRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
             assertTrue("Expected $tag width >= 48dp, was ${bounds.right - bounds.left}", (bounds.right - bounds.left).value >= 47.9f)
             assertTrue("Expected $tag height >= 48dp, was ${bounds.bottom - bounds.top}", (bounds.bottom - bounds.top).value >= 47.9f)
+            bounds
         }
+
+        // Verify strictly LTR transport order: Repeat | Previous | Play/Pause | Next | Shuffle
+        assertTrue("Expected Repeat left of Previous", boundsByTag.getValue("np_repeat_button").left < boundsByTag.getValue("np_prev_button").left)
+        assertTrue("Expected Previous left of Play/Pause", boundsByTag.getValue("np_prev_button").left < boundsByTag.getValue("np_play_pause_button").left)
+        assertTrue("Expected Play/Pause left of Next", boundsByTag.getValue("np_play_pause_button").left < boundsByTag.getValue("np_next_button").left)
+        assertTrue("Expected Next left of Shuffle", boundsByTag.getValue("np_next_button").left < boundsByTag.getValue("np_shuffle_button").left)
+
+        // Removed halftone toggle & metadata line; album art is non-clickable & enlarged
+        composeRule.onNodeWithTag("np_halftone_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("np_file_metadata").assertDoesNotExist()
+        val artNode = composeRule.onNodeWithTag("np_album_art")
+        artNode.assertHasNoClickAction()
+        val artBounds = artNode.getUnclippedBoundsInRoot()
+        val artWidthDp = (artBounds.right - artBounds.left).value
+        assertTrue("Expected enlarged album art (>= 260dp inside 360dp frame), was $artWidthDp", artWidthDp >= 260f)
 
         assertEquals(
             com.vplayer.core.designsystem.components.VPlayerTransportIcons.RepeatInfinite,
@@ -277,5 +294,54 @@ class FullScreenQueueAndRepeatTest {
             com.vplayer.core.designsystem.components.VPlayerTransportIcons.Repeat,
             com.vplayer.core.designsystem.components.VPlayerTransportIcons.repeatForCount(5),
         )
+    }
+
+    @Test
+    fun `shuffle button invokes onReshuffle even when shuffle is already active`() {
+        val t1 = track(1L, "أغنية تجربة")
+        var reshuffleCalls = 0
+        var setShuffleCalls = 0
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                NowPlayingScreen(
+                    uiState = PlayerScreenUiState(
+                        playerState = PlayerUiState(
+                            currentTrack = t1,
+                            isPlaying = true,
+                            isShuffleEnabled = true,
+                            durationMs = 180_000L,
+                        ),
+                    ),
+                    onDismiss = {},
+                    onSeekTo = {},
+                    onSeekForward15s = {},
+                    onSeekBackward15s = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onToggleShuffle = { setShuffleCalls++ },
+                    onReshuffle = { reshuffleCalls++ },
+                    onCycleRepeat = {},
+                    onSelectSpeed = {},
+                    onToggleHalftone = {},
+                    onToggleFavorite = {},
+                    onShareTrack = {},
+                    onToggleEqEnabled = {},
+                    onSelectEqPreset = {},
+                    onSetEqBandLevel = { _, _ -> },
+                    onSetBassBoost = {},
+                    onStartSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onPlayQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onRemoveQueueItem = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("np_shuffle_button").performClick()
+        assertEquals(1, reshuffleCalls)
+        assertEquals(0, setShuffleCalls)
     }
 }
