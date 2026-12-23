@@ -122,6 +122,20 @@ object AppErrorLog {
     }
 
     /**
+     * Appends a concise lifecycle/trace info entry asynchronously on [Dispatchers.IO].
+     */
+    fun info(
+        tag: String,
+        message: String,
+    ) {
+        Log.i(ANDROID_TAG, "[$tag] $message")
+        val entry = formatEntry(level = "INFO", tag = tag, message = message, throwable = null)
+        ioScope.launch {
+            appendEntrySync(entry)
+        }
+    }
+
+    /**
      * Writes a fatal crash entry synchronously so it survives immediate process termination.
      */
     fun logFatalSync(

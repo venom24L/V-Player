@@ -474,21 +474,42 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun playTrack(tracks: List<MediaTrack>, startIndex: Int) {
-        val selected = tracks.getOrNull(startIndex) ?: return
+        val selected = tracks.getOrNull(startIndex)
+        if (selected == null) {
+            AppErrorLog.warn(
+                tag = "LibraryViewModel.playTrack",
+                message = "Invalid startIndex=$startIndex for queueSize=${tracks.size}",
+            )
+            return
+        }
+        AppErrorLog.info(
+            tag = "LibraryViewModel.playTrack",
+            message = "Tap index=$startIndex queueSize=${tracks.size} trackId=${selected.id} uri=${selected.contentUri}",
+        )
         playerController.playTrack(track = selected, queue = tracks)
     }
 
     fun playAll(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
+        val first = tracks.first()
+        AppErrorLog.info(
+            tag = "LibraryViewModel.playAll",
+            message = "queueSize=${tracks.size} firstId=${first.id} uri=${first.contentUri}",
+        )
         playerController.setShuffleEnabled(false)
-        playerController.playTrack(track = tracks.first(), queue = tracks)
+        playerController.playTrack(track = first, queue = tracks)
     }
 
     fun shufflePlay(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
         val shuffled = tracks.shuffled()
+        val first = shuffled.first()
+        AppErrorLog.info(
+            tag = "LibraryViewModel.shufflePlay",
+            message = "queueSize=${shuffled.size} firstId=${first.id} uri=${first.contentUri}",
+        )
         playerController.setShuffleEnabled(true)
-        playerController.playTrack(track = shuffled.first(), queue = shuffled)
+        playerController.playTrack(track = first, queue = shuffled)
     }
 
     fun togglePlayPause() = playerController.togglePlayPause()

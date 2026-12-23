@@ -1,0 +1,206 @@
+package com.example
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.test.core.app.ApplicationProvider
+import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.player.engine.AppPreferencesStore
+import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
+import com.vplayer.core.player.engine.Media3PlayerController
+import com.vplayer.core.player.service.PlaybackService
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PlaybackMediaItemsIntegrationTest {
+
+    private fun sampleTracks(): List<MediaTrack> = listOf(
+        MediaTrack(
+            id = 101L,
+            title = "Track One",
+            artist = "Artist A",
+            album = "Album A",
+            folderName = "Music",
+            folderPath = "/Music",
+            durationMs = 120_000L,
+            sizeBytes = 2_000_000L,
+            mimeType = "audio/mpeg",
+            dateAddedSec = 100L,
+            contentUri = "content://media/external/audio/media/101",
+            albumArtUri = null,
+        ),
+        MediaTrack(
+            id = 102L,
+            title = "Track Two",
+            artist = "Artist B",
+            album = "Album B",
+            folderName = "Music",
+            folderPath = "/Music",
+            durationMs = 180_000L,
+            sizeBytes = 3_000_000L,
+            mimeType = "audio/mpeg",
+            dateAddedSec = 200L,
+            contentUri = "content://media/external/audio/media/102",
+            albumArtUri = null,
+        ),
+        MediaTrack(
+            id = 103L,
+            title = "Track Three",
+            artist = "Artist C",
+            album = "Album C",
+            folderName = "Music",
+            folderPath = "/Music",
+            durationMs = 200_000L,
+            sizeBytes = 3_500_000L,
+            mimeType = "audio/mpeg",
+            dateAddedSec = 300L,
+            contentUri = "content://media/external/audio/media/103",
+            albumArtUri = null,
+        ),
+    )
+
+    @Test
+    fun `restoreMediaItemsWithUri restores stripped localConfiguration from RequestMetadata and extras`() {
+        val strippedWithRequestUri = MediaItem.Builder()
+            .setMediaId("101")
+            .setRequestMetadata(
+                MediaItem.RequestMetadata.Builder()
+                    .setMediaUri(Uri.parse("content://media/external/audio/media/101"))
+                    .build(),
+            )
+            .build()
+        val strippedWithExtraOnly = MediaItem.Builder()
+            .setMediaId("102")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setExtras(
+                        Bundle().apply {
+                            putString(
+                                PlaybackService.EXTRA_CONTENT_URI,
+                                "content://media/external/audio/media/102",
+                            )
+                        },
+                    )
+                    .build(),
+            )
+            .build()
+
+        assertNull(strippedWithRequestUri.localConfiguration)
+        assertNull(strippedWithExtraOnly.localConfiguration)
+
+        val restored = PlaybackService.restoreMediaItemsWithUri(
+            listOf(strippedWithRequestUri, strippedWithExtraOnly),
+            caller = "unitTest",
+        )
+
+        assertEquals(2, restored.size)
+        assertEquals(
+            Uri.parse("content://media/external/audio/media/101"),
+            restored[0].localConfiguration?.uri,
+        )
+        assertEquals(
+            Uri.parse("content://media/external/audio/media/102"),
+            restored[1].localConfiguration?.uri,
+        )
+    }
+
+    @Test
+    fun `playTrack and pre-connect skipToNext reach PlaybackService ExoPlayer with mediaItemCount greater than 0`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull("PlaybackService binder must not be null", serviceBinder)
+
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = AudioEffectsPreferencesStore(app, Dispatchers.IO),
+            appPreferencesStore = AppPreferencesStore(app, Dispatchers.IO),
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        try {
+            val tracks = sampleTracks()
+            // Dispatch MULTIPLE commands before MediaController finishes connecting to PlaybackService.
+            controller.playTrack(tracks[1], tracks)
+            controller.setPlaybackSpeed(1.5f)
+
+            val deadlineMs = System.currentTimeMillis() + 5_000L
+            var session: MediaSession? = service.sessions.firstOrNull()
+            while (System.currentTimeMillis() < deadlineMs &&
+                (session == null ||
+                    session.player.mediaItemCount == 0 ||
+                    session.player.playbackParameters.speed != 1.5f)
+            ) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+                session = service.sessions.firstOrNull()
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertNotNull("PlaybackService session must exist", session)
+            val player = session!!.player
+
+            assertTrue(
+                "Expected ExoPlayer mediaItemCount > 0 after selecting a track, was ${player.mediaItemCount}, log=\n${AppErrorLog.logText.value}",
+                player.mediaItemCount > 0,
+            )
+            assertEquals(tracks.size, player.mediaItemCount)
+            for (i in tracks.indices) {
+                assertEquals(
+                    Uri.parse(tracks[i].contentUri),
+                    player.getMediaItemAt(i).localConfiguration?.uri,
+                )
+            }
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals(1.5f, player.playbackParameters.speed, 0.01f)
+            assertTrue("Expected playWhenReady to be true after playTrack", player.playWhenReady)
+
+            // Now verify skipToNext works against the populated ExoPlayer queue (does NOT log mediaItemCount == 0).
+            controller.skipToNext()
+            val skipDeadlineMs = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < skipDeadlineMs && player.currentMediaItemIndex != 2) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(
+                "Expected skipToNext to advance index from 1 to 2, lines=${AppErrorLog.logText.value.lines().filter { it.startsWith("[") }}",
+                2,
+                player.currentMediaItemIndex,
+            )
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+        }
+    }
+}

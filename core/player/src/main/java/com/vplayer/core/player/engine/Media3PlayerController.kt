@@ -11,8 +11,10 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -60,8 +62,14 @@ class Media3PlayerController @Inject constructor(
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : PlayerController {
 
+    private data class PendingControllerAction(
+        val label: String,
+        val action: (MediaController) -> Unit,
+    )
+
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private val pendingActions = ArrayDeque<PendingControllerAction>()
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var positionTickerJob: Job? = null
@@ -96,10 +104,50 @@ class Media3PlayerController @Inject constructor(
         override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
             syncFromController()
         }
+
+        override fun onDisconnected(controller: MediaController) {
+            AppErrorLog.warn("MediaController.onDisconnected", "MediaController disconnected from PlaybackService")
+            controller.removeListener(playerListener)
+            if (mediaController === controller) {
+                mediaController = null
+            }
+            controllerFuture = null
+            stopPositionTicker()
+        }
+
+        override fun onError(controller: MediaController, sessionError: SessionError) {
+            AppErrorLog.record(
+                tag = "MediaController.onSessionError",
+                message = "code=${sessionError.code} msg=${sessionError.message}",
+            )
+            _uiState.update { state ->
+                if (state.errorMessage == null) {
+                    state.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = sessionError.message,
+                        errorCode = PlaybackErrorCode.GENERIC,
+                    )
+                } else {
+                    state
+                }
+            }
+        }
     }
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) = syncFromController()
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                val controller = mediaController
+                AppErrorLog.info(
+                    tag = "MediaController.timeline",
+                    message = "Playlist updated: mediaItemCount=${controller?.mediaItemCount ?: 0} index=${controller?.currentMediaItemIndex ?: -1}",
+                )
+            }
+            syncFromController()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 _uiState.update { it.copy(errorMessage = null, errorCode = null) }
@@ -164,7 +212,12 @@ class Media3PlayerController @Inject constructor(
             )
         }
 
-        withControllerOnMain { controller ->
+        AppErrorLog.info(
+            tag = "MediaController.playTrack",
+            message = "Selected trackId=${track.id} startIndex=$startIndex queueSize=${effectiveQueue.size} resumeMs=$resumeStartPositionMs uri=${track.contentUri}",
+        )
+
+        withControllerOnMain("playTrack(id=${track.id}, idx=$startIndex, size=${effectiveQueue.size})") { controller ->
             val desiredShuffle = _uiState.value.isShuffleEnabled
             if (controller.shuffleModeEnabled != desiredShuffle) {
                 controller.shuffleModeEnabled = desiredShuffle
@@ -177,9 +230,17 @@ class Media3PlayerController @Inject constructor(
             }
             try {
                 val items = effectiveQueue.map { it.toMediaItem() }
+                AppErrorLog.info(
+                    tag = "MediaController.playTrack",
+                    message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndex, posMs=$resumeStartPositionMs) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
+                )
                 controller.setMediaItems(items, startIndex, resumeStartPositionMs)
                 controller.prepare()
                 controller.play()
+                AppErrorLog.info(
+                    tag = "MediaController.playTrack",
+                    message = "Dispatched setMediaItems + prepare + play; controller.mediaItemCount=${controller.mediaItemCount} state=${controller.playbackState}",
+                )
             } catch (t: Throwable) {
                 AppErrorLog.record(
                     tag = "MediaController.playTrack",
@@ -200,12 +261,16 @@ class Media3PlayerController @Inject constructor(
                 )
                 controller.prepare()
                 controller.play()
+                AppErrorLog.info(
+                    tag = "MediaController.playTrack",
+                    message = "Dispatched windowed setMediaItems(count=${windowed.size}, start=$adjustedStart); controller.mediaItemCount=${controller.mediaItemCount}",
+                )
             }
         }
     }
 
     override fun togglePlayPause() {
-        withControllerOnMain { controller ->
+        withControllerOnMain("togglePlayPause") { controller ->
             if (controller.isPlaying) {
                 controller.pause()
             } else {
@@ -217,11 +282,17 @@ class Media3PlayerController @Inject constructor(
                             if (fallbackTrack != null) {
                                 val effectiveQueue = if (fallbackQueue.isEmpty()) listOf(fallbackTrack) else fallbackQueue
                                 val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                                AppErrorLog.info(
+                                    tag = "MediaController.togglePlayPause",
+                                    message = "Restoring ${effectiveQueue.size} items from IDLE state at startIdx=$startIdx",
+                                )
                                 controller.setMediaItems(
                                     effectiveQueue.map { it.toMediaItem() },
                                     startIdx,
                                     _uiState.value.positionMs.coerceAtLeast(0L),
                                 )
+                            } else {
+                                AppErrorLog.warn("MediaController.togglePlayPause", "Ignored: STATE_IDLE with empty queue")
                             }
                         }
                         controller.prepare()
@@ -239,7 +310,7 @@ class Media3PlayerController @Inject constructor(
     }
 
     override fun seekTo(positionMs: Long) {
-        withControllerOnMain { controller ->
+        withControllerOnMain("seekTo($positionMs)") { controller ->
             val maxDuration = controller.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                 ?: _uiState.value.durationMs
             val clamped = if (maxDuration > 0L) {
@@ -270,9 +341,20 @@ class Media3PlayerController @Inject constructor(
     override fun seekBackward15s() = seekBackward()
 
     override fun skipToNext() {
-        withControllerOnMain { controller ->
+        withControllerOnMain("skipToNext") { controller ->
             if (controller.mediaItemCount == 0) {
                 AppErrorLog.warn("MediaController.skipToNext", "Ignored: mediaItemCount == 0")
+                return@withControllerOnMain
+            }
+            if (controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
+                AppErrorLog.info(
+                    tag = "MediaController.skipToNext",
+                    message = "Dispatching seekToNextMediaItem (count=${controller.mediaItemCount}, index=${controller.currentMediaItemIndex})",
+                )
+                controller.seekToNextMediaItem()
+                if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+                if (!controller.isPlaying) controller.play()
+                syncFromController()
                 return@withControllerOnMain
             }
             val command = SessionCommand(PlaybackService.COMMAND_SKIP_NEXT, Bundle.EMPTY)
@@ -313,9 +395,19 @@ class Media3PlayerController @Inject constructor(
     }
 
     override fun skipToPrevious() {
-        withControllerOnMain { controller ->
+        withControllerOnMain("skipToPrevious") { controller ->
             if (controller.mediaItemCount == 0) {
                 AppErrorLog.warn("MediaController.skipToPrevious", "Ignored: mediaItemCount == 0")
+                return@withControllerOnMain
+            }
+            if (controller.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
+                AppErrorLog.info(
+                    tag = "MediaController.skipToPrevious",
+                    message = "Dispatching seekToPreviousMediaItem (count=${controller.mediaItemCount}, index=${controller.currentMediaItemIndex})",
+                )
+                controller.seekToPreviousMediaItem()
+                if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+                syncFromController()
                 return@withControllerOnMain
             }
             val command = SessionCommand(PlaybackService.COMMAND_SKIP_PREVIOUS, Bundle.EMPTY)
@@ -358,7 +450,7 @@ class Media3PlayerController @Inject constructor(
 
     override fun setRepeatMode(mode: RepeatModeState) {
         _uiState.update { it.copy(repeatMode = mode) }
-        withControllerOnMain { controller ->
+        withControllerOnMain("setRepeatMode($mode)") { controller ->
             controller.repeatMode = mode.toMedia3RepeatMode()
             syncFromController()
         }
@@ -367,7 +459,7 @@ class Media3PlayerController @Inject constructor(
     override fun setTrackRepeatCount(count: Int) {
         val normalized = TrackRepeatController.normalize(count)
         _uiState.update { it.copy(trackRepeatCount = normalized) }
-        withControllerOnMain { controller ->
+        withControllerOnMain("setTrackRepeatCount($normalized)") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_SET_REPEAT_COUNT, Bundle.EMPTY)
             val args = Bundle().apply { putInt(PlaybackService.EXTRA_REPEAT_COUNT, normalized) }
             if (controller.isSessionCommandAvailable(command)) {
@@ -389,7 +481,7 @@ class Media3PlayerController @Inject constructor(
         val temp = TrackRepeatController(_uiState.value.trackRepeatCount)
         val next = temp.increment()
         _uiState.update { it.copy(trackRepeatCount = next) }
-        withControllerOnMain { controller ->
+        withControllerOnMain("incrementTrackRepeatCount") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_INCREMENT_REPEAT_COUNT, Bundle.EMPTY)
             if (controller.isSessionCommandAvailable(command)) {
                 sendCustomCommandChecked(controller, command, Bundle.EMPTY)
@@ -403,7 +495,7 @@ class Media3PlayerController @Inject constructor(
         val temp = TrackRepeatController(_uiState.value.trackRepeatCount)
         val next = temp.decrement()
         _uiState.update { it.copy(trackRepeatCount = next) }
-        withControllerOnMain { controller ->
+        withControllerOnMain("decrementTrackRepeatCount") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_DECREMENT_REPEAT_COUNT, Bundle.EMPTY)
             if (controller.isSessionCommandAvailable(command)) {
                 sendCustomCommandChecked(controller, command, Bundle.EMPTY)
@@ -417,7 +509,7 @@ class Media3PlayerController @Inject constructor(
         val temp = TrackRepeatController(_uiState.value.trackRepeatCount)
         val next = temp.cycleNotificationRepeat()
         _uiState.update { it.copy(trackRepeatCount = next) }
-        withControllerOnMain { controller ->
+        withControllerOnMain("cycleTrackRepeatCount") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY)
             if (controller.isSessionCommandAvailable(command)) {
                 sendCustomCommandChecked(controller, command, Bundle.EMPTY)
@@ -437,7 +529,7 @@ class Media3PlayerController @Inject constructor(
         controllerScope.launch(ioDispatcher) {
             appPreferencesStore.setShuffleEnabled(enabled)
         }
-        withControllerOnMain { controller ->
+        withControllerOnMain("setShuffleEnabled($enabled)") { controller ->
             controller.shuffleModeEnabled = enabled
             syncFromController()
         }
@@ -449,7 +541,7 @@ class Media3PlayerController @Inject constructor(
         controllerScope.launch(ioDispatcher) {
             preferencesStore.savePlaybackSpeed(normalizedSpeed)
         }
-        withControllerOnMain { controller ->
+        withControllerOnMain("setPlaybackSpeed($normalizedSpeed)") { controller ->
             // Explicitly keep pitch = 1.0f so voice timbre remains natural at every speed.
             controller.setPlaybackParameters(
                 PlaybackParameters(normalizedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
@@ -473,7 +565,7 @@ class Media3PlayerController @Inject constructor(
         }
         _uiState.update { it.copy(queue = updated) }
 
-        withControllerOnMain { controller ->
+        withControllerOnMain("moveQueueItem($fromIndex->$toIndex)") { controller ->
             if (fromIndex < controller.mediaItemCount && toIndex < controller.mediaItemCount) {
                 controller.moveMediaItem(fromIndex, toIndex)
             }
@@ -500,8 +592,17 @@ class Media3PlayerController @Inject constructor(
                 errorCode = null,
             )
         }
-        withControllerOnMain { controller ->
-            if (index < controller.mediaItemCount) {
+        withControllerOnMain("playQueueIndex($index, id=${target.id})") { controller ->
+            if (controller.mediaItemCount == 0 && currentQueue.isNotEmpty()) {
+                controller.setMediaItems(
+                    currentQueue.map { it.toMediaItem() },
+                    index,
+                    0L,
+                )
+                controller.prepare()
+                controller.play()
+                syncFromController()
+            } else if (index < controller.mediaItemCount) {
                 controller.seekToDefaultPosition(index)
                 controller.prepare()
                 controller.play()
@@ -516,7 +617,7 @@ class Media3PlayerController @Inject constructor(
         val updated = currentQueue.toMutableList().apply { removeAt(index) }
         _uiState.update { it.copy(queue = updated) }
 
-        withControllerOnMain { controller ->
+        withControllerOnMain("removeQueueItem($index)") { controller ->
             if (index < controller.mediaItemCount) {
                 controller.removeMediaItem(index)
             }
@@ -534,10 +635,11 @@ class Media3PlayerController @Inject constructor(
     }
 
     override fun attachVideoPlayerSink(onPlayerReady: (Player?) -> Unit) {
-        if (mediaController != null) {
-            onPlayerReady(mediaController)
+        val existing = mediaController
+        if (existing != null && existing.isConnected) {
+            onPlayerReady(existing)
         } else {
-            withControllerOnMain { controller ->
+            withControllerOnMain("attachVideoPlayerSink") { controller ->
                 onPlayerReady(controller)
             }
         }
@@ -549,6 +651,7 @@ class Media3PlayerController @Inject constructor(
 
     override fun release() {
         stopPositionTicker()
+        pendingActions.clear()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -600,90 +703,129 @@ class Media3PlayerController @Inject constructor(
         )
     }
 
-    private fun withControllerOnMain(action: (MediaController) -> Unit) {
-        val existing = mediaController
-        if (existing != null) {
-            if (!existing.isConnected) {
-                AppErrorLog.warn("MediaController.connect", "Existing controller disconnected; reconnecting")
-                existing.removeListener(playerListener)
-                mediaController = null
-                controllerFuture?.let { MediaController.releaseFuture(it) }
-                controllerFuture = null
-            } else {
-                controllerScope.launch {
-                    runActionSafely(existing, action)
-                }
-                return
-            }
-        }
-
-        val future = controllerFuture ?: try {
-            val token = SessionToken(
-                context,
-                ComponentName(context, PlaybackService::class.java),
-            )
-            MediaController.Builder(context, token)
-                .setListener(mediaControllerListener)
-                .buildAsync()
-                .also { controllerFuture = it }
-        } catch (t: Throwable) {
-            AppErrorLog.record(
-                tag = "MediaController.buildAsync",
-                message = "Failed to initiate SessionToken/MediaController connection to PlaybackService",
-                throwable = t,
-            )
-            controllerFuture = null
-            _uiState.update {
-                it.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    errorMessage = t.localizedMessage ?: t.javaClass.simpleName,
-                    errorCode = PlaybackErrorCode.CONNECTION_FAILED,
-                )
-            }
-            return
-        }
-
-        future.addListener(
-            {
-                runCatching { future.get() }.onSuccess { controller ->
-                    if (mediaController == null) {
-                        mediaController = controller
-                        controller.addListener(playerListener)
-                    }
-                    runActionSafely(controller, action)
-                    syncFromController()
-                    updatePositionTicker()
-                }.onFailure { throwable ->
-                    // Clear stale failed future so subsequent taps retry cleanly instead of failing forever.
-                    controllerFuture = null
+    private fun withControllerOnMain(
+        actionLabel: String,
+        action: (MediaController) -> Unit,
+    ) {
+        controllerScope.launch {
+            val existing = mediaController
+            if (existing != null) {
+                if (!existing.isConnected) {
+                    AppErrorLog.warn("MediaController.connect", "Existing controller disconnected before '$actionLabel'; reconnecting")
+                    existing.removeListener(playerListener)
                     mediaController = null
-                    AppErrorLog.record(
+                    controllerFuture?.let { MediaController.releaseFuture(it) }
+                    controllerFuture = null
+                } else {
+                    flushPendingActions(existing)
+                    runActionSafely(existing, actionLabel, action)
+                    return@launch
+                }
+            }
+
+            pendingActions.addLast(PendingControllerAction(actionLabel, action))
+            AppErrorLog.info(
+                tag = "MediaController.queue",
+                message = "Queued '$actionLabel' while connecting (pending=${pendingActions.size})",
+            )
+
+            if (controllerFuture == null) {
+                val future = try {
+                    AppErrorLog.info(
                         tag = "MediaController.connect",
-                        message = "MediaController failed to connect to PlaybackService",
-                        throwable = throwable,
+                        message = "Building MediaController for PlaybackService",
                     )
+                    val token = SessionToken(
+                        context,
+                        ComponentName(context, PlaybackService::class.java),
+                    )
+                    MediaController.Builder(context, token)
+                        .setListener(mediaControllerListener)
+                        .buildAsync()
+                        .also { controllerFuture = it }
+                } catch (t: Throwable) {
+                    AppErrorLog.record(
+                        tag = "MediaController.buildAsync",
+                        message = "Failed to initiate SessionToken/MediaController connection; dropped ${pendingActions.size} pending action(s)",
+                        throwable = t,
+                    )
+                    controllerFuture = null
+                    pendingActions.clear()
                     _uiState.update {
                         it.copy(
                             isPlaying = false,
                             isBuffering = false,
-                            errorMessage = throwable.localizedMessage ?: throwable.javaClass.simpleName,
+                            errorMessage = t.localizedMessage ?: t.javaClass.simpleName,
                             errorCode = PlaybackErrorCode.CONNECTION_FAILED,
                         )
                     }
+                    return@launch
                 }
-            },
-            ContextCompat.getMainExecutor(context),
-        )
+
+                future.addListener(
+                    {
+                        runCatching { future.get() }.onSuccess { controller ->
+                            AppErrorLog.info(
+                                tag = "MediaController.connect",
+                                message = "Connected to PlaybackService (isConnected=${controller.isConnected}, itemCount=${controller.mediaItemCount}, pending=${pendingActions.size})",
+                            )
+                            if (mediaController !== controller) {
+                                mediaController?.removeListener(playerListener)
+                                mediaController = controller
+                                controller.addListener(playerListener)
+                            }
+                            flushPendingActions(controller)
+                            syncFromController()
+                            updatePositionTicker()
+                        }.onFailure { throwable ->
+                            val droppedLabels = pendingActions.joinToString { it.label }
+                            pendingActions.clear()
+                            controllerFuture = null
+                            mediaController = null
+                            AppErrorLog.record(
+                                tag = "MediaController.connect",
+                                message = "MediaController failed to connect to PlaybackService; dropped=[$droppedLabels]",
+                                throwable = throwable,
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    isPlaying = false,
+                                    isBuffering = false,
+                                    errorMessage = throwable.localizedMessage ?: throwable.javaClass.simpleName,
+                                    errorCode = PlaybackErrorCode.CONNECTION_FAILED,
+                                )
+                            }
+                        }
+                    },
+                    ContextCompat.getMainExecutor(context),
+                )
+            }
+        }
     }
 
-    private fun runActionSafely(controller: MediaController, action: (MediaController) -> Unit) {
+    private fun flushPendingActions(controller: MediaController) {
+        if (pendingActions.isEmpty()) return
+        AppErrorLog.info(
+            tag = "MediaController.queue",
+            message = "Flushing ${pendingActions.size} queued action(s) in FIFO order",
+        )
+        while (pendingActions.isNotEmpty()) {
+            val next = pendingActions.removeFirst()
+            runActionSafely(controller, next.label, next.action)
+        }
+    }
+
+    private fun runActionSafely(
+        controller: MediaController,
+        actionLabel: String,
+        action: (MediaController) -> Unit,
+    ) {
         try {
             action(controller)
         } catch (t: Throwable) {
             AppErrorLog.record(
                 tag = "MediaController.action",
-                message = "Exception executing controller action",
+                message = "Exception executing '$actionLabel'",
                 throwable = t,
             )
             _uiState.update {
@@ -799,19 +941,33 @@ class Media3PlayerController @Inject constructor(
     }
 
     private fun MediaTrack.toMediaItem(): MediaItem {
+        if (contentUri.isBlank()) {
+            AppErrorLog.record(
+                tag = "MediaController.toMediaItem",
+                message = "Blank contentUri for trackId=$id title=$title",
+            )
+        }
+        val uri = runCatching { Uri.parse(contentUri) }.getOrDefault(Uri.EMPTY)
+        val extras = Bundle().apply {
+            putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
+            if (mediaType != MediaType.AUDIO) {
+                putString(PlaybackService.EXTRA_MEDIA_TYPE, mediaType.name)
+            }
+        }
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
             .setArtworkUri(albumArtUri?.let { runCatching { Uri.parse(it) }.getOrNull() })
-        if (mediaType != MediaType.AUDIO) {
-            metadataBuilder.setExtras(
-                Bundle().apply { putString(PlaybackService.EXTRA_MEDIA_TYPE, mediaType.name) },
-            )
-        }
+            .setExtras(extras)
         return MediaItem.Builder()
             .setMediaId(id.toString())
-            .setUri(Uri.parse(contentUri))
+            .setUri(uri)
+            .setRequestMetadata(
+                MediaItem.RequestMetadata.Builder()
+                    .setMediaUri(uri)
+                    .build(),
+            )
             .setMediaMetadata(metadataBuilder.build())
             .build()
     }

@@ -20,6 +20,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder
@@ -375,8 +376,31 @@ class PlaybackService : MediaSessionService() {
             publishWidgetSnapshotIfChanged(player)
         }
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            val player = mediaSession?.player ?: return
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                AppErrorLog.info(
+                    tag = "PlaybackService.ExoPlayer",
+                    message = "Playlist updated: mediaItemCount=${player.mediaItemCount} currentIndex=${player.currentMediaItemIndex} uri=${player.currentMediaItem?.localConfiguration?.uri}",
+                )
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = mediaSession?.player ?: return
+            val stateName = when (playbackState) {
+                Player.STATE_IDLE -> "IDLE"
+                Player.STATE_BUFFERING -> "BUFFERING"
+                Player.STATE_READY -> "READY"
+                Player.STATE_ENDED -> "ENDED"
+                else -> playbackState.toString()
+            }
+            if (playbackState != Player.STATE_BUFFERING) {
+                AppErrorLog.info(
+                    tag = "PlaybackService.ExoPlayer",
+                    message = "State=$stateName playWhenReady=${player.playWhenReady} mediaItemCount=${player.mediaItemCount} index=${player.currentMediaItemIndex}",
+                )
+            }
             if (playbackState == Player.STATE_ENDED) {
                 stopAutoSaveLoop()
                 playTimeTracker.onPlaybackStateChanged(mediaType = null, isPlaying = false)
@@ -965,12 +989,23 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val mediaSessionCallback = object : MediaSession.Callback {
+        @OptIn(UnstableApi::class)
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            val baseResult = super.onConnect(session, controller)
-            val sessionCommands = baseResult.availableSessionCommands.buildUpon()
+            val isTrustedOrSelf = controller.isTrusted || controller.packageName == packageName
+            val baseSessionCommands = if (isTrustedOrSelf) {
+                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            } else {
+                MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS
+            }
+            val basePlayerCommands = if (isTrustedOrSelf) {
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+            } else {
+                MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS
+            }
+            val sessionCommands = baseSessionCommands.buildUpon()
                 .add(SessionCommand(COMMAND_SKIP_NEXT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SKIP_PREVIOUS, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SEEK_BACK, Bundle.EMPTY))
@@ -981,10 +1016,70 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
                 .build()
+            AppErrorLog.info(
+                tag = "PlaybackService.onConnect",
+                message = "Controller connected: pkg=${controller.packageName} uid=${controller.uid} trusted=$isTrustedOrSelf canSetMedia=${basePlayerCommands.contains(Player.COMMAND_SET_MEDIA_ITEM)} canPlay=${basePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE)}",
+            )
             return MediaSession.ConnectionResult.accept(
                 sessionCommands,
-                baseResult.availablePlayerCommands,
+                basePlayerCommands,
             )
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+        ): ListenableFuture<List<MediaItem>> {
+            return try {
+                val restored = restoreMediaItemsWithUri(mediaItems, caller = "onAddMediaItems")
+                val validCount = restored.count { it.localConfiguration?.uri != null }
+                AppErrorLog.info(
+                    tag = "PlaybackService.onAddMediaItems",
+                    message = "input=${mediaItems.size} validUri=$validCount from=${controller.packageName} firstUri=${restored.firstOrNull()?.localConfiguration?.uri}",
+                )
+                Futures.immediateFuture(restored)
+            } catch (t: Throwable) {
+                AppErrorLog.record(
+                    tag = "PlaybackService.onAddMediaItems",
+                    message = "Failed restoring URIs for ${mediaItems.size} items",
+                    throwable = t,
+                )
+                Futures.immediateFailedFuture(t)
+            }
+        }
+
+        @OptIn(UnstableApi::class)
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            return try {
+                val restored = restoreMediaItemsWithUri(mediaItems, caller = "onSetMediaItems")
+                val validCount = restored.count { it.localConfiguration?.uri != null }
+                val safeStartIndex = when {
+                    restored.isEmpty() -> C.INDEX_UNSET
+                    startIndex == C.INDEX_UNSET -> C.INDEX_UNSET
+                    else -> startIndex.coerceIn(0, restored.lastIndex)
+                }
+                AppErrorLog.info(
+                    tag = "PlaybackService.onSetMediaItems",
+                    message = "input=${mediaItems.size} validUri=$validCount startIndex=$safeStartIndex posMs=$startPositionMs from=${controller.packageName} targetUri=${restored.getOrNull(safeStartIndex.coerceAtLeast(0))?.localConfiguration?.uri}",
+                )
+                Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(restored, safeStartIndex, startPositionMs),
+                )
+            } catch (t: Throwable) {
+                AppErrorLog.record(
+                    tag = "PlaybackService.onSetMediaItems",
+                    message = "Failed setting ${mediaItems.size} items at startIndex=$startIndex",
+                    throwable = t,
+                )
+                Futures.immediateFailedFuture(t)
+            }
         }
 
         override fun onCustomCommand(
@@ -1130,7 +1225,10 @@ class PlaybackService : MediaSessionService() {
         overrideRepeatMode: RepeatModeState? = null,
     ) {
         val queueSize = player.mediaItemCount
-        if (queueSize == 0) return
+        if (queueSize == 0) {
+            AppErrorLog.warn("PlaybackService.skipNext", "Ignored: ExoPlayer mediaItemCount == 0")
+            return
+        }
         val repeatMode = overrideRepeatMode ?: when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
             Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
@@ -1161,6 +1259,10 @@ class PlaybackService : MediaSessionService() {
             firstIndexInOrder = firstInOrder,
         )
         if (decision is TransportNavigationAction.SeekToIndex) {
+            AppErrorLog.info(
+                tag = "PlaybackService.skipNext",
+                message = "Advancing from index=${player.currentMediaItemIndex} to index=${decision.index} (count=$queueSize)",
+            )
             recordSkipIfEarly(activeTrackId, player.currentPosition)
             resetTrackRepeatAndSync(player)
             player.seekToDefaultPosition(decision.index)
@@ -1175,7 +1277,10 @@ class PlaybackService : MediaSessionService() {
         overrideRepeatMode: RepeatModeState? = null,
     ) {
         val queueSize = player.mediaItemCount
-        if (queueSize == 0) return
+        if (queueSize == 0) {
+            AppErrorLog.warn("PlaybackService.skipPrevious", "Ignored: ExoPlayer mediaItemCount == 0")
+            return
+        }
         val repeatMode = overrideRepeatMode ?: when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
             Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
@@ -1208,11 +1313,21 @@ class PlaybackService : MediaSessionService() {
             )
         ) {
             is TransportNavigationAction.SeekToIndex -> {
+                AppErrorLog.info(
+                    tag = "PlaybackService.skipPrevious",
+                    message = "Moving from index=${player.currentMediaItemIndex} to index=${decision.index} (count=$queueSize)",
+                )
                 recordSkipIfEarly(activeTrackId, player.currentPosition)
                 resetTrackRepeatAndSync(player)
                 player.seekToDefaultPosition(decision.index)
             }
-            TransportNavigationAction.RestartCurrent -> player.seekTo(0L)
+            TransportNavigationAction.RestartCurrent -> {
+                AppErrorLog.info(
+                    tag = "PlaybackService.skipPrevious",
+                    message = "Restarting current track index=${player.currentMediaItemIndex} (posMs=${player.currentPosition})",
+                )
+                player.seekTo(0L)
+            }
             TransportNavigationAction.None -> return
         }
     }
@@ -1220,6 +1335,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val AUTO_SAVE_INTERVAL_MS: Long = 5_000L
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
+        const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_REPEAT_COUNT: String = "com.vplayer.extra.REPEAT_COUNT"
         const val EXTRA_SHUFFLE_ORDER: String = "com.vplayer.extra.SHUFFLE_ORDER"
         private const val MAX_EXTRAS_SHUFFLE_ORDER_SIZE: Int = 10_000
@@ -1234,6 +1350,43 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_TOGGLE_SHUFFLE: String = "com.vplayer.command.TOGGLE_SHUFFLE"
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
+
+        /**
+         * MediaController strips [MediaItem.localConfiguration] when sending items across Binder IPC.
+         * Restores `localConfiguration.uri` from [MediaItem.RequestMetadata.mediaUri] or
+         * [EXTRA_CONTENT_URI] before handing items to ExoPlayer.
+         */
+        fun restoreMediaItemsWithUri(
+            mediaItems: List<MediaItem>,
+            caller: String = "PlaybackService",
+        ): List<MediaItem> = mediaItems.map { item ->
+            val resolvedUri = item.localConfiguration?.uri
+                ?: item.requestMetadata.mediaUri
+                ?: item.mediaMetadata.extras
+                    ?.getString(EXTRA_CONTENT_URI)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+
+            if (resolvedUri == null || resolvedUri == Uri.EMPTY) {
+                AppErrorLog.record(
+                    tag = "PlaybackService.$caller",
+                    message = "Missing URI for mediaId=${item.mediaId} title=${item.mediaMetadata.title}",
+                )
+                item
+            } else if (item.localConfiguration?.uri == resolvedUri) {
+                item
+            } else {
+                val updatedRequestMeta = if (item.requestMetadata.mediaUri == resolvedUri) {
+                    item.requestMetadata
+                } else {
+                    item.requestMetadata.buildUpon().setMediaUri(resolvedUri).build()
+                }
+                item.buildUpon()
+                    .setUri(resolvedUri)
+                    .setRequestMetadata(updatedRequestMeta)
+                    .build()
+            }
+        }
     }
 }
 
