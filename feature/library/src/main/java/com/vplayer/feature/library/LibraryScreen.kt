@@ -619,26 +619,15 @@ fun LibraryScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (livePlayerStateFlow != null) {
-                val liveState by livePlayerStateFlow.collectAsStateWithLifecycle()
-                MiniPlayerBar(
-                    playerState = liveState,
-                    showTotalDuration = showMiniPlayerTotalDuration,
-                    onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext,
-                    onOpenFullPlayer = onOpenFullPlayer,
-                )
-            } else {
-                MiniPlayerBar(
-                    playerState = playerState,
-                    showTotalDuration = showMiniPlayerTotalDuration,
-                    onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext,
-                    onOpenFullPlayer = onOpenFullPlayer,
-                )
-            }
+            LiveMiniPlayerHost(
+                fallbackState = playerState,
+                livePlayerStateFlow = livePlayerStateFlow,
+                showTotalDuration = showMiniPlayerTotalDuration,
+                onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext,
+                onOpenFullPlayer = onOpenFullPlayer,
+            )
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1473,6 +1462,38 @@ internal fun CenteredStateCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LiveMiniPlayerHost(
+    fallbackState: PlayerUiState,
+    livePlayerStateFlow: StateFlow<PlayerUiState>?,
+    showTotalDuration: Boolean,
+    onToggleTimeDisplay: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onOpenFullPlayer: () -> Unit,
+) {
+    if (livePlayerStateFlow != null) {
+        val liveState by livePlayerStateFlow.collectAsStateWithLifecycle()
+        MiniPlayerBar(
+            playerState = liveState,
+            showTotalDuration = showTotalDuration,
+            onToggleTimeDisplay = onToggleTimeDisplay,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipNext = onSkipNext,
+            onOpenFullPlayer = onOpenFullPlayer,
+        )
+    } else {
+        MiniPlayerBar(
+            playerState = fallbackState,
+            showTotalDuration = showTotalDuration,
+            onToggleTimeDisplay = onToggleTimeDisplay,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipNext = onSkipNext,
+            onOpenFullPlayer = onOpenFullPlayer,
+        )
     }
 }
 

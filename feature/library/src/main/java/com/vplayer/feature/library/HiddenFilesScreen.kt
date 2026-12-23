@@ -172,7 +172,11 @@ fun HiddenFilesScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(items = hiddenTracks, key = { it.id }) { track ->
+                        items(
+                            items = hiddenTracks,
+                            key = { it.id },
+                            contentType = { "hidden_track" },
+                        ) { track ->
                             HiddenTrackRow(
                                 track = track,
                                 onUnhide = { onUnhideTrack(track) },

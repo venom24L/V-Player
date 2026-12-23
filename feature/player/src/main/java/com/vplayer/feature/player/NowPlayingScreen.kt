@@ -19,11 +19,11 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -173,6 +174,7 @@ fun NowPlayingScreen(
     onClearLyricsError: () -> Unit = {},
     onClearError: () -> Unit = {},
     onReshuffle: () -> Unit = onToggleShuffle,
+    resetGestureKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -209,6 +211,11 @@ fun NowPlayingScreen(
     val dismissThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
     val dismissVelocityThreshold = remember(density) { with(density) { 900.dp.toPx() } }
     val dismissTravelPx = remember(density) { with(density) { 720.dp.toPx() } }
+
+    // Guarantee drag offset starts at zero on every open, including rapid close/reopen or notification launch.
+    LaunchedEffect(resetGestureKey) {
+        dismissOffsetY.snapTo(0f)
+    }
 
     val topDragGestureModifier = Modifier.pointerInput(animationsEnabled, dismissThresholdPx) {
         var velocityTracker = VelocityTracker()
@@ -265,6 +272,7 @@ fun NowPlayingScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .graphicsLayer {
                 translationY = dismissOffsetY.value.coerceAtLeast(0f)
             }
@@ -282,18 +290,12 @@ fun NowPlayingScreen(
                 .align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Pull-down-to-dismiss top area (header bar + album art)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .then(topDragGestureModifier)
-                    .testTag("np_pull_down_area"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
             // 1. Top bar: back button, album/section label in Monospace, quick menu
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(topDragGestureModifier)
+                    .testTag("np_pull_down_header"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -412,20 +414,27 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.6f))
-
-            // 2. Center: enlarged dotted-frame album art (strictly non-clickable, original colors)
-            DottedArtworkFrame(
-                artwork = displayedArtwork,
-                isPlaying = playerState.isPlaying,
-                contentDescription = track?.title ?: stringResource(DsR.string.np_cd_album_art),
+            // 2. Center: bounded dotted-frame album art sized to available slot (never overlaps header/title)
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth(0.88f)
-                    .aspectRatio(1f),
-            )
-            } // End pull-down-to-dismiss top area
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(vertical = 10.dp)
+                    .clipToBounds()
+                    .then(topDragGestureModifier)
+                    .testTag("np_pull_down_area"),
+                contentAlignment = Alignment.Center,
+            ) {
+                val artSide = minOf(maxWidth * 0.88f, maxHeight).coerceAtLeast(0.dp)
+                DottedArtworkFrame(
+                    artwork = displayedArtwork,
+                    isPlaying = playerState.isPlaying,
+                    contentDescription = track?.title ?: stringResource(DsR.string.np_cd_album_art),
+                    modifier = Modifier.size(artSide),
+                )
+            }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Track title in large Dot-Matrix font with smooth Marquee (disabled when ANIMATOR_DURATION_SCALE = 0)
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
@@ -531,7 +540,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.7f))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // 3. Progress row (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -662,7 +671,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.5f))
+            Spacer(modifier = Modifier.height(14.dp))
             DottedDivider()
             Spacer(modifier = Modifier.height(6.dp))
 

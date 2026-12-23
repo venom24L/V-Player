@@ -42,9 +42,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.util.LruCache
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.ThemeBackgroundCache
 import com.vplayer.core.designsystem.theme.VPlayerMotion
@@ -102,38 +109,78 @@ fun NothingDotGridBackground(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
+                        val widthPx = size.width.roundToInt()
+                        val heightPx = size.height.roundToInt()
                         val stepPx = dotSpacing.toPx()
-                        val diameterPx = (dotRadius.toPx() * 2f).coerceAtLeast(1f)
-                        val canvasWidth = size.width
-                        val canvasHeight = size.height
-                        val points = if (stepPx <= 0f) {
-                            emptyList()
+                        val dotRadiusPx = dotRadius.toPx().coerceAtLeast(0.5f)
+                        val cachedGrid = if (widthPx > 0 && heightPx > 0 && stepPx > 0f) {
+                            DotGridBitmapCache.getOrCreate(
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                stepPx = stepPx,
+                                dotRadiusPx = dotRadiusPx,
+                                dotArgb = resolvedDotColor.toArgb(),
+                            )
                         } else {
-                            buildList {
-                                var y = stepPx / 2f
-                                while (y < canvasHeight) {
-                                    var x = stepPx / 2f
-                                    while (x < canvasWidth) {
-                                        add(Offset(x, y))
-                                        x += stepPx
-                                    }
-                                    y += stepPx
-                                }
-                            }
+                            null
                         }
+                        val dstSize = IntSize(widthPx.coerceAtLeast(0), heightPx.coerceAtLeast(0))
                         onDrawBehind {
-                            if (points.isNotEmpty()) {
-                                drawPoints(
-                                    points = points,
-                                    pointMode = PointMode.Points,
-                                    color = resolvedDotColor,
-                                    strokeWidth = diameterPx,
-                                    cap = StrokeCap.Round,
-                                )
+                            if (cachedGrid != null && dstSize.width > 0 && dstSize.height > 0) {
+                                drawImage(image = cachedGrid, dstSize = dstSize)
                             }
                         }
                     },
             )
+        }
+    }
+}
+
+private data class DotGridKey(
+    val widthPx: Int,
+    val heightPx: Int,
+    val stepTenths: Int,
+    val radiusTenths: Int,
+    val dotArgb: Int,
+)
+
+private object DotGridBitmapCache {
+    private val cache = LruCache<DotGridKey, ImageBitmap>(4)
+
+    fun getOrCreate(
+        widthPx: Int,
+        heightPx: Int,
+        stepPx: Float,
+        dotRadiusPx: Float,
+        dotArgb: Int,
+    ): ImageBitmap {
+        val key = DotGridKey(
+            widthPx = widthPx,
+            heightPx = heightPx,
+            stepTenths = (stepPx * 10f).roundToInt(),
+            radiusTenths = (dotRadiusPx * 10f).roundToInt(),
+            dotArgb = dotArgb,
+        )
+        synchronized(cache) {
+            cache.get(key)?.let { return it }
+            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = dotArgb
+            }
+            var y = stepPx / 2f
+            while (y < heightPx) {
+                var x = stepPx / 2f
+                while (x < widthPx) {
+                    canvas.drawCircle(x, y, dotRadiusPx, paint)
+                    x += stepPx
+                }
+                y += stepPx
+            }
+            val imageBitmap = bitmap.asImageBitmap()
+            cache.put(key, imageBitmap)
+            return imageBitmap
         }
     }
 }

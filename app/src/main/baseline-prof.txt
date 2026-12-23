@@ -1,0 +1,23 @@
+# Starter Baseline Profile for V-Player hot startup, library scrolling, and player transitions.
+# Note: Static profile rules (no emulator/macrobenchmark available in this build container).
+Lcom/example/VPlayerApplication;
+HSPLcom/example/VPlayerApplication;-><init>()V
+HSPLcom/example/VPlayerApplication;->onCreate()V
+Lcom/example/MainActivity;
+HSPLcom/example/MainActivity;-><init>()V
+HSPLcom/example/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/vplayer/feature/library/LibraryViewModel;
+Lcom/vplayer/feature/library/LibraryScreenKt;
+Lcom/vplayer/feature/library/LibraryComponentsKt;
+Lcom/vplayer/feature/library/LibraryCollectionsKt;
+Lcom/vplayer/feature/library/ElevatorFastScrollerKt;
+Lcom/vplayer/feature/player/PlayerViewModel;
+Lcom/vplayer/feature/player/NowPlayingScreenKt;
+Lcom/vplayer/core/designsystem/components/VinylArtworkBitmapCache;
+Lcom/vplayer/core/designsystem/components/VinylArtworkPlaceholderKt;
+Lcom/vplayer/core/designsystem/components/DotGridBitmapCache;
+Lcom/vplayer/core/designsystem/components/NothingComponentsKt;
+Lcom/vplayer/core/designsystem/components/ComponentsKt;
+Lcom/vplayer/core/player/service/PlaybackService;
+HSPLcom/vplayer/core/player/service/PlaybackService;->onCreate()V
+Lcom/vplayer/core/data/local/mediastore/IncrementalLibrarySync;

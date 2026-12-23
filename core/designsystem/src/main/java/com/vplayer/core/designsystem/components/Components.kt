@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -39,8 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,28 +81,42 @@ fun DottedDivider(
     dotDiameter: Dp = 2.dp,
     dotSpacing: Dp = 6.dp,
 ) {
-    Canvas(
+    Spacer(
         modifier = modifier
             .fillMaxWidth()
             .height(dotDiameter.coerceAtLeast(2.dp))
+            .drawWithCache {
+                val diameterPx = dotDiameter.toPx()
+                val radiusPx = diameterPx / 2f
+                val stepPx = diameterPx + dotSpacing.toPx()
+                val widthPx = size.width
+                val heightPx = size.height
+                val points = if (stepPx <= 0f || widthPx <= 0f) {
+                    emptyList()
+                } else {
+                    val centerY = heightPx / 2f
+                    buildList {
+                        var x = radiusPx
+                        while (x <= widthPx - radiusPx) {
+                            add(Offset(x = x, y = centerY))
+                            x += stepPx
+                        }
+                    }
+                }
+                onDrawBehind {
+                    if (points.isNotEmpty()) {
+                        drawPoints(
+                            points = points,
+                            pointMode = PointMode.Points,
+                            color = color,
+                            strokeWidth = diameterPx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
             .testTag("dotted_divider"),
-    ) {
-        val diameterPx = dotDiameter.toPx()
-        val radiusPx = diameterPx / 2f
-        val stepPx = diameterPx + dotSpacing.toPx()
-        if (stepPx <= 0f || size.width <= 0f) return@Canvas
-
-        val centerY = size.height / 2f
-        var x = radiusPx
-        while (x <= size.width - radiusPx) {
-            drawCircle(
-                color = color,
-                radius = radiusPx,
-                center = Offset(x = x, y = centerY),
-            )
-            x += stepPx
-        }
-    }
+    )
 }
 
 /**

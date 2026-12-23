@@ -90,11 +90,16 @@ class MainActivity : ComponentActivity() {
             ) {
                 val animationsEnabled = LocalAnimationsEnabled.current
                 var showFullPlayer by rememberSaveable { mutableStateOf(false) }
+                var playerOpenSessionId by rememberSaveable { mutableStateOf(0) }
                 var consumedOpenToken by rememberSaveable { mutableStateOf(0) }
+                val openFullPlayer: () -> Unit = {
+                    playerOpenSessionId++
+                    showFullPlayer = true
+                }
                 LaunchedEffect(openPlayerRequestToken) {
                     if (openPlayerRequestToken > consumedOpenToken) {
                         consumedOpenToken = openPlayerRequestToken
-                        showFullPlayer = true
+                        openFullPlayer()
                     }
                 }
                 var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -110,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     LibraryRoute(
                         viewModel = libraryViewModel,
-                        onOpenFullPlayer = { showFullPlayer = true },
+                        onOpenFullPlayer = openFullPlayer,
                         onOpenSettings = { showSettings = true },
                         onOpenLocalVideo = { uri -> activeVideoUri = uri },
                         suppressPlaybackErrorSnackbar = showFullPlayer ||
@@ -247,6 +252,7 @@ class MainActivity : ComponentActivity() {
                         PlayerRoute(
                             viewModel = playerViewModel,
                             onDismiss = { showFullPlayer = false },
+                            resetGestureKey = playerOpenSessionId,
                         )
                     }
 

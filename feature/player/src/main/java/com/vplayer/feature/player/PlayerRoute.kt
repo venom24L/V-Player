@@ -21,6 +21,7 @@ import com.vplayer.core.player.model.RepeatModeState
 fun PlayerRoute(
     viewModel: PlayerViewModel,
     onDismiss: () -> Unit,
+    resetGestureKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -95,6 +96,7 @@ fun PlayerRoute(
         onDeleteLyrics = viewModel::deleteLyrics,
         onClearLyricsError = viewModel::clearLyricsError,
         onClearError = viewModel::clearError,
+        resetGestureKey = resetGestureKey,
         modifier = modifier,
     )
 }

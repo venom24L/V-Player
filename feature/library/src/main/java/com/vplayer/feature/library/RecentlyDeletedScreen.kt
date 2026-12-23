@@ -271,7 +271,11 @@ fun RecentlyDeletedScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(items = trashedTracks, key = { it.id }) { track ->
+                        items(
+                            items = trashedTracks,
+                            key = { it.id },
+                            contentType = { "trashed_track" },
+                        ) { track ->
                             TrashedTrackRow(
                                 track = track,
                                 remainingDays = LibraryMediaActions.calculateRemainingDays(
