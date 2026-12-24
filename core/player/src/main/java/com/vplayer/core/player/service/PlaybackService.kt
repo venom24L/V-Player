@@ -728,6 +728,9 @@ class PlaybackService : MediaSessionService() {
             if (player.isPlaying) {
                 incrementPlayCountOnceForCurrentTrack()
             }
+            if (switchedToDifferentTrack) {
+                triggerNotificationUpdate()
+            }
             persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
             publishWidgetSnapshotIfChanged(player)
         }

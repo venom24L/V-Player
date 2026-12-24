@@ -6,73 +6,127 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
+import com.google.common.util.concurrent.SettableFuture
 import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Memory-bounded [BitmapLoader] producing crisp 512px per-track embedded album art for the
- * MediaStyle notification, lock screen, and Samsung One UI Now Bar.
+ * Memory-bounded, latest-request-wins [BitmapLoader] producing crisp 512px per-track embedded
+ * album art for the MediaStyle notification, lock screen, and Samsung One UI Now Bar.
  *
  * Strictly ignores MediaStore's shared `albumId` artwork URI so unrelated songs never display
- * another song's cover art. Caches by `(trackId, dateModifiedSec)` and falls back to the
- * Nothing-style [DefaultVinylArtwork] when no embedded picture exists.
+ * another song's cover art. Coalesces duplicate requests for the same active track (e.g. when both
+ * `DefaultMediaNotificationProvider` and `MediaSessionLegacyStub` request art simultaneously) and
+ * immediately cancels/skips superseded requests during rapid song switches so old tracks never
+ * block or overwrite the currently playing song's notification.
  */
 @OptIn(UnstableApi::class)
-class NotificationArtworkBitmapLoader(
-    private val context: Context,
-    private val accentArgbProvider: () -> Int = { DefaultVinylArtwork.DEFAULT_ACCENT_ARGB },
+class NotificationArtworkBitmapLoader internal constructor(
+    private val context: Context?,
+    private val accentArgbProvider: () -> Int,
+    private val executor: Executor,
+    private val managedExecutor: ExecutorService?,
+    private val artworkLoader: (EmbeddedTrackArtwork.ArtRequest, Int) -> Bitmap?,
+    private val bytesDecoder: (ByteArray, Int) -> Bitmap?,
+    private val fallbackBitmapProvider: () -> Bitmap,
+    private val removeQueuedTask: (Runnable) -> Unit = {},
 ) : BitmapLoader {
 
-    private val executor = MoreExecutors.listeningDecorator(
-        Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "vplayer-notif-art").apply { isDaemon = true }
-        },
+    constructor(
+        context: Context,
+        accentArgbProvider: () -> Int = { DefaultVinylArtwork.DEFAULT_ACCENT_ARGB },
+    ) : this(
+        context = context,
+        accentArgbProvider = accentArgbProvider,
+        executor = null,
+        managedExecutor = createDefaultExecutor(),
     )
 
-    private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_ENTRIES) {
-        override fun sizeOf(key: String, value: Bitmap): Int = 1
-    }
-
-    override fun supportsMimeType(mimeType: String): Boolean =
-        mimeType.startsWith("image/")
-
-    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
-        executor.submit(Callable {
-            decodeDownsampledBytes(data, TARGET_ART_PX)
-                ?: DefaultVinylArtwork.getOrCreateNotificationBitmap(
-                    context = context,
-                    sizePx = TARGET_ART_PX,
-                )
-        })
-
-    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> =
-        executor.submit(Callable {
-            val raw = uri.toString()
-            val embeddedRequest = EmbeddedTrackArtwork.parseUri(raw)
-            if (embeddedRequest != null) {
-                val key = embeddedRequest.cacheKey
-                cache.get(key)?.takeIf { !it.isRecycled }?.let { return@Callable it }
-                val loaded = EmbeddedTrackArtwork.loadBitmap(context, embeddedRequest, TARGET_ART_PX)
-                if (loaded != null) {
-                    cache.put(key, loaded)
-                    return@Callable loaded
-                }
-            }
+    private constructor(
+        context: Context,
+        accentArgbProvider: () -> Int,
+        executor: Executor?,
+        managedExecutor: ExecutorService,
+    ) : this(
+        context = context,
+        accentArgbProvider = accentArgbProvider,
+        executor = executor ?: managedExecutor,
+        managedExecutor = managedExecutor,
+        artworkLoader = { request, targetPx ->
+            EmbeddedTrackArtwork.loadBitmap(context, request, targetPx)
+        },
+        bytesDecoder = ::decodeDownsampledBytes,
+        fallbackBitmapProvider = {
             DefaultVinylArtwork.getOrCreateNotificationBitmap(
                 context = context,
                 sizePx = TARGET_ART_PX,
             )
-        })
+        },
+        removeQueuedTask = { runnable ->
+            (managedExecutor as? ThreadPoolExecutor)?.queue?.remove(runnable)
+        },
+    )
+
+    private data class PendingRequest(
+        val key: String,
+        val generation: Long,
+        val future: SettableFuture<Bitmap>,
+        val runnable: Runnable,
+    )
+
+    private val requestLock = Any()
+    private val latestGeneration = AtomicLong(0L)
+    private var activeRequest: PendingRequest? = null
+
+    private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    private val knownMissingArtKeys = LruCache<String, Boolean>(MAX_MISSING_CACHE_ENTRIES)
+
+    override fun supportsMimeType(mimeType: String): Boolean =
+        mimeType.startsWith("image/")
+
+    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+        if (data.isEmpty()) {
+            cancelActiveRequest()
+            return Futures.immediateFuture(fallbackBitmapProvider())
+        }
+        val key = "bytes:${data.contentHashCode()}:${data.size}"
+        return loadLatest(
+            cacheKey = key,
+            resolve = { bytesDecoder(data, TARGET_ART_PX) },
+        )
+    }
+
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        val raw = uri.toString()
+        val embeddedRequest = EmbeddedTrackArtwork.parseUri(raw)
+        if (embeddedRequest == null) {
+            cancelActiveRequest()
+            return Futures.immediateFuture(fallbackBitmapProvider())
+        }
+        return loadLatest(
+            cacheKey = embeddedRequest.cacheKey,
+            resolve = { artworkLoader(embeddedRequest, TARGET_ART_PX) },
+        )
+    }
 
     override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap> {
-        val artworkData = metadata.artworkData
+        val artworkData = metadata.artworkData?.takeIf { it.isNotEmpty() }
         val extras = metadata.extras
         val trackId = extras?.getLong(PlaybackService.EXTRA_TRACK_ID, -1L) ?: -1L
         val dateModifiedSec = extras?.getLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L
@@ -89,72 +143,223 @@ class NotificationArtworkBitmapLoader(
             }
 
         if (artworkData == null && embeddedRequest == null) {
-            return Futures.immediateFuture(
-                DefaultVinylArtwork.getOrCreateNotificationBitmap(
-                    context = context,
-                    sizePx = TARGET_ART_PX,
-                ),
-            )
+            cancelActiveRequest()
+            return Futures.immediateFuture(fallbackBitmapProvider())
         }
 
         val cacheKey = embeddedRequest?.cacheKey
             ?: "bytes:${artworkData.contentHashCode()}:${artworkData?.size ?: 0}"
-        cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { cached ->
+
+        return loadLatest(
+            cacheKey = cacheKey,
+            resolve = {
+                var bitmap: Bitmap? = null
+                if (artworkData != null) {
+                    bitmap = bytesDecoder(artworkData, TARGET_ART_PX)
+                }
+                if (bitmap == null && embeddedRequest != null) {
+                    bitmap = artworkLoader(embeddedRequest, TARGET_ART_PX)
+                }
+                bitmap
+            },
+        )
+    }
+
+    private fun loadLatest(
+        cacheKey: String,
+        resolve: () -> Bitmap?,
+    ): ListenableFuture<Bitmap> {
+        getCachedBitmap(cacheKey)?.let { cached ->
+            cancelActiveRequest()
             return Futures.immediateFuture(cached)
         }
+        if (knownMissingArtKeys.get(cacheKey) == true) {
+            cancelActiveRequest()
+            return Futures.immediateFuture(fallbackBitmapProvider())
+        }
 
-        return executor.submit(Callable {
-            cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@Callable it }
+        val pendingToSubmit: PendingRequest
+        synchronized(requestLock) {
+            val current = activeRequest
+            if (current != null && current.key == cacheKey && !current.future.isDone) {
+                // Coalesce concurrent requests for the exact same active track.
+                return current.future
+            }
 
-            var bitmap: Bitmap? = null
-            if (artworkData != null && artworkData.isNotEmpty()) {
-                bitmap = decodeDownsampledBytes(artworkData, TARGET_ART_PX)
+            if (current != null) {
+                removeQueuedTask(current.runnable)
+                current.future.cancel(false)
+                activeRequest = null
             }
-            if (bitmap == null && embeddedRequest != null) {
-                bitmap = EmbeddedTrackArtwork.loadBitmap(context, embeddedRequest, TARGET_ART_PX)
+
+            val generation = latestGeneration.incrementAndGet()
+            val future = SettableFuture.create<Bitmap>()
+            lateinit var runnable: Runnable
+            runnable = Runnable {
+                if (generation != latestGeneration.get() || future.isCancelled) {
+                    return@Runnable
+                }
+
+                getCachedBitmap(cacheKey)?.let { cached ->
+                    completeIfCurrent(generation, future, cached)
+                    return@Runnable
+                }
+                if (knownMissingArtKeys.get(cacheKey) == true) {
+                    completeIfCurrent(generation, future, fallbackBitmapProvider())
+                    return@Runnable
+                }
+
+                val decoded = try {
+                    resolve()
+                } catch (t: Throwable) {
+                    if (generation != latestGeneration.get() || future.isCancelled) {
+                        return@Runnable
+                    }
+                    null
+                }
+
+                if (decoded != null && !decoded.isRecycled) {
+                    putCachedBitmap(cacheKey, decoded)
+                } else if (decoded == null) {
+                    knownMissingArtKeys.put(cacheKey, true)
+                }
+
+                if (generation != latestGeneration.get() || future.isCancelled) {
+                    return@Runnable
+                }
+
+                val result = decoded?.takeIf { !it.isRecycled } ?: fallbackBitmapProvider()
+                completeIfCurrent(generation, future, result)
             }
-            if (bitmap != null) {
-                cache.put(cacheKey, bitmap)
-                return@Callable bitmap
-            }
-            DefaultVinylArtwork.getOrCreateNotificationBitmap(
-                context = context,
-                sizePx = TARGET_ART_PX,
+
+            pendingToSubmit = PendingRequest(
+                key = cacheKey,
+                generation = generation,
+                future = future,
+                runnable = runnable,
             )
-        })
+            activeRequest = pendingToSubmit
+        }
+
+        try {
+            executor.execute(pendingToSubmit.runnable)
+        } catch (t: Throwable) {
+            synchronized(requestLock) {
+                if (activeRequest?.generation == pendingToSubmit.generation) {
+                    activeRequest = null
+                }
+            }
+            pendingToSubmit.future.setException(t)
+        }
+        return pendingToSubmit.future
+    }
+
+    private fun completeIfCurrent(
+        generation: Long,
+        future: SettableFuture<Bitmap>,
+        bitmap: Bitmap,
+    ) {
+        synchronized(requestLock) {
+            if (generation != latestGeneration.get() || future.isCancelled) {
+                return
+            }
+            if (activeRequest?.generation == generation) {
+                activeRequest = null
+            }
+            future.set(bitmap)
+        }
+    }
+
+    private fun cancelActiveRequest() {
+        synchronized(requestLock) {
+            latestGeneration.incrementAndGet()
+            val current = activeRequest ?: return
+            activeRequest = null
+            removeQueuedTask(current.runnable)
+            current.future.cancel(false)
+        }
+    }
+
+    private fun getCachedBitmap(key: String): Bitmap? =
+        cache.get(key)?.takeIf { !it.isRecycled }
+
+    private fun putCachedBitmap(key: String, bitmap: Bitmap) {
+        if (!bitmap.isRecycled) {
+            cache.put(key, bitmap)
+        }
     }
 
     fun release() {
-        executor.shutdownNow()
+        cancelActiveRequest()
+        managedExecutor?.shutdownNow()
         cache.evictAll()
+        knownMissingArtKeys.evictAll()
     }
 
-    private fun decodeDownsampledBytes(data: ByteArray, targetPx: Int): Bitmap? {
-        if (data.isEmpty()) return null
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(data, 0, data.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, targetPx)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return runCatching {
-            BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts)
-        }.getOrNull()
-    }
-
-    private fun computeInSampleSize(rawWidth: Int, rawHeight: Int, targetPx: Int): Int {
-        var inSampleSize = 1
-        var maxDim = maxOf(rawWidth, rawHeight)
-        while (maxDim / 2 >= targetPx) {
-            inSampleSize *= 2
-            maxDim /= 2
-        }
-        return inSampleSize.coerceAtLeast(1)
-    }
-
-    private companion object {
+    companion object {
         const val TARGET_ART_PX = 512
-        const val MAX_CACHE_ENTRIES = 4
+        const val MAX_CACHE_KB = 6 * 1024 // ~6 MB cap for low-RAM devices
+        const val MAX_MISSING_CACHE_ENTRIES = 128
+
+        @VisibleForTesting
+        fun createForTest(
+            executor: Executor,
+            artworkLoader: (EmbeddedTrackArtwork.ArtRequest, Int) -> Bitmap?,
+            bytesDecoder: (ByteArray, Int) -> Bitmap? = ::decodeDownsampledBytes,
+            fallbackBitmapProvider: () -> Bitmap,
+            removeQueuedTask: (Runnable) -> Unit = {},
+            managedExecutor: ExecutorService? = null,
+        ): NotificationArtworkBitmapLoader = NotificationArtworkBitmapLoader(
+            context = null,
+            accentArgbProvider = { DefaultVinylArtwork.DEFAULT_ACCENT_ARGB },
+            executor = executor,
+            managedExecutor = managedExecutor,
+            artworkLoader = artworkLoader,
+            bytesDecoder = bytesDecoder,
+            fallbackBitmapProvider = fallbackBitmapProvider,
+            removeQueuedTask = removeQueuedTask,
+        )
+
+        private fun createDefaultExecutor(): ThreadPoolExecutor {
+            val threadCounter = AtomicInteger(1)
+            return ThreadPoolExecutor(
+                /* corePoolSize = */ 2,
+                /* maximumPoolSize = */ 2,
+                /* keepAliveTime = */ 30L,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(),
+                { runnable ->
+                    Thread(runnable, "vplayer-notif-art-${threadCounter.getAndIncrement()}").apply {
+                        isDaemon = true
+                    }
+                },
+            ).apply {
+                allowCoreThreadTimeOut(true)
+            }
+        }
+
+        fun decodeDownsampledBytes(data: ByteArray, targetPx: Int): Bitmap? {
+            if (data.isEmpty()) return null
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, targetPx)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            return runCatching {
+                BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts)
+            }.getOrNull()
+        }
+
+        fun computeInSampleSize(rawWidth: Int, rawHeight: Int, targetPx: Int): Int {
+            var inSampleSize = 1
+            var maxDim = maxOf(rawWidth, rawHeight)
+            while (maxDim / 2 >= targetPx) {
+                inSampleSize *= 2
+                maxDim /= 2
+            }
+            return inSampleSize.coerceAtLeast(1)
+        }
     }
 }

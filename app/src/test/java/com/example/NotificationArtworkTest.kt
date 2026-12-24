@@ -64,4 +64,169 @@ class NotificationArtworkTest {
 
         loader.release()
     }
+
+    @Test
+    fun `rapid track switches cancel and skip stale artwork requests so latest track wins immediately`() {
+        val fallback = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmapD = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+
+        // Part 1: Queued stale tracks (A, B, C) are cancelled and never invoke artworkLoader when D replaces them.
+        val queued = mutableListOf<Runnable>()
+        val loadedOnQueue = mutableListOf<Long>()
+        val queuedLoader = NotificationArtworkBitmapLoader.createForTest(
+            executor = java.util.concurrent.Executor { r -> queued.add(r) },
+            artworkLoader = { req, _ ->
+                loadedOnQueue.add(req.trackId)
+                bitmapD
+            },
+            fallbackBitmapProvider = { fallback },
+            removeQueuedTask = { r -> queued.remove(r) },
+        )
+
+        val qA = queuedLoader.loadBitmapFromMetadata(metadataForTrack(1L))
+        val qB = queuedLoader.loadBitmapFromMetadata(metadataForTrack(2L))
+        val qC = queuedLoader.loadBitmapFromMetadata(metadataForTrack(3L))
+        val qD = queuedLoader.loadBitmapFromMetadata(metadataForTrack(4L))
+
+        assertTrue(qA.isCancelled)
+        assertTrue(qB.isCancelled)
+        assertTrue(qC.isCancelled)
+        assertEquals(1, queued.size)
+
+        queued.forEach { it.run() }
+        assertEquals(listOf(4L), loadedOnQueue)
+        assertSame(bitmapD, qD.get())
+        queuedLoader.release()
+
+        // Part 2: Even when track A is already blocked inside slow extraction, track D finishes immediately on the second worker thread.
+        val startedA = java.util.concurrent.CountDownLatch(1)
+        val releaseA = java.util.concurrent.CountDownLatch(1)
+        val bitmapA = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+
+        val poolLoader = NotificationArtworkBitmapLoader.createForTest(
+            executor = pool,
+            managedExecutor = pool,
+            artworkLoader = { req, _ ->
+                when (req.trackId) {
+                    1L -> {
+                        startedA.countDown()
+                        releaseA.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        bitmapA
+                    }
+                    4L -> bitmapD
+                    else -> null
+                }
+            },
+            fallbackBitmapProvider = { fallback },
+            removeQueuedTask = { runnable ->
+                (pool as java.util.concurrent.ThreadPoolExecutor).queue.remove(runnable)
+            },
+        )
+
+        val futureA = poolLoader.loadBitmapFromMetadata(metadataForTrack(1L))
+        assertTrue(startedA.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        val futureD = poolLoader.loadBitmapFromMetadata(metadataForTrack(4L))
+        assertTrue(futureA.isCancelled)
+        assertSame(bitmapD, futureD.get(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        releaseA.countDown()
+        assertTrue(futureA.isCancelled)
+        poolLoader.release()
+    }
+
+    @Test
+    fun `concurrent requests for the same active track coalesce into one decode`() {
+        val fallback = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmapD = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val queued = mutableListOf<Runnable>()
+
+        val loader = NotificationArtworkBitmapLoader.createForTest(
+            executor = java.util.concurrent.Executor { r -> queued.add(r) },
+            artworkLoader = { _, _ ->
+                calls.incrementAndGet()
+                bitmapD
+            },
+            fallbackBitmapProvider = { fallback },
+        )
+
+        val meta = metadataForTrack(42L)
+        val first = loader.loadBitmapFromMetadata(meta)
+        val second = loader.loadBitmapFromMetadata(meta)
+
+        assertSame(first, second)
+        assertEquals(1, queued.size)
+
+        queued.single().run()
+        assertEquals(1, calls.get())
+        assertSame(bitmapD, first.get())
+        assertSame(bitmapD, second.get())
+
+        loader.release()
+    }
+
+    @Test
+    fun `cache hit cancels older pending request and missing art returns fallback synchronously next time`() {
+        val fallback = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmapCached = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+        val calls = mutableListOf<Long>()
+        val queued = mutableListOf<Runnable>()
+
+        val loader = NotificationArtworkBitmapLoader.createForTest(
+            executor = java.util.concurrent.Executor { r -> queued.add(r) },
+            artworkLoader = { req, _ ->
+                calls.add(req.trackId)
+                when (req.trackId) {
+                    10L -> bitmapCached
+                    20L -> null
+                    else -> null
+                }
+            },
+            fallbackBitmapProvider = { fallback },
+        )
+
+        // Warm cache with track 10.
+        val warm = loader.loadBitmapFromMetadata(metadataForTrack(10L))
+        queued.removeAt(0).run()
+        assertSame(bitmapCached, warm.get())
+
+        // Queue track 20 (still pending), then switch back to cached track 10 -> must cancel track 20.
+        val pending20 = loader.loadBitmapFromMetadata(metadataForTrack(20L))
+        val instant10 = loader.loadBitmapFromMetadata(metadataForTrack(10L))
+        assertTrue(pending20.isCancelled)
+        assertTrue(instant10.isDone)
+        assertSame(bitmapCached, instant10.get())
+
+        // Now request track 20 and finish it as missing art; next request must return fallback synchronously.
+        val miss20 = loader.loadBitmapFromMetadata(metadataForTrack(20L))
+        queued.last().run()
+        assertSame(fallback, miss20.get())
+        val callsBeforeRepeat = calls.size
+
+        val repeatMiss20 = loader.loadBitmapFromMetadata(metadataForTrack(20L))
+        assertTrue(repeatMiss20.isDone)
+        assertSame(fallback, repeatMiss20.get())
+        assertEquals(callsBeforeRepeat, calls.size)
+
+        loader.release()
+    }
+
+    private fun metadataForTrack(trackId: Long): MediaMetadata {
+        val extras = android.os.Bundle().apply {
+            putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_TRACK_ID, trackId)
+            putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_DATE_MODIFIED_SEC, 100L)
+            putString(
+                com.vplayer.core.player.service.PlaybackService.EXTRA_CONTENT_URI,
+                "content://media/external/audio/media/$trackId",
+            )
+        }
+        return MediaMetadata.Builder()
+            .setTitle("Track $trackId")
+            .setArtist("Artist $trackId")
+            .setArtworkUri(Uri.parse("vplayer-art://$trackId?v=100&src=content%3A%2F%2Fmedia%2Fexternal%2Faudio%2Fmedia%2F$trackId"))
+            .setExtras(extras)
+            .build()
+    }
 }
