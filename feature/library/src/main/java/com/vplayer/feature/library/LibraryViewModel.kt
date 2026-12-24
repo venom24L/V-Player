@@ -78,6 +78,7 @@ class LibraryViewModel @Inject constructor(
     private val selectedAlbumKey = MutableStateFlow<String?>(null)
     private val selectedFolder = MutableStateFlow<MediaFolder?>(null)
     private val selectedPlaylistId = MutableStateFlow<Long?>(null)
+    private val isFavoritesPlaylistSelected = MutableStateFlow(false)
     private val isRefreshing = MutableStateFlow(false)
     private val syncError = MutableStateFlow<String?>(null)
 
@@ -95,6 +96,8 @@ class LibraryViewModel @Inject constructor(
     var folderDetailListState by mutableStateOf(LazyListState())
         private set
     var playlistDetailListState by mutableStateOf(LazyListState())
+        private set
+    var favoritesDetailListState by mutableStateOf(LazyListState())
         private set
     private var lastArtistDetailKey: String? = null
     private var lastAlbumDetailKey: String? = null
@@ -217,6 +220,19 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    private data class FoldersPlaylistsFavorites(
+        val folders: List<MediaFolder>,
+        val playlists: List<Playlist>,
+        val favoriteTracks: List<MediaTrack>,
+    )
+
+    private val favoriteTracksFlow = filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
+        mediaLibraryRepository.observeFavoriteTracks(
+            includeShortAudio = includeShort,
+            includeSystemHidden = includeSystemHidden,
+        )
+    }
+
     private val foldersAndPlaylists = combine(
         filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
             mediaLibraryRepository.observeFolders(
@@ -225,8 +241,13 @@ class LibraryViewModel @Inject constructor(
             )
         },
         mediaLibraryRepository.observePlaylists(),
-    ) { folders, playlists ->
-        folders to playlists
+        favoriteTracksFlow,
+    ) { folders, playlists, favoriteTracks ->
+        FoldersPlaylistsFavorites(
+            folders = folders,
+            playlists = playlists,
+            favoriteTracks = favoriteTracks,
+        )
     }
 
     private data class CoreMeta(
@@ -267,6 +288,7 @@ class LibraryViewModel @Inject constructor(
         activeFolderTracks,
         selectedPlaylistId,
         activePlaylistTracks,
+        isFavoritesPlaylistSelected,
     ) { values ->
         SelectionState(
             artistKey = values[0] as String?,
@@ -275,6 +297,7 @@ class LibraryViewModel @Inject constructor(
             folderTracks = values[3] as List<MediaTrack>,
             playlistId = values[4] as Long?,
             playlistTracks = values[5] as List<MediaTrack>,
+            favoritesSelected = values[6] as Boolean,
         )
     }
 
@@ -285,6 +308,7 @@ class LibraryViewModel @Inject constructor(
         val folderTracks: List<MediaTrack>,
         val playlistId: Long?,
         val playlistTracks: List<MediaTrack>,
+        val favoritesSelected: Boolean,
     )
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -293,7 +317,10 @@ class LibraryViewModel @Inject constructor(
         collectionDataFlow,
         foldersAndPlaylists,
         selectionFlow,
-    ) { meta, tracks, collections, (folders, playlists), selection ->
+    ) { meta, tracks, collections, bundle, selection ->
+        val folders = bundle.folders
+        val playlists = bundle.playlists
+        val favoriteTracks = bundle.favoriteTracks
         when {
             !meta.permitted && tracks.isEmpty() -> LibraryUiState.PermissionDenied
             meta.loading -> LibraryUiState.Loading
@@ -319,8 +346,10 @@ class LibraryViewModel @Inject constructor(
                     collections.albumTracksMap[it.key].orEmpty()
                 }.orEmpty()
 
-                val activePlaylist = selection.playlistId?.let { id ->
-                    playlists.firstOrNull { it.id == id }
+                val activePlaylist = if (selection.favoritesSelected) {
+                    null
+                } else {
+                    selection.playlistId?.let { id -> playlists.firstOrNull { it.id == id } }
                 }
                 val activePlaylistTracks = if (activePlaylist != null) {
                     selection.playlistTracks
@@ -337,6 +366,7 @@ class LibraryViewModel @Inject constructor(
                     albums = collections.albums,
                     folders = folders,
                     playlists = playlists,
+                    favoriteTracks = favoriteTracks,
                     selectedArtist = activeArtist,
                     artistTracks = activeArtistTracks,
                     selectedAlbum = activeAlbum,
@@ -345,6 +375,7 @@ class LibraryViewModel @Inject constructor(
                     folderTracks = selection.folderTracks,
                     selectedPlaylist = activePlaylist,
                     playlistTracks = activePlaylistTracks,
+                    isFavoritesPlaylistSelected = selection.favoritesSelected && meta.tab == LibraryTab.PLAYLISTS,
                     allAudioTracks = collections.allTracks,
                     isRefreshing = meta.refreshing,
                 )
@@ -520,7 +551,10 @@ class LibraryViewModel @Inject constructor(
         if (tab != LibraryTab.FOLDERS) selectedFolder.value = null
         if (tab != LibraryTab.ARTISTS) selectedArtistKey.value = null
         if (tab != LibraryTab.ALBUMS) selectedAlbumKey.value = null
-        if (tab != LibraryTab.PLAYLISTS) selectedPlaylistId.value = null
+        if (tab != LibraryTab.PLAYLISTS) {
+            selectedPlaylistId.value = null
+            isFavoritesPlaylistSelected.value = false
+        }
         selectedTab.value = tab
         if (!tab.isComingSoon) {
             viewModelScope.launch {
@@ -577,6 +611,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun openPlaylist(playlist: Playlist) {
+        isFavoritesPlaylistSelected.value = false
         if (lastPlaylistDetailId != playlist.id) {
             lastPlaylistDetailId = playlist.id
             playlistDetailListState = LazyListState()
@@ -586,6 +621,18 @@ class LibraryViewModel @Inject constructor(
 
     fun closePlaylist() {
         selectedPlaylistId.value = null
+    }
+
+    fun openFavoritesPlaylist() {
+        selectedPlaylistId.value = null
+        if (!isFavoritesPlaylistSelected.value) {
+            favoritesDetailListState = LazyListState()
+        }
+        isFavoritesPlaylistSelected.value = true
+    }
+
+    fun closeFavoritesPlaylist() {
+        isFavoritesPlaylistSelected.value = false
     }
 
     fun playTrack(tracks: List<MediaTrack>, startIndex: Int) {
@@ -804,6 +851,13 @@ class LibraryViewModel @Inject constructor(
     fun toggleFavorite(track: MediaTrack) {
         viewModelScope.launch {
             mediaLibraryRepository.setFavorite(track.id, !track.isFavorite)
+        }
+    }
+
+    fun setTracksFavorite(trackIds: List<Long>, isFavorite: Boolean) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            mediaLibraryRepository.setFavorites(trackIds, isFavorite)
         }
     }
 

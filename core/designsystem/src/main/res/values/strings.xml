@@ -480,4 +480,18 @@
     <string name="confirm_clear_error_log_title">مسح سجل الأخطاء؟</string>
     <string name="confirm_clear_error_log_msg">سيتم حذف جميع الأخطاء المسجلة في التطبيق ولا يمكن التراجع.</string>
     <string name="lyrics_delete_dialog_message_track">سيتم حذف الكلمات المحفوظة لمقطع «%1$s» فقط.</string>
+
+    <!-- Dedicated Favorites Playlist & Now Playing Time Toggle -->
+    <string name="favorites_playlist_title">المفضلة</string>
+    <string name="favorites_playlist_subtitle">قائمة مخصصة لأغانيك المفضلة</string>
+    <string name="favorites_playlist_badge">مخصصة</string>
+    <string name="favorites_playlist_empty_title">لا توجد أغاني مفضلة بعد</string>
+    <string name="favorites_playlist_empty_subtitle">أضف أغاني من المشغل أو اضغط «إضافة من المكتبة» لجمع مفضلاتك هنا.</string>
+    <string name="favorites_cd_back">العودة إلى قوائم التشغيل</string>
+    <string name="favorites_cd_remove_track">إزالة %1$s من المفضلة</string>
+    <string name="favorites_msg_added_one">تمت الإضافة إلى قائمة المفضلة</string>
+    <string name="favorites_msg_added_many">تمت إضافة %1$d مقاطع إلى قائمة المفضلة</string>
+    <string name="favorites_msg_removed_one">تمت الإزالة من المفضلة</string>
+    <string name="favorites_msg_removed_many">تمت إزالة %1$d مقاطع من المفضلة</string>
+    <string name="np_cd_toggle_time">تبديل عرض الوقت المتبقي والمدة الأصلية</string>
 </resources>

@@ -480,4 +480,18 @@
     <string name="confirm_clear_error_log_title">Clear error log?</string>
     <string name="confirm_clear_error_log_msg">All recorded error log entries on this device will be deleted.</string>
     <string name="lyrics_delete_dialog_message_track">Saved lyrics for \"%1$s\" will be deleted.</string>
+
+    <!-- Dedicated Favorites Playlist & Now Playing Time Toggle -->
+    <string name="favorites_playlist_title">Favorites</string>
+    <string name="favorites_playlist_subtitle">Dedicated playlist for your favorite songs</string>
+    <string name="favorites_playlist_badge">Dedicated</string>
+    <string name="favorites_playlist_empty_title">No favorite songs yet</string>
+    <string name="favorites_playlist_empty_subtitle">Favorite songs from the player or tap \"Add from library\" to collect them here.</string>
+    <string name="favorites_cd_back">Back to playlists</string>
+    <string name="favorites_cd_remove_track">Remove %1$s from favorites</string>
+    <string name="favorites_msg_added_one">Added to Favorites playlist</string>
+    <string name="favorites_msg_added_many">Added %1$d tracks to Favorites playlist</string>
+    <string name="favorites_msg_removed_one">Removed from Favorites</string>
+    <string name="favorites_msg_removed_many">Removed %1$d tracks from Favorites</string>
+    <string name="np_cd_toggle_time">Toggle remaining time and total duration</string>
 </resources>

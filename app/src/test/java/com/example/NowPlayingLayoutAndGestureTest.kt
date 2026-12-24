@@ -17,6 +17,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -322,5 +323,72 @@ class NowPlayingLayoutAndGestureTest {
         composeRule.onNodeWithTag("np_prev_button").performClick()
         assertTrue("Expected 1 next click, got $nextClicks", nextClicks == 1)
         assertTrue("Expected 1 prev click, got $prevClicks", prevClicks == 1)
+    }
+
+    @Test
+    fun `tapping remaining time toggles between countdown and total duration without changing track or seeking`() {
+        val track = sampleTrack(5L).copy(durationMs = 143_000L)
+        var nextClicks = 0
+        var prevClicks = 0
+        var seekCalls = 0
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                NowPlayingScreen(
+                    uiState = PlayerScreenUiState(
+                        playerState = PlayerUiState(
+                            currentTrack = track,
+                            queue = listOf(track),
+                            isPlaying = true,
+                            positionMs = 60_000L, // 01:00 elapsed, 01:23 remaining, 02:23 total
+                            durationMs = 143_000L,
+                        ),
+                    ),
+                    onDismiss = {},
+                    onSeekTo = { seekCalls++ },
+                    onSeekForward15s = {},
+                    onSeekBackward15s = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = { nextClicks++ },
+                    onSkipPrevious = { prevClicks++ },
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSelectSpeed = {},
+                    onToggleHalftone = {},
+                    onToggleFavorite = {},
+                    onShareTrack = {},
+                    onToggleEqEnabled = {},
+                    onSelectEqPreset = {},
+                    onSetEqBandLevel = { _, _ -> },
+                    onSetBassBoost = {},
+                    onStartSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onPlayQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onRemoveQueueItem = {},
+                )
+            }
+        }
+
+        // Initially displays countdown (-01:23) and elapsed (01:00), not total (02:23)
+        composeRule.onNodeWithText("01:00").assertIsDisplayed()
+        composeRule.onNodeWithText("-01:23").assertIsDisplayed()
+        composeRule.onNodeWithText("02:23").assertDoesNotExist()
+
+        // Tap once -> switches to original total duration (02:23)
+        composeRule.onNodeWithTag("np_remaining_time_toggle").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("02:23").assertIsDisplayed()
+        composeRule.onNodeWithText("-01:23").assertDoesNotExist()
+
+        // Tap again -> returns to remaining countdown (-01:23)
+        composeRule.onNodeWithTag("np_remaining_time_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("-01:23").assertIsDisplayed()
+        composeRule.onNodeWithText("02:23").assertDoesNotExist()
+
+        assertTrue("Expected zero next skips, got $nextClicks", nextClicks == 0)
+        assertTrue("Expected zero prev skips, got $prevClicks", prevClicks == 0)
+        assertTrue("Expected zero seek calls, got $seekCalls", seekCalls == 0)
     }
 }

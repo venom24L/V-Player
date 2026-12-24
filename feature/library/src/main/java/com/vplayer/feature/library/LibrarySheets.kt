@@ -22,6 +22,8 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -168,6 +170,8 @@ fun TrackActionsBottomSheet(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit = {},
+    onToggleFavorite: (() -> Unit)? = null,
+    isAllFavorite: Boolean = false,
     onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
@@ -227,6 +231,20 @@ fun TrackActionsBottomSheet(
                 },
                 testTag = "action_play_next",
             )
+            if (onToggleFavorite != null) {
+                SheetActionItem(
+                    icon = if (isAllFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = stringResource(
+                        if (isAllFavorite) DsR.string.np_menu_favorite_remove else DsR.string.np_menu_favorite_add,
+                    ),
+                    tint = if (isAllFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                    onClick = {
+                        onDismiss()
+                        onToggleFavorite()
+                    },
+                    testTag = "action_favorite",
+                )
+            }
             SheetActionItem(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                 label = stringResource(DsR.string.action_add_playlist),

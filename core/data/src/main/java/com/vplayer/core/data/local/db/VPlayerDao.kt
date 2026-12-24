@@ -409,6 +409,12 @@ interface TrackDao {
     @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id = :trackId")
     suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
 
+    @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id IN (:trackIds)")
+    suspend fun setFavorites(trackIds: List<Long>, isFavorite: Boolean)
+
+    @Query("SELECT isFavorite FROM tracks WHERE id = :trackId")
+    fun observeIsFavorite(trackId: Long): Flow<Boolean?>
+
     // -------------------------------------------------------------------------
     // Atomic metadata-preserving MediaStore / SAF synchronization
     // -------------------------------------------------------------------------

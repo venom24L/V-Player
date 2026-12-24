@@ -32,6 +32,7 @@ sealed interface LibraryUiState {
         val albums: List<MediaAlbum> = emptyList(),
         val folders: List<MediaFolder> = emptyList(),
         val playlists: List<Playlist> = emptyList(),
+        val favoriteTracks: List<MediaTrack> = emptyList(),
         val selectedArtist: MediaArtist? = null,
         val artistTracks: List<MediaTrack> = emptyList(),
         val selectedAlbum: MediaAlbum? = null,
@@ -40,6 +41,7 @@ sealed interface LibraryUiState {
         val folderTracks: List<MediaTrack> = emptyList(),
         val selectedPlaylist: Playlist? = null,
         val playlistTracks: List<MediaTrack> = emptyList(),
+        val isFavoritesPlaylistSelected: Boolean = false,
         val allAudioTracks: List<MediaTrack> = emptyList(),
         val isRefreshing: Boolean = false,
     ) : LibraryUiState

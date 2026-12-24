@@ -15,11 +15,14 @@ import com.vplayer.core.player.model.RepeatModeState
 import com.vplayer.core.player.model.SleepTimerOption
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -29,6 +32,7 @@ import javax.inject.Inject
  * MVVM ViewModel driving [NowPlayingScreen], real metadata loading, SAF-backed local LRC lyrics,
  * Equalizer, BassBoost, playback speed, sleep timer, and drag-reorderable queue.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
@@ -137,14 +141,33 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
+    private val currentTrackFavoriteFlow = playerController.uiState
+        .map { it.currentTrack?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { trackId ->
+            if (trackId == null) {
+                flowOf(false)
+            } else {
+                mediaLibraryRepository.observeIsTrackFavorite(trackId)
+            }
+        }
+
     val uiState: StateFlow<PlayerScreenUiState> = combine(
         playerController.uiState,
         equalizerManager.state,
         sleepTimerManager.state,
         extrasFlow,
-    ) { playerState, equalizerState, sleepTimerState, extras ->
+        currentTrackFavoriteFlow,
+    ) { playerState, equalizerState, sleepTimerState, extras, isCurrentFavorite ->
+        val syncedPlayerState = playerState.currentTrack?.let { current ->
+            if (current.isFavorite == isCurrentFavorite) {
+                playerState
+            } else {
+                playerState.copy(currentTrack = current.copy(isFavorite = isCurrentFavorite))
+            }
+        } ?: playerState
         PlayerScreenUiState(
-            playerState = playerState,
+            playerState = syncedPlayerState,
             equalizerState = equalizerState,
             sleepTimerState = sleepTimerState,
             audioDetails = extras.audioDetails,

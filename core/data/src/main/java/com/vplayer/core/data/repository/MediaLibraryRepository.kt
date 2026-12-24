@@ -74,6 +74,8 @@ interface MediaLibraryRepository {
         includeSystemHidden: Boolean = false,
     ): Flow<List<MediaTrack>>
 
+    fun observeIsTrackFavorite(trackId: Long): Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false)
+
     fun observeMostPlayedTracks(
         limit: Int = 50,
         mediaType: MediaType = MediaType.AUDIO,
@@ -122,6 +124,9 @@ interface MediaLibraryRepository {
         emptyMap()
     suspend fun recordPlaybackProgress(trackId: Long, positionMs: Long, incrementPlayCount: Boolean)
     suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
+    suspend fun setFavorites(trackIds: List<Long>, isFavorite: Boolean) {
+        trackIds.forEach { setFavorite(it, isFavorite) }
+    }
     suspend fun createPlaylist(name: String): Long
     suspend fun renamePlaylist(playlistId: Long, name: String)
     suspend fun deletePlaylist(playlistId: Long)
@@ -244,6 +249,11 @@ class LocalMediaLibraryRepository @Inject constructor(
     ): Flow<List<MediaTrack>> =
         trackDao.observeFavoriteTracks(mediaType.name, includeShortAudio, includeSystemHidden)
             .map { entities -> entities.map { it.toDomain() } }
+            .flowOn(ioDispatcher)
+
+    override fun observeIsTrackFavorite(trackId: Long): Flow<Boolean> =
+        trackDao.observeIsFavorite(trackId)
+            .map { it == true }
             .flowOn(ioDispatcher)
 
     override fun observeMostPlayedTracks(
@@ -693,6 +703,13 @@ class LocalMediaLibraryRepository @Inject constructor(
     override suspend fun setFavorite(trackId: Long, isFavorite: Boolean) =
         withContext(ioDispatcher) {
             trackDao.setFavorite(trackId, isFavorite)
+        }
+
+    override suspend fun setFavorites(trackIds: List<Long>, isFavorite: Boolean) =
+        withContext(ioDispatcher) {
+            trackIds.distinct().chunked(900).forEach { chunk ->
+                trackDao.setFavorites(chunk, isFavorite)
+            }
         }
 
     override suspend fun createPlaylist(name: String): Long = withContext(ioDispatcher) {

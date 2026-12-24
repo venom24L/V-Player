@@ -54,9 +54,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -65,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -184,16 +188,19 @@ fun NowPlayingScreen(
     val animationsEnabled = LocalAnimationsEnabled.current
     val playerState = uiState.playerState
     val track = playerState.currentTrack
-    val progress = if (playerState.durationMs > 0L) {
-        (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
+    val totalDurationMs = if (playerState.durationMs > 0L) playerState.durationMs else (track?.durationMs ?: 0L)
+    val progress = if (totalDurationMs > 0L) {
+        (playerState.positionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
-    val remainingMs = (playerState.durationMs - playerState.positionMs).coerceAtLeast(0L)
+    val remainingMs = (totalDurationMs - playerState.positionMs).coerceAtLeast(0L)
 
     var showQuickMenu by remember { mutableStateOf(false) }
     var showFileInfoDialog by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf<ActivePlayerSheet?>(null) }
+    var showTotalDuration by rememberSaveable { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     // Load and cache embedded cover ONCE per (trackId, dateModifiedSec); always display original colors.
     var artworkPair by remember(track?.id, track?.dateModifiedSec) { mutableStateOf<CachedArtworkPair?>(null) }
@@ -375,8 +382,21 @@ fun NowPlayingScreen(
                                 },
                                 onClick = {
                                     showQuickMenu = false
+                                    val willBeFavorite = !track.isFavorite
                                     onToggleFavorite(track)
+                                    val feedbackMsg = context.getString(
+                                        if (willBeFavorite) {
+                                            DsR.string.favorites_msg_added_one
+                                        } else {
+                                            DsR.string.favorites_msg_removed_one
+                                        },
+                                    )
+                                    dismissScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(feedbackMsg)
+                                    }
                                 },
+                                modifier = Modifier.testTag("np_menu_favorite_item"),
                             )
                             DropdownMenuItem(
                                 text = {
@@ -570,20 +590,48 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .pointerInput(Unit) { detectTapGestures {} }
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .padding(horizontal = 4.dp)
                             .testTag("np_time_labels_row"),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = formatDurationMs(playerState.positionMs),
                             style = VPlayerThemeExtras.textStyles.duration,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
-                        Text(
-                            text = "-${formatDurationMs(remainingMs)}",
-                            style = VPlayerThemeExtras.textStyles.duration,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        val rightTimeText = if (showTotalDuration) {
+                            formatDurationMs(totalDurationMs)
+                        } else {
+                            "-${formatDurationMs(remainingMs)}"
+                        }
+                        val toggleTimeCd = stringResource(DsR.string.np_cd_toggle_time)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .semantics { contentDescription = toggleTimeCd }
+                                .clickable(
+                                    role = Role.Button,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(bounded = true),
+                                    onClick = { showTotalDuration = !showTotalDuration },
+                                )
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("np_remaining_time_toggle"),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            Text(
+                                text = rightTimeText,
+                                style = VPlayerThemeExtras.textStyles.duration,
+                                color = if (showTotalDuration) {
+                                    MaterialTheme.colorScheme.onBackground
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -750,6 +798,15 @@ fun NowPlayingScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("np_snackbar_host"),
+        )
     }
 
     // Dedicated Bottom Sheets
