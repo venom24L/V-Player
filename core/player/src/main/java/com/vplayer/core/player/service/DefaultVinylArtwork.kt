@@ -1,10 +1,16 @@
 package com.vplayer.core.player.service
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Shader
 import android.util.LruCache
+import com.vplayer.core.player.R as PlayerR
 import com.vplayer.core.player.engine.AppThemePreferences
 import kotlin.math.PI
 import kotlin.math.cos
@@ -20,7 +26,7 @@ object DefaultVinylArtwork {
     const val DEFAULT_NOTIFICATION_PX: Int = 512
     const val DEFAULT_WIDGET_PX: Int = 192
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(4) {
+    private val bitmapCache = object : LruCache<String, Bitmap>(6) {
         override fun sizeOf(key: String, value: Bitmap): Int = 1
     }
 
@@ -44,11 +50,89 @@ object DefaultVinylArtwork {
     ): Bitmap {
         val safeSize = sizePx.coerceIn(64, 512)
         val key = "$accentArgb:$safeSize"
-        bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+        synchronized(bitmapCache) {
+            bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+            val bitmap = renderVinylBitmap(accentArgb = accentArgb, sizePx = safeSize)
+            bitmapCache.put(key, bitmap)
+            return bitmap
+        }
+    }
 
-        val bitmap = renderVinylBitmap(accentArgb = accentArgb, sizePx = safeSize)
-        bitmapCache.put(key, bitmap)
-        return bitmap
+    /**
+     * Loads and caches the bundled dark Nothing-style vinyl artwork for the Android media
+     * notification card, applying soft left-edge blending so notification text stays crisp.
+     */
+    fun getOrCreateNotificationBitmap(
+        context: Context,
+        sizePx: Int = DEFAULT_NOTIFICATION_PX,
+    ): Bitmap {
+        val safeSize = sizePx.coerceIn(64, 512)
+        val key = "notif_nothing_vinyl:$safeSize"
+        synchronized(bitmapCache) {
+            bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+            val bitmap = decodeNotificationVinylResource(context = context, sizePx = safeSize)
+                ?: renderVinylBitmap(accentArgb = Color.rgb(0x28, 0x28, 0x2C), sizePx = safeSize)
+            bitmapCache.put(key, bitmap)
+            return bitmap
+        }
+    }
+
+    private fun decodeNotificationVinylResource(context: Context, sizePx: Int): Bitmap? {
+        val res = context.resources
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            BitmapFactory.decodeResource(res, PlayerR.drawable.notif_default_vinyl, boundsOpts)
+        }.onFailure { return null }
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        var inSampleSize = 1
+        var maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxDim / 2 >= sizePx) {
+            inSampleSize *= 2
+            maxDim /= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize.coerceAtLeast(1)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = runCatching {
+            BitmapFactory.decodeResource(res, PlayerR.drawable.notif_default_vinyl, decodeOpts)
+        }.getOrNull() ?: return null
+
+        val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val side = minOf(decoded.width, decoded.height)
+        val cropX = (decoded.width - side) / 2
+        val cropY = (decoded.height - side) / 2
+        val srcRect = Rect(cropX, cropY, cropX + side, cropY + side)
+        val dstRect = Rect(0, 0, sizePx, sizePx)
+
+        val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(decoded, srcRect, dstRect, drawPaint)
+        if (!decoded.isRecycled) {
+            decoded.recycle()
+        }
+
+        // Soft left-edge dark blend so white notification text stays crisp over the card.
+        val f = sizePx.toFloat()
+        val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                f * 0.36f,
+                0f,
+                intArrayOf(
+                    Color.argb(115, 0x0E, 0x0E, 0x10),
+                    Color.argb(40, 0x0E, 0x0E, 0x10),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, f * 0.36f, f, blendPaint)
+        return output
     }
 
     private fun renderVinylBitmap(accentArgb: Int, sizePx: Int): Bitmap {

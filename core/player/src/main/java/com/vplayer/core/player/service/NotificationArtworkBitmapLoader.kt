@@ -25,7 +25,7 @@ import java.util.concurrent.Executors
  * Nothing-style [DefaultVinylArtwork] when no embedded picture exists.
  */
 @OptIn(UnstableApi::class)
-internal class NotificationArtworkBitmapLoader(
+class NotificationArtworkBitmapLoader(
     private val context: Context,
     private val accentArgbProvider: () -> Int = { DefaultVinylArtwork.DEFAULT_ACCENT_ARGB },
 ) : BitmapLoader {
@@ -46,8 +46,8 @@ internal class NotificationArtworkBitmapLoader(
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
         executor.submit(Callable {
             decodeDownsampledBytes(data, TARGET_ART_PX)
-                ?: DefaultVinylArtwork.getOrCreateBitmap(
-                    accentArgb = accentArgbProvider(),
+                ?: DefaultVinylArtwork.getOrCreateNotificationBitmap(
+                    context = context,
                     sizePx = TARGET_ART_PX,
                 )
         })
@@ -65,8 +65,8 @@ internal class NotificationArtworkBitmapLoader(
                     return@Callable loaded
                 }
             }
-            DefaultVinylArtwork.getOrCreateBitmap(
-                accentArgb = accentArgbProvider(),
+            DefaultVinylArtwork.getOrCreateNotificationBitmap(
+                context = context,
                 sizePx = TARGET_ART_PX,
             )
         })
@@ -90,8 +90,8 @@ internal class NotificationArtworkBitmapLoader(
 
         if (artworkData == null && embeddedRequest == null) {
             return Futures.immediateFuture(
-                DefaultVinylArtwork.getOrCreateBitmap(
-                    accentArgb = accentArgbProvider(),
+                DefaultVinylArtwork.getOrCreateNotificationBitmap(
+                    context = context,
                     sizePx = TARGET_ART_PX,
                 ),
             )
@@ -117,8 +117,8 @@ internal class NotificationArtworkBitmapLoader(
                 cache.put(cacheKey, bitmap)
                 return@Callable bitmap
             }
-            DefaultVinylArtwork.getOrCreateBitmap(
-                accentArgb = accentArgbProvider(),
+            DefaultVinylArtwork.getOrCreateNotificationBitmap(
+                context = context,
                 sizePx = TARGET_ART_PX,
             )
         })
@@ -130,6 +130,7 @@ internal class NotificationArtworkBitmapLoader(
     }
 
     private fun decodeDownsampledBytes(data: ByteArray, targetPx: Int): Bitmap? {
+        if (data.isEmpty()) return null
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, boundsOpts)
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
