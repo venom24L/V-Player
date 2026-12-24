@@ -6,7 +6,6 @@ import com.vplayer.core.data.R as DataR
 import dagger.hilt.android.qualifiers.ApplicationContext
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.provider.MediaStore
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.local.db.HiddenTrackKey
@@ -22,6 +21,7 @@ import com.vplayer.core.data.local.mediastore.AudioScanner
 import com.vplayer.core.data.local.mediastore.IncrementalAudioScanResult
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.local.mediastore.SafScanResult
+import com.vplayer.core.data.local.mediastore.TrashedAudioScanResult
 import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
@@ -102,6 +102,9 @@ interface MediaLibraryRepository {
 
     fun observeTrashedTracks(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaTrack>>
     suspend fun markTrackTrashed(trackId: Long, trashedAtMs: Long, expiresAtMs: Long?)
+    suspend fun markTrackTrashed(track: MediaTrack, trashedAtMs: Long, expiresAtMs: Long?) {
+        markTrackTrashed(track.id, trashedAtMs, expiresAtMs)
+    }
     suspend fun restoreTrashedTrack(trackId: Long)
     suspend fun deleteTrackRecord(trackId: Long)
     suspend fun refreshTrashedMetadata() {}
@@ -109,7 +112,10 @@ interface MediaLibraryRepository {
     fun observePlaylists(): Flow<List<Playlist>>
     fun observePlaylistTracks(playlistId: Long): Flow<List<MediaTrack>> = kotlinx.coroutines.flow.flowOf(emptyList())
 
-    suspend fun refreshAudioLibrary(includeShortAudio: Boolean = false): LibrarySyncResult
+    suspend fun refreshAudioLibrary(
+        includeShortAudio: Boolean = false,
+        pendingTrashIds: Set<Long> = emptySet(),
+    ): LibrarySyncResult
     suspend fun refreshSafHiddenAudio(treeUris: Set<String>): LibrarySyncResult
     suspend fun refreshCachedVideoTracks() {}
     suspend fun ensureVideoTrackAndGetLastPosition(track: MediaTrack): Long
@@ -336,6 +342,41 @@ class LocalMediaLibraryRepository @Inject constructor(
         )
     }
 
+    override suspend fun markTrackTrashed(
+        track: MediaTrack,
+        trashedAtMs: Long,
+        expiresAtMs: Long?,
+    ) = withContext(ioDispatcher) {
+        trackDao.upsertTrackAsTrashed(
+            TrackEntity(
+                id = track.id,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                folderName = track.folderName,
+                folderPath = track.folderPath,
+                duration = track.durationMs,
+                size = track.sizeBytes,
+                mimeType = track.mimeType,
+                dateAdded = track.dateAddedSec,
+                uri = track.contentUri,
+                albumArtUri = track.albumArtUri,
+                playCount = track.playCount,
+                isFavorite = track.isFavorite,
+                lastPlayedPosition = track.lastPlayedPositionMs,
+                mediaType = track.mediaType.name,
+                isHidden = track.isHidden,
+                source = track.source.name,
+                isTrashed = true,
+                trashedAtMs = trashedAtMs,
+                trashExpiresAtMs = expiresAtMs,
+                lastPlayedAtMs = track.lastPlayedAtMs,
+                skipCount = track.skipCount,
+                dateModified = track.dateModifiedSec,
+            ),
+        )
+    }
+
     override suspend fun restoreTrashedTrack(trackId: Long) = withContext(ioDispatcher) {
         trackDao.setTrashed(
             trackId = trackId,
@@ -350,49 +391,28 @@ class LocalMediaLibraryRepository @Inject constructor(
     }
 
     /**
-     * On Android 11+ (API 30+), reads [MediaStore.MediaColumns.DATE_EXPIRES] for trashed
-     * MediaStore tracks using [MediaStore.QUERY_ARG_MATCH_TRASHED] = [MediaStore.MATCH_ONLY].
-     * Never deletes rows on query failure or missing entries so user data stays safe.
+     * On Android 11+ (API 30+), queries MediaStore's Trash ([MediaStore.QUERY_ARG_MATCH_TRASHED] =
+     * [MediaStore.MATCH_ONLY]) to discover any externally trashed or previously missing trashed
+     * audio files and refresh their [MediaStore.MediaColumns.DATE_EXPIRES] retention timestamps.
+     * Never deletes existing Room rows on query failure or empty results so user data stays safe.
      */
     override suspend fun refreshTrashedMetadata(): Unit = withContext(ioDispatcher) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext
-        val trashed = trackDao.getTrashedTracksByType(MediaType.AUDIO.name)
-            .filter { it.source == MediaTrackSource.MEDIASTORE.name }
-        if (trashed.isEmpty()) return@withContext
+        val existingById = runCatching {
+            trackDao.getTracksByTypeAndSource(
+                mediaType = MediaType.AUDIO.name,
+                source = MediaTrackSource.MEDIASTORE.name,
+            )
+        }.getOrDefault(emptyList()).associateBy { it.id }
 
-        val queryArgs = Bundle().apply {
-            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
-        }
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.DATE_EXPIRES,
-        )
-        runCatching {
-            contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                queryArgs,
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
-                val expiresIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_EXPIRES)
-                if (idIdx < 0 || expiresIdx < 0) return@use
-                val expiresById = HashMap<Long, Long>()
-                while (cursor.moveToNext()) {
-                    if (cursor.isNull(idIdx) || cursor.isNull(expiresIdx)) continue
-                    val id = cursor.getLong(idIdx)
-                    val expiresSec = cursor.getLong(expiresIdx)
-                    if (expiresSec > 0L) {
-                        expiresById[id] = expiresSec * 1_000L
-                    }
-                }
-                for (track in trashed) {
-                    val updatedExpiresMs = expiresById[track.id] ?: continue
-                    if (updatedExpiresMs != track.trashExpiresAtMs) {
-                        trackDao.updateTrashExpiresAt(track.id, updatedExpiresMs)
-                    }
+        when (val trashedScan = audioScanner.scanTrashedAudioTracks(existingById = existingById)) {
+            is TrashedAudioScanResult.Success -> {
+                if (trashedScan.tracks.isNotEmpty()) {
+                    trackDao.reconcileTrashedTracks(trashedScan.tracks)
                 }
             }
+            TrashedAudioScanResult.UnsupportedOrDenied,
+            is TrashedAudioScanResult.Failure -> Unit
         }
     }
 
@@ -401,7 +421,10 @@ class LocalMediaLibraryRepository @Inject constructor(
             .map { rows -> rows.map { it.toDomain() } }
             .flowOn(ioDispatcher)
 
-    override suspend fun refreshAudioLibrary(includeShortAudio: Boolean): LibrarySyncResult =
+    override suspend fun refreshAudioLibrary(
+        includeShortAudio: Boolean,
+        pendingTrashIds: Set<Long>,
+    ): LibrarySyncResult =
         withContext(ioDispatcher) {
             val existingRows = runCatching {
                 trackDao.getTracksByTypeAndSource(
@@ -432,6 +455,13 @@ class LocalMediaLibraryRepository @Inject constructor(
 
                 is IncrementalAudioScanResult.Success -> {
                     try {
+                        val trashedScan = audioScanner.scanTrashedAudioTracks(existingById = existingById)
+                        val scannedTrashedTracks = (trashedScan as? TrashedAudioScanResult.Success)?.tracks.orEmpty()
+                        val scannedTrashedIds = scannedTrashedTracks.mapTo(HashSet(scannedTrashedTracks.size)) { it.id }
+                        val safeDeletedIds = scanResult.deletedIds.filter { deletedId ->
+                            deletedId !in scannedTrashedIds && deletedId !in pendingTrashIds
+                        }
+
                         if (scanResult.hiddenFileNameBackfills.isNotEmpty()) {
                             val keysToUpsert = scanResult.hiddenFileNameBackfills.mapNotNull { (trackId, fileName) ->
                                 val existing = existingById[trackId] ?: return@mapNotNull null
@@ -444,13 +474,16 @@ class LocalMediaLibraryRepository @Inject constructor(
                         }
                         if (scanResult.newTracks.isNotEmpty() ||
                             scanResult.updatedTracks.isNotEmpty() ||
-                            scanResult.deletedIds.isNotEmpty()
+                            safeDeletedIds.isNotEmpty()
                         ) {
                             trackDao.applyIncrementalSync(
                                 newTracks = scanResult.newTracks,
                                 updatedTracks = scanResult.updatedTracks,
-                                deletedIds = scanResult.deletedIds,
+                                deletedIds = safeDeletedIds,
                             )
+                        }
+                        if (scannedTrashedTracks.isNotEmpty()) {
+                            trackDao.reconcileTrashedTracks(scannedTrashedTracks)
                         }
                         // If a previously trashed track was restored externally via the system app,
                         // normal MediaStore queries return it again — clear isTrashed while keeping user data.
@@ -459,7 +492,10 @@ class LocalMediaLibraryRepository @Inject constructor(
                             .mapTo(HashSet()) { it.id }
                         if (trashedIds.isNotEmpty()) {
                             for (id in trashedIds) {
-                                if (id in scanResult.presentTrackIds) {
+                                if (id in scanResult.presentTrackIds &&
+                                    id !in scannedTrashedIds &&
+                                    id !in pendingTrashIds
+                                ) {
                                     trackDao.setTrashed(
                                         trackId = id,
                                         isTrashed = false,

@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,8 +85,8 @@ fun RecentlyDeletedRoute(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var pendingRestoreTrack by remember { mutableStateOf<MediaTrack?>(null) }
-    var pendingDeleteTrack by remember { mutableStateOf<MediaTrack?>(null) }
+    var pendingRestoreTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDeleteTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
     var confirmPermanentTrack by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
     var pendingInAppConfirmTrack by remember { mutableStateOf<MediaTrack?>(null) }
 
@@ -96,10 +97,10 @@ fun RecentlyDeletedRoute(
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val track = pendingRestoreTrack
-        pendingRestoreTrack = null
-        if (result.resultCode == Activity.RESULT_OK && track != null) {
-            viewModel.restoreTrashedTrack(track.id)
+        val trackId = pendingRestoreTrackId
+        pendingRestoreTrackId = null
+        if (result.resultCode == Activity.RESULT_OK && trackId != null) {
+            viewModel.restoreTrashedTrack(trackId)
             scope.launch {
                 snackbarHostState.showSnackbar(
                     context.getString(DsR.string.lib_msg_restored_from_trash),
@@ -111,10 +112,10 @@ fun RecentlyDeletedRoute(
     val permanentDeleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val track = pendingDeleteTrack
-        pendingDeleteTrack = null
-        if (result.resultCode == Activity.RESULT_OK && track != null) {
-            viewModel.deleteTrackRecord(track.id)
+        val trackId = pendingDeleteTrackId
+        pendingDeleteTrackId = null
+        if (result.resultCode == Activity.RESULT_OK && trackId != null) {
+            viewModel.deleteTrackRecord(trackId)
             scope.launch {
                 snackbarHostState.showSnackbar(
                     context.getString(DsR.string.lib_msg_deleted_permanently),
@@ -134,7 +135,7 @@ fun RecentlyDeletedRoute(
                 moveToTrash = false,
             )
             if (request != null) {
-                pendingRestoreTrack = track
+                pendingRestoreTrackId = track.id
                 restoreLauncher.launch(request)
             } else {
                 scope.launch {
@@ -160,7 +161,7 @@ fun RecentlyDeletedRoute(
                 if (support == TrashSupport.SUPPORTED) {
                     val request = LibraryMediaActions.createDeleteRequest(context, track)
                     if (request != null) {
-                        pendingDeleteTrack = track
+                        pendingDeleteTrackId = track.id
                         permanentDeleteLauncher.launch(request)
                     } else {
                         scope.launch {

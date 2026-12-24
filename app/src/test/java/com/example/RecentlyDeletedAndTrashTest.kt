@@ -1,7 +1,18 @@
 package com.example
 
+import android.Manifest
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.provider.MediaStore
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,9 +28,13 @@ import com.vplayer.core.data.local.db.PlaylistTrackCrossRef
 import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.local.db.VPlayerDatabase
 import com.vplayer.core.data.local.db.toDomain
+import com.vplayer.core.data.local.mediastore.AudioScanner
+import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
+import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MediaType
+import com.vplayer.core.data.repository.LocalMediaLibraryRepository
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
@@ -28,6 +43,7 @@ import com.vplayer.feature.library.PermanentDeleteWarningDialog
 import com.vplayer.feature.library.RecentlyDeletedScreen
 import com.vplayer.feature.library.SettingsScreen
 import com.vplayer.feature.library.TrashSupport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -39,7 +55,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -403,4 +421,280 @@ class RecentlyDeletedAndTrashTest {
         trashedAtMs = trashedAtMs,
         trashExpiresAtMs = trashExpiresAtMs,
     )
+
+    @Test
+    fun `mediastore trashed files not yet in room are discovered by refresh and sync`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+
+            val expiresSec = (System.currentTimeMillis() + 20L * LibraryMediaActions.DAY_MS) / 1_000L
+            val provider = FakeMediaStoreTrashProvider(
+                rows = mutableListOf(
+                    FakeMediaRow(
+                        id = 301L,
+                        displayName = "Active Song.mp3",
+                        title = "Active Song",
+                        artist = "Active Artist",
+                        album = "Album A",
+                        relativePath = "Music/",
+                        durationMs = 190_000L,
+                        sizeBytes = 4_200_000L,
+                        isTrashed = false,
+                        dateExpiresSec = 0L,
+                    ),
+                    FakeMediaRow(
+                        id = 302L,
+                        displayName = ".trashed-1735000000-Deleted Hit.mp3",
+                        title = ".trashed-1735000000-Deleted Hit.mp3",
+                        artist = "Trash Artist",
+                        album = "Album B",
+                        relativePath = "Music/",
+                        durationMs = 210_000L,
+                        sizeBytes = 5_100_000L,
+                        isTrashed = true,
+                        dateExpiresSec = expiresSec,
+                    ),
+                ),
+            )
+            registerFakeMediaProvider(provider)
+
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+
+            val repo = createRepository(app, db)
+            repo.refreshTrashedMetadata()
+
+            val trashedFromMetadata = repo.observeTrashedTracks(MediaType.AUDIO).first()
+            assertEquals(listOf(302L), trashedFromMetadata.map { it.id })
+            assertEquals("Deleted Hit.mp3", trashedFromMetadata.single().title)
+            assertEquals(expiresSec * 1_000L, trashedFromMetadata.single().trashExpiresAtMs)
+
+            // Subsequent full library sync must keep both active and trashed rows properly partitioned.
+            val syncResult = repo.refreshAudioLibrary()
+            assertTrue(syncResult is LibrarySyncResult.Success)
+            val active = repo.observeAudioTracks().first()
+            val trashed = repo.observeTrashedTracks(MediaType.AUDIO).first()
+            assertEquals(listOf(301L), active.map { it.id })
+            assertEquals(listOf(302L), trashed.map { it.id })
+        }
+
+    @Test
+    fun `concurrent library sync does not delete newly trashed track and preserves user metadata`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+
+            val expiresSec = (System.currentTimeMillis() + 29L * LibraryMediaActions.DAY_MS) / 1_000L
+            val provider = FakeMediaStoreTrashProvider(
+                rows = mutableListOf(
+                    FakeMediaRow(
+                        id = 401L,
+                        displayName = "My Favorite Song.mp3",
+                        title = "My Favorite Song",
+                        artist = "Fav Artist",
+                        album = "Fav Album",
+                        relativePath = "Music/",
+                        durationMs = 200_000L,
+                        sizeBytes = 3_900_000L,
+                        isTrashed = false,
+                        dateExpiresSec = 0L,
+                    ),
+                ),
+            )
+            registerFakeMediaProvider(provider)
+
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+            val repo = createRepository(app, db)
+
+            // Initial scan indexes track 401L, user favorites it and adds to a playlist.
+            repo.refreshAudioLibrary()
+            repo.setFavorite(401L, true)
+            repo.incrementPlayCount(401L)
+            val playlistId = repo.createPlaylist("Road Mix")
+            repo.addTrackToPlaylist(playlistId, 401L, 0)
+
+            // Simulate Android moving 401L to Trash BEFORE markTrackTrashed runs, while resume/observer sync fires.
+            provider.rows[0] = provider.rows[0].copy(
+                displayName = ".trashed-1735000000-My Favorite Song.mp3",
+                isTrashed = true,
+                dateExpiresSec = expiresSec,
+            )
+            repo.refreshAudioLibrary()
+
+            // Must NOT be wiped from Room; must appear in Recently Deleted with favorites & playlist intact.
+            assertTrue(repo.observeAudioTracks().first().isEmpty())
+            val trashed = repo.observeTrashedTracks(MediaType.AUDIO).first()
+            assertEquals(listOf(401L), trashed.map { it.id })
+            assertEquals("My Favorite Song", trashed.single().title)
+            assertTrue(trashed.single().isFavorite)
+            assertEquals(1, trashed.single().playCount)
+
+            // Pending trash IDs are also protected even if MediaStore query doesn't include them yet.
+            provider.rows.clear()
+            repo.deleteTrackRecord(401L)
+            val fallbackTrack = sampleTrack(
+                id = 402L,
+                contentUri = "content://media/external/audio/media/402",
+                source = MediaTrackSource.MEDIASTORE,
+            )
+            db.trackDao().insertNewTracks(listOf(
+                TrackEntity(
+                    id = 402L,
+                    title = "In-Flight Song",
+                    artist = "Artist",
+                    album = "Album",
+                    folderName = "Music",
+                    folderPath = "Music",
+                    duration = 180_000L,
+                    size = 3_000_000L,
+                    mimeType = "audio/mpeg",
+                    dateAdded = 100L,
+                    uri = fallbackTrack.contentUri,
+                    albumArtUri = null,
+                ),
+            ))
+            repo.refreshAudioLibrary(pendingTrashIds = setOf(402L))
+            assertTrue(db.trackDao().getTrackById(402L) != null)
+
+            // If a track row was somehow missing before markTrackTrashed(track, ...), upsert preserves it in Trash.
+            db.trackDao().deleteTrackById(402L)
+            repo.markTrackTrashed(
+                track = fallbackTrack,
+                trashedAtMs = 1_700_000_000_000L,
+                expiresAtMs = 1_702_000_000_000L,
+            )
+            val recoveredTrashed = repo.observeTrashedTracks(MediaType.AUDIO).first()
+            assertEquals(listOf(402L), recoveredTrashed.map { it.id })
+        }
+
+    private fun createRepository(context: Context, db: VPlayerDatabase): LocalMediaLibraryRepository {
+        val scanner = AudioScanner(
+            context = context,
+            contentResolver = context.contentResolver,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        val safScanner = SafHiddenAudioScanner(
+            context = context,
+            contentResolver = context.contentResolver,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        return LocalMediaLibraryRepository(
+            context = context,
+            trackDao = db.trackDao(),
+            playlistDao = db.playlistDao(),
+            trackLyricsDao = db.trackLyricsDao(),
+            audioScanner = scanner,
+            safHiddenAudioScanner = safScanner,
+            contentResolver = context.contentResolver,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+    }
+
+    private fun registerFakeMediaProvider(provider: FakeMediaStoreTrashProvider) {
+        val info = ProviderInfo().apply {
+            authority = MediaStore.AUTHORITY
+            exported = true
+        }
+        provider.attachInfo(ApplicationProvider.getApplicationContext(), info)
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, provider)
+    }
+
+    private data class FakeMediaRow(
+        val id: Long,
+        val displayName: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val relativePath: String,
+        val durationMs: Long,
+        val sizeBytes: Long,
+        val isTrashed: Boolean,
+        val dateExpiresSec: Long,
+    )
+
+    private class FakeMediaStoreTrashProvider(
+        val rows: MutableList<FakeMediaRow>,
+    ) : ContentProvider() {
+        override fun onCreate(): Boolean = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?,
+        ): Cursor = query(uri, projection, null, null)
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            queryArgs: Bundle?,
+            cancellationSignal: CancellationSignal?,
+        ): Cursor {
+            val matchTrashed = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_EXCLUDE)
+                ?: MediaStore.MATCH_EXCLUDE
+            val filtered = when (matchTrashed) {
+                MediaStore.MATCH_ONLY -> rows.filter { it.isTrashed }
+                MediaStore.MATCH_INCLUDE -> rows
+                else -> rows.filter { !it.isTrashed }
+            }
+            val cols = projection ?: arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.DATE_EXPIRES,
+                MediaStore.Audio.Media.IS_TRASHED,
+                MediaStore.Audio.Media.IS_MUSIC,
+                MediaStore.Audio.Media.IS_RINGTONE,
+                MediaStore.Audio.Media.IS_NOTIFICATION,
+                MediaStore.Audio.Media.IS_ALARM,
+                MediaStore.Audio.Media.RELATIVE_PATH,
+            )
+            val cursor = MatrixCursor(cols)
+            for (row in filtered) {
+                val values = Array<Any?>(cols.size) { index ->
+                    when (cols[index]) {
+                        MediaStore.Audio.Media._ID -> row.id
+                        MediaStore.Audio.Media.DISPLAY_NAME -> row.displayName
+                        MediaStore.Audio.Media.TITLE -> row.title
+                        MediaStore.Audio.Media.ARTIST -> row.artist
+                        MediaStore.Audio.Media.ALBUM -> row.album
+                        MediaStore.Audio.Media.DURATION -> row.durationMs
+                        MediaStore.Audio.Media.SIZE -> row.sizeBytes
+                        MediaStore.Audio.Media.MIME_TYPE -> "audio/mpeg"
+                        MediaStore.Audio.Media.DATE_ADDED -> 1_700_000_000L
+                        MediaStore.Audio.Media.DATE_MODIFIED -> 1_700_000_100L
+                        MediaStore.Audio.Media.DATE_EXPIRES -> row.dateExpiresSec
+                        MediaStore.Audio.Media.IS_TRASHED -> if (row.isTrashed) 1 else 0
+                        MediaStore.Audio.Media.IS_MUSIC -> 1
+                        MediaStore.Audio.Media.IS_RINGTONE -> 0
+                        MediaStore.Audio.Media.IS_NOTIFICATION -> 0
+                        MediaStore.Audio.Media.IS_ALARM -> 0
+                        MediaStore.Audio.Media.RELATIVE_PATH -> row.relativePath
+                        else -> null
+                    }
+                }
+                cursor.addRow(values)
+            }
+            return cursor
+        }
+
+        override fun getType(uri: Uri): String = "audio/mpeg"
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    }
 }

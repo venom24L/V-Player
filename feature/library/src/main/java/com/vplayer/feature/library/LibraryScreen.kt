@@ -76,6 +76,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -175,32 +176,40 @@ fun LibraryRoute(
         viewModel.onPermissionResult(granted)
     }
 
-    var pendingTrashTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var pendingTrashTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
 
     val trashLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val tracks = pendingTrashTracks
-        pendingTrashTracks = emptyList()
-        if (result.resultCode == Activity.RESULT_OK && tracks.isNotEmpty()) {
-            scope.launch {
-                val nowMs = System.currentTimeMillis()
-                tracks.forEach { track ->
-                    val expiresAtMs = LibraryMediaActions.queryTrashExpiresAtMs(context, track)
-                        ?: (nowMs + LibraryMediaActions.DEFAULT_TRASH_RETENTION_MS)
-                    viewModel.markTrackTrashed(
-                        trackId = track.id,
-                        trashedAtMs = nowMs,
-                        expiresAtMs = expiresAtMs,
-                    )
+        val viewModelPending = viewModel.consumePendingTrashTracks()
+        val fallbackIds = pendingTrashTrackIds
+        pendingTrashTrackIds = emptyList()
+        val tracks = if (viewModelPending.isNotEmpty()) {
+            viewModelPending
+        } else if (fallbackIds.isNotEmpty()) {
+            val content = uiState as? LibraryUiState.Content
+            val allTracks = (content?.allAudioTracks ?: content?.tracks).orEmpty()
+            val byId = allTracks.associateBy { it.id }
+            fallbackIds.mapNotNull { byId[it] }
+        } else {
+            emptyList()
+        }
+        if (result.resultCode == Activity.RESULT_OK) {
+            if (tracks.isNotEmpty()) {
+                viewModel.markTracksTrashedConfirmed(tracks)
+                scope.launch {
+                    val message = if (tracks.size == 1) {
+                        context.getString(DsR.string.lib_msg_moved_to_trash)
+                    } else {
+                        context.getString(DsR.string.lib_msg_moved_many_to_trash, tracks.size)
+                    }
+                    snackbarHostState.showSnackbar(message)
                 }
-                val message = if (tracks.size == 1) {
-                    context.getString(DsR.string.lib_msg_moved_to_trash)
-                } else {
-                    context.getString(DsR.string.lib_msg_moved_many_to_trash, tracks.size)
-                }
-                snackbarHostState.showSnackbar(message)
+            } else {
+                viewModel.refreshTrashedMetadata()
             }
+        } else {
+            viewModel.clearPendingTrashTracks()
         }
     }
 
@@ -418,7 +427,8 @@ fun LibraryRoute(
                         moveToTrash = true,
                     )
                     if (request != null) {
-                        pendingTrashTracks = listOf(track)
+                        pendingTrashTrackIds = listOf(track.id)
+                        viewModel.setPendingTrashTracks(listOf(track))
                         trashLauncher.launch(request)
                     } else {
                         scope.launch {
@@ -456,24 +466,29 @@ fun LibraryRoute(
                 val trashable = tracks.filter {
                     LibraryMediaActions.checkTrashSupport(it) == TrashSupport.SUPPORTED
                 }
-                if (trashable.size == tracks.size) {
+                val nonTrashable = tracks.filter {
+                    LibraryMediaActions.checkTrashSupport(it) != TrashSupport.SUPPORTED
+                }
+                if (trashable.isNotEmpty()) {
                     val request = LibraryMediaActions.createTrashRequestForTracks(
                         context = context,
                         tracks = trashable,
                         moveToTrash = true,
                     )
                     if (request != null) {
-                        pendingTrashTracks = trashable
+                        pendingTrashTrackIds = trashable.map { it.id }
+                        viewModel.setPendingTrashTracks(trashable)
                         trashLauncher.launch(request)
                     } else {
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
                         }
                     }
-                } else {
+                }
+                if (nonTrashable.isNotEmpty()) {
                     scope.launch {
                         var deletedCount = 0
-                        tracks.forEach { track ->
+                        nonTrashable.forEach { track ->
                             val trackSupport = LibraryMediaActions.checkTrashSupport(track)
                             val deleted = when (trackSupport) {
                                 TrashSupport.UNSUPPORTED_SAF -> {
@@ -488,12 +503,14 @@ fun LibraryRoute(
                                 deletedCount++
                             }
                         }
-                        val message = when {
-                            deletedCount == 0 -> context.getString(DsR.string.lib_msg_delete_failed)
-                            deletedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
-                            else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedCount)
+                        if (trashable.isEmpty()) {
+                            val message = when {
+                                deletedCount == 0 -> context.getString(DsR.string.lib_msg_delete_failed)
+                                deletedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                                else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedCount)
+                            }
+                            snackbarHostState.showSnackbar(message)
                         }
-                        snackbarHostState.showSnackbar(message)
                     }
                 }
             }
@@ -688,7 +705,9 @@ fun LibraryScreen(
             contentState?.selectedArtist != null ||
             contentState?.selectedAlbum != null ||
             contentState?.selectedPlaylist != null ||
-            isFavoritesPlaylistSelected,
+            isFavoritesPlaylistSelected ||
+            currentTab != LibraryTab.TRACKS ||
+            currentSearch.isNotBlank(),
     ) {
         when {
             selectedTrackIds.isNotEmpty() -> {
@@ -703,6 +722,8 @@ fun LibraryScreen(
             contentState?.selectedArtist != null -> onCloseArtist()
             contentState?.selectedAlbum != null -> onCloseAlbum()
             contentState?.selectedFolder != null -> onCloseFolder()
+            currentTab != LibraryTab.TRACKS -> onSelectTab(LibraryTab.TRACKS)
+            currentSearch.isNotBlank() -> onSearchQueryChange("")
         }
     }
 

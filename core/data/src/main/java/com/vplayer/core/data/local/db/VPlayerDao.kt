@@ -346,6 +346,79 @@ interface TrackDao {
     @Query("UPDATE tracks SET trashExpiresAtMs = :trashExpiresAtMs WHERE id = :trackId")
     suspend fun updateTrashExpiresAt(trackId: Long, trashExpiresAtMs: Long?)
 
+    @Query(
+        """
+        UPDATE tracks
+        SET isTrashed = 1,
+            trashedAtMs = COALESCE(trashedAtMs, :defaultTrashedAtMs),
+            trashExpiresAtMs = COALESCE(:trashExpiresAtMs, trashExpiresAtMs)
+        WHERE id = :trackId
+        """,
+    )
+    suspend fun markExistingTrashedPreservingUserData(
+        trackId: Long,
+        defaultTrashedAtMs: Long,
+        trashExpiresAtMs: Long?,
+    )
+
+    /**
+     * Reconciles MediaStore-trashed audio items into Room:
+     * - Inserts missing trashed tracks (with hidden key matching) so externally trashed or
+     *   pre-existing trashed items immediately appear in Recently Deleted.
+     * - Marks existing tracks as trashed while preserving all user metadata (favorites, playlists,
+     *   playCount, lastPlayedPosition, hidden status, and original title/fileName).
+     */
+    @Transaction
+    suspend fun reconcileTrashedTracks(
+        trashedTracks: List<TrackEntity>,
+        defaultNowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (trashedTracks.isEmpty()) return
+        val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
+        val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
+        val prepared = trashedTracks.map { track ->
+            val hiddenMatched = track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)
+            if (hiddenMatched && track.fileName.isNotBlank()) {
+                upgradedKeys.add(HiddenTrackKey.fromTrack(track))
+            }
+            track.copy(
+                isHidden = hiddenMatched,
+                isTrashed = true,
+                trashedAtMs = track.trashedAtMs ?: defaultNowMs,
+            )
+        }
+        val insertResults = insertNewTracks(prepared)
+        prepared.forEachIndexed { index, track ->
+            if (insertResults.getOrNull(index) == -1L) {
+                markExistingTrashedPreservingUserData(
+                    trackId = track.id,
+                    defaultTrashedAtMs = track.trashedAtMs ?: defaultNowMs,
+                    trashExpiresAtMs = track.trashExpiresAtMs,
+                )
+            }
+        }
+        if (upgradedKeys.isNotEmpty()) {
+            upsertHiddenTrackKeys(upgradedKeys)
+        }
+    }
+
+    /**
+     * Ensures [track] is marked trashed even if a concurrent MediaStore sync removed the row right
+     * before the system Trash result returned.
+     */
+    @Transaction
+    suspend fun upsertTrackAsTrashed(track: TrackEntity) {
+        val inserted = insertNewTracks(listOf(track))
+        if (inserted.firstOrNull() == -1L) {
+            setTrashed(
+                trackId = track.id,
+                isTrashed = true,
+                trashedAtMs = track.trashedAtMs,
+                trashExpiresAtMs = track.trashExpiresAtMs,
+            )
+        }
+    }
+
     @Query("DELETE FROM tracks WHERE id = :trackId")
     suspend fun deleteTrackById(trackId: Long)
 

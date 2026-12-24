@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.vplayer.core.data.local.mediastore.AudioScanner
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.MediaStoreChangeObserver
 import com.vplayer.core.data.logging.AppErrorLog
@@ -68,6 +69,8 @@ class LibraryViewModel @Inject constructor(
     private var refreshJob: Job? = null
     private var pendingFollowUpRefresh = false
     private var hasCompletedInitialResume = false
+    private val pendingTrashTracksLock = Any()
+    private var pendingTrashTracks: List<MediaTrack> = emptyList()
 
     private val hasPermission = MutableStateFlow(MediaPermissionHelper.hasAudioReadPermission(context))
     private val isLoading = MutableStateFlow(true)
@@ -410,10 +413,6 @@ class LibraryViewModel @Inject constructor(
                 val restoredDirection = SortDirection.entries.firstOrNull { it.name == saved.sortDirectionKey }
                     ?: SortDirection.DESC
                 sortOption.value = TrackSortOption(sortBy = restoredSortBy, direction = restoredDirection)
-                val restoredTab = LibraryTab.entries.firstOrNull { it.name == saved.selectedTabKey }
-                if (restoredTab != null && !restoredTab.isComingSoon) {
-                    selectedTab.value = restoredTab
-                }
             }
         }
         // Display Room cache immediately on launch before background incremental sync runs.
@@ -519,7 +518,12 @@ class LibraryViewModel @Inject constructor(
                     if (runInitial) isLoading.value = true else isRefreshing.value = true
                     syncError.value = null
                 }
-                when (val result = mediaLibraryRepository.refreshAudioLibrary(includeShortAudio = runIncludeShort)) {
+                when (
+                    val result = mediaLibraryRepository.refreshAudioLibrary(
+                        includeShortAudio = runIncludeShort,
+                        pendingTrashIds = currentPendingTrashIds(),
+                    )
+                ) {
                     is LibrarySyncResult.Success -> Unit
                     is LibrarySyncResult.PermissionDenied -> hasPermission.value = false
                     is LibrarySyncResult.Error -> {
@@ -913,6 +917,57 @@ class LibraryViewModel @Inject constructor(
         }
         viewModelScope.launch {
             mediaLibraryRepository.deletePlaylists(playlistIds)
+        }
+    }
+
+    fun setPendingTrashTracks(tracks: List<MediaTrack>) {
+        synchronized(pendingTrashTracksLock) {
+            pendingTrashTracks = tracks
+        }
+    }
+
+    fun consumePendingTrashTracks(): List<MediaTrack> = synchronized(pendingTrashTracksLock) {
+        val snapshot = pendingTrashTracks
+        pendingTrashTracks = emptyList()
+        snapshot
+    }
+
+    fun clearPendingTrashTracks() {
+        synchronized(pendingTrashTracksLock) {
+            pendingTrashTracks = emptyList()
+        }
+    }
+
+    private fun currentPendingTrashIds(): Set<Long> = synchronized(pendingTrashTracksLock) {
+        if (pendingTrashTracks.isEmpty()) emptySet()
+        else pendingTrashTracks.mapTo(HashSet(pendingTrashTracks.size)) { it.id }
+    }
+
+    fun markTracksTrashedConfirmed(
+        tracks: List<MediaTrack>,
+        trashedAtMs: Long = System.currentTimeMillis(),
+        defaultExpiresAtMs: Long = trashedAtMs + AudioScanner.DEFAULT_TRASH_RETENTION_MS,
+    ) {
+        if (tracks.isEmpty()) return
+        synchronized(pendingTrashTracksLock) {
+            pendingTrashTracks = (pendingTrashTracks + tracks).distinctBy { it.id }
+        }
+        viewModelScope.launch {
+            try {
+                tracks.forEach { track ->
+                    mediaLibraryRepository.markTrackTrashed(
+                        track = track,
+                        trashedAtMs = trashedAtMs,
+                        expiresAtMs = defaultExpiresAtMs,
+                    )
+                }
+            } finally {
+                synchronized(pendingTrashTracksLock) {
+                    val handledIds = tracks.mapTo(HashSet(tracks.size)) { it.id }
+                    pendingTrashTracks = pendingTrashTracks.filterNot { it.id in handledIds }
+                }
+            }
+            mediaLibraryRepository.refreshTrashedMetadata()
         }
     }
 

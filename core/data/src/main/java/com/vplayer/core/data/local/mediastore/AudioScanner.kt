@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
 import com.vplayer.core.data.R as DataR
@@ -44,6 +45,15 @@ sealed interface IncrementalAudioScanResult {
 
     data object PermissionDenied : IncrementalAudioScanResult
     data class Failure(val message: String, val cause: Throwable? = null) : IncrementalAudioScanResult
+}
+
+/**
+ * Result returned by [AudioScanner.scanTrashedAudioTracks] on Android 11+ (API 30+).
+ */
+sealed interface TrashedAudioScanResult {
+    data class Success(val tracks: List<TrackEntity>) : TrashedAudioScanResult
+    data object UnsupportedOrDenied : TrashedAudioScanResult
+    data class Failure(val message: String, val cause: Throwable? = null) : TrashedAudioScanResult
 }
 
 /**
@@ -328,6 +338,237 @@ class AudioScanner @Inject constructor(
         }
     }
 
+    /**
+     * Queries Android MediaStore's system Trash ([MediaStore.QUERY_ARG_MATCH_TRASHED] = [MediaStore.MATCH_ONLY])
+     * on Android 11+ (API 30+) so externally trashed items, pre-existing trashed items, and items
+     * trashed concurrently with an incremental library sync are all accurately surfaced.
+     */
+    suspend fun scanTrashedAudioTracks(
+        existingById: Map<Long, TrackEntity> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): TrashedAudioScanResult = withContext(ioDispatcher) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            !MediaPermissionHelper.hasAudioReadPermission(context)
+        ) {
+            return@withContext TrashedAudioScanResult.UnsupportedOrDenied
+        }
+
+        val collectionUri = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val folderColumn = MediaStore.Audio.Media.RELATIVE_PATH
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.DATE_EXPIRES,
+            MediaStore.Audio.Media.IS_TRASHED,
+            MediaStore.Audio.Media.IS_MUSIC,
+            MediaStore.Audio.Media.IS_RINGTONE,
+            MediaStore.Audio.Media.IS_NOTIFICATION,
+            MediaStore.Audio.Media.IS_ALARM,
+            folderColumn,
+        )
+        val queryArgs = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+        }
+
+        try {
+            val cursor = contentResolver.query(
+                collectionUri,
+                projection,
+                queryArgs,
+                null,
+            ) ?: return@withContext TrashedAudioScanResult.Failure(
+                message = context.getString(DataR.string.error_mediastore_unavailable),
+            )
+
+            val trashedTracks = mutableListOf<TrackEntity>()
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
+                if (idIdx < 0) {
+                    return@withContext TrashedAudioScanResult.Failure(
+                        message = context.getString(DataR.string.error_mediastore_columns_missing),
+                    )
+                }
+                val displayNameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleIdx = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistIdx = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumIdx = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val durationIdx = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val mimeTypeIdx = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val dateAddedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val dateModifiedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                val dateExpiresIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_EXPIRES)
+                val isTrashedIdx = c.getColumnIndex(MediaStore.Audio.Media.IS_TRASHED)
+                val isMusicIdx = c.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
+                val isRingtoneIdx = c.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
+                val isNotificationIdx = c.getColumnIndex(MediaStore.Audio.Media.IS_NOTIFICATION)
+                val isAlarmIdx = c.getColumnIndex(MediaStore.Audio.Media.IS_ALARM)
+                val folderColIdx = c.getColumnIndex(folderColumn)
+
+                val unknownTitle = context.getString(DataR.string.fallback_unknown_title)
+                val unknownArtist = context.getString(DataR.string.fallback_unknown_artist)
+
+                while (c.moveToNext()) {
+                    runCatching {
+                        val id = c.getLong(idIdx)
+                        if (id <= 0L) return@runCatching
+                        if (isTrashedIdx >= 0 && !c.isNull(isTrashedIdx) && c.getInt(isTrashedIdx) != 1) {
+                            return@runCatching
+                        }
+
+                        val existing = existingById[id]
+                        val duration = if (durationIdx >= 0 && !c.isNull(durationIdx)) {
+                            c.getLong(durationIdx).coerceAtLeast(0L)
+                        } else {
+                            existing?.duration ?: 0L
+                        }
+                        val isMusic = if (isMusicIdx >= 0 && !c.isNull(isMusicIdx)) c.getInt(isMusicIdx) != 0 else true
+                        val isRingtone = isRingtoneIdx >= 0 && !c.isNull(isRingtoneIdx) && c.getInt(isRingtoneIdx) != 0
+                        val isNotification = isNotificationIdx >= 0 && !c.isNull(isNotificationIdx) && c.getInt(isNotificationIdx) != 0
+                        val isAlarm = isAlarmIdx >= 0 && !c.isNull(isAlarmIdx) && c.getInt(isAlarmIdx) != 0
+                        val isUserAudio = existing != null ||
+                            isMusic ||
+                            (!isRingtone && !isNotification && !isAlarm && duration > 0L)
+                        if (!isUserAudio) return@runCatching
+
+                        val expiresSec = if (dateExpiresIdx >= 0 && !c.isNull(dateExpiresIdx)) {
+                            c.getLong(dateExpiresIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val expiresAtMs = if (expiresSec > 0L) expiresSec * 1_000L else existing?.trashExpiresAtMs
+                        val resolvedExpiresMs = expiresAtMs ?: (nowMs + DEFAULT_TRASH_RETENTION_MS)
+                        val resolvedTrashedAtMs = existing?.trashedAtMs ?: if (expiresSec > 0L) {
+                            (resolvedExpiresMs - DEFAULT_TRASH_RETENTION_MS).coerceIn(0L, nowMs)
+                        } else {
+                            nowMs
+                        }
+
+                        if (existing != null) {
+                            trashedTracks.add(
+                                existing.copy(
+                                    isTrashed = true,
+                                    trashedAtMs = resolvedTrashedAtMs,
+                                    trashExpiresAtMs = resolvedExpiresMs,
+                                ),
+                            )
+                            return@runCatching
+                        }
+
+                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                        val mimeType = sanitizeText(
+                            raw = safeString(c, mimeTypeIdx),
+                            fallback = DEFAULT_MIME_TYPE,
+                            maxLength = 64,
+                        )
+                        val dateAdded = if (dateAddedIdx >= 0 && !c.isNull(dateAddedIdx)) {
+                            c.getLong(dateAddedIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val dateModified = if (dateModifiedIdx >= 0 && !c.isNull(dateModifiedIdx)) {
+                            c.getLong(dateModifiedIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val folderPath = extractFolderPath(safeString(c, folderColIdx))
+                        val contentUriObj = ContentUris.withAppendedId(collectionUri, id)
+                        val contentUri = contentUriObj.toString()
+
+                        val cleanDisplayName = stripTrashedPrefix(
+                            sanitizeText(
+                                raw = safeString(c, displayNameIdx),
+                                fallback = "",
+                                maxLength = MAX_TITLE_LENGTH,
+                            ),
+                        )
+                        val baseDisplayName = cleanDisplayName.substringBeforeLast('.')
+                        val rawTitle = stripTrashedPrefix(safeString(c, titleIdx))
+                        val rawArtist = safeString(c, artistIdx)
+                        val rawAlbum = safeString(c, albumIdx)
+
+                        val title = AudioTagEncodingFixer.resolveCleanTag(
+                            mediaStoreValue = rawTitle,
+                            rawId3Value = null,
+                            fallback = baseDisplayName.ifBlank { unknownTitle },
+                            maxLength = MAX_TITLE_LENGTH,
+                        )
+                        val artist = if (rawArtist == MediaStore.UNKNOWN_STRING) {
+                            unknownArtist
+                        } else {
+                            AudioTagEncodingFixer.resolveCleanTag(
+                                mediaStoreValue = rawArtist,
+                                rawId3Value = null,
+                                fallback = unknownArtist,
+                                maxLength = MAX_METADATA_LENGTH,
+                                unknownSentinel = MediaStore.UNKNOWN_STRING,
+                            )
+                        }
+                        val album = if (rawAlbum == MediaStore.UNKNOWN_STRING) {
+                            ""
+                        } else {
+                            AudioTagEncodingFixer.resolveCleanTag(
+                                mediaStoreValue = rawAlbum,
+                                rawId3Value = null,
+                                fallback = "",
+                                maxLength = MAX_METADATA_LENGTH,
+                                unknownSentinel = MediaStore.UNKNOWN_STRING,
+                            )
+                        }
+                        val folderName = extractFolderName(folderPath)
+                        val embeddedArtUri = EmbeddedTrackArtwork.buildUri(
+                            trackId = id,
+                            dateModifiedSec = dateModified,
+                            contentUri = contentUri,
+                        )
+
+                        trashedTracks.add(
+                            TrackEntity(
+                                id = id,
+                                title = title,
+                                artist = artist,
+                                album = album,
+                                folderName = folderName,
+                                folderPath = folderPath,
+                                duration = duration,
+                                size = size,
+                                mimeType = mimeType,
+                                dateAdded = dateAdded,
+                                uri = contentUri,
+                                albumArtUri = embeddedArtUri,
+                                mediaType = MediaType.AUDIO.name,
+                                source = MediaTrackSource.MEDIASTORE.name,
+                                isTrashed = true,
+                                trashedAtMs = resolvedTrashedAtMs,
+                                trashExpiresAtMs = resolvedExpiresMs,
+                                dateModified = dateModified,
+                                fileName = cleanDisplayName,
+                            ),
+                        )
+                    }
+                }
+            }
+            TrashedAudioScanResult.Success(trashedTracks)
+        } catch (securityException: SecurityException) {
+            AppErrorLog.warn("AudioScanner", "SecurityException querying MediaStore trash", securityException)
+            TrashedAudioScanResult.UnsupportedOrDenied
+        } catch (throwable: Throwable) {
+            AppErrorLog.record("AudioScanner", "Unexpected MediaStore trash query failure", throwable)
+            TrashedAudioScanResult.Failure(
+                message = throwable.localizedMessage ?: context.getString(DataR.string.error_audio_scan_unexpected),
+                cause = throwable,
+            )
+        }
+    }
+
     private fun safeString(cursor: android.database.Cursor, columnIndex: Int): String {
         if (columnIndex < 0 || cursor.isNull(columnIndex)) return ""
         return runCatching { cursor.getString(columnIndex).orEmpty() }.getOrDefault("")
@@ -367,8 +608,15 @@ class AudioScanner @Inject constructor(
         return sanitizeText(segment, fallback = DEFAULT_FOLDER, maxLength = MAX_METADATA_LENGTH)
     }
 
+    private fun stripTrashedPrefix(raw: String): String {
+        val trimmed = raw.trim()
+        return TRASHED_PREFIX_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.trim() ?: trimmed
+    }
+
     companion object {
         const val MIN_AUDIO_DURATION_MS = 15_000L
+        const val DEFAULT_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1_000L
+        private val TRASHED_PREFIX_REGEX = Regex("^\\.trashed-\\d+-(.+)$")
         private const val MAX_TITLE_LENGTH = 240
         private const val MAX_METADATA_LENGTH = 160
         private const val MAX_PATH_LENGTH = 512
