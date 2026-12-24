@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
@@ -13,6 +14,8 @@ import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -28,7 +31,9 @@ import com.vplayer.core.player.service.NotificationArtworkBitmapLoader
 import com.vplayer.feature.player.HalftoneArtworkHelper
 import com.vplayer.feature.player.NowPlayingScreen
 import com.vplayer.feature.player.PlayerScreenUiState
-import com.vplayer.feature.player.R as FeaturePlayerR
+import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.feature.library.AlbumArtThumbnail
+import com.vplayer.feature.library.MiniPlayerBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -169,20 +174,71 @@ class NowPlayingDefaultArtworkTest {
     @Test
     fun `drawable resource decodes cleanly as valid WebP and notification loader stays unchanged`() {
         val context: Context = ApplicationProvider.getApplicationContext()
-        val resId = FeaturePlayerR.drawable.np_default_artwork
-        assertTrue("Expected valid np_default_artwork drawable resource", resId != 0)
+        val resId = DsR.drawable.ic_default_cover_emblem
+        assertTrue("Expected valid ic_default_cover_emblem drawable resource", resId != 0)
         val rawBytes = context.resources.openRawResource(resId).use { it.readBytes() }
         assertTrue("Expected non-empty WebP resource", rawBytes.size > 12)
         assertEquals("RIFF", String(rawBytes, 0, 4, Charsets.US_ASCII))
         assertEquals("WEBP", String(rawBytes, 8, 4, Charsets.US_ASCII))
         val decoded = BitmapFactory.decodeResource(context.resources, resId)
-        assertNotNull("Expected np_default_artwork WebP resource to decode", decoded)
+        assertNotNull("Expected ic_default_cover_emblem WebP resource to decode", decoded)
 
         // Notification artwork loader must continue returning the dark vinyl fallback, untouched
         val notifLoader = NotificationArtworkBitmapLoader(context)
         val notifBitmap = notifLoader.loadBitmapFromMetadata(MediaMetadata.EMPTY).get()
         assertEquals(DefaultVinylArtwork.DEFAULT_NOTIFICATION_PX, notifBitmap.width)
         notifLoader.release()
+    }
+
+    @Test
+    fun `library thumbnail and mini player render default emblem across dark, navy, dark red, and light themes`() {
+        val track = sampleTrack(id = 705L)
+        val presets = listOf(
+            VPlayerThemePresets.ID_NOTHING_BLACK to true,
+            VPlayerThemePresets.ID_NAVY to true,
+            VPlayerThemePresets.ID_DARK_RED to true,
+            VPlayerThemePresets.ID_LIGHT to false,
+        )
+        composeRule.setContent {
+            Column(modifier = Modifier.fillMaxSize()) {
+                presets.forEach { (presetId, isDark) ->
+                    VPlayerTheme(
+                        darkTheme = isDark,
+                        layoutDirection = LayoutDirection.Ltr,
+                        languageTag = "en",
+                        themeSpec = VPlayerThemeSpec(presetId = presetId),
+                    ) {
+                        Column {
+                            AlbumArtThumbnail(
+                                albumArtUri = null,
+                                contentDescription = track.title,
+                                size = 48.dp,
+                            )
+                            MiniPlayerBar(
+                                playerState = PlayerUiState(
+                                    currentTrack = track,
+                                    queue = listOf(track),
+                                    isPlaying = false,
+                                    positionMs = 45_000L,
+                                    durationMs = track.durationMs,
+                                ),
+                                onTogglePlayPause = {},
+                                onSkipNext = {},
+                                onOpenFullPlayer = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Each preset renders AlbumArtThumbnail + MiniPlayerBar AlbumArtThumbnail (2 emblems per preset = 8 nodes)
+        composeRule.onAllNodesWithTag("default_cover_emblem", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        assertEquals(
+            presets.size * 2,
+            composeRule.onAllNodesWithTag("default_cover_emblem", useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
     }
 
     @androidx.compose.runtime.Composable

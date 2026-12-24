@@ -40,6 +40,7 @@ sealed interface LibraryUiState {
         val folderTracks: List<MediaTrack> = emptyList(),
         val selectedPlaylist: Playlist? = null,
         val playlistTracks: List<MediaTrack> = emptyList(),
+        val allAudioTracks: List<MediaTrack> = emptyList(),
         val isRefreshing: Boolean = false,
     ) : LibraryUiState
 

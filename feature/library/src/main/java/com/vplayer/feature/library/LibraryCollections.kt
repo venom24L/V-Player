@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.ui.graphics.painter.Painter
@@ -310,6 +311,8 @@ internal fun CollectionDetailContent(
     onRemoveTrack: ((MediaTrack) -> Unit)? = null,
     removeTrackContentDescription: ((MediaTrack) -> String)? = null,
     removeTrackTestTagPrefix: String? = null,
+    onAddTracksClick: (() -> Unit)? = null,
+    addTracksLabel: String? = null,
     emptyContent: (@Composable () -> Unit)? = null,
     testTagPrefix: String,
 ) {
@@ -399,6 +402,46 @@ internal fun CollectionDetailContent(
                 modifier = Modifier.weight(1f),
                 testTag = "collection_shuffle_button",
             )
+        }
+
+        if (onAddTracksClick != null && addTracksLabel != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .heightIn(min = 48.dp)
+                    .semantics { role = Role.Button }
+                    .testTag("playlist_add_tracks_button"),
+                onClick = onAddTracksClick,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = addTracksLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(6.dp))

@@ -14,12 +14,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -631,5 +635,96 @@ class PlaylistAndConfirmationFlowTest {
         composeRule.onNodeWithTag("settings_back_button").performClick()
         composeRule.waitForIdle()
         assertEquals(scrolledOffset, hubScroll.value)
+    }
+
+    @Test
+    fun `playlist detail shows add from library button for empty and non-empty playlists and batch adds selected songs`() {
+        val t1 = sampleTrack(1L, title = "First Sunset")
+        val t2 = sampleTrack(2L, title = "Ocean Drift")
+        val t3 = sampleTrack(3L, title = "City Rain")
+        val emptyPlaylist = Playlist(id = 100L, name = "Roadtrip", createdAtMs = 100L, trackCount = 0)
+        val nonEmptyPlaylist = Playlist(id = 200L, name = "Focus", createdAtMs = 200L, trackCount = 1)
+        val addedHistory = mutableListOf<Pair<Long, List<Long>>>()
+
+        composeRule.setContent {
+            var activePlaylist by remember { mutableStateOf<Playlist?>(emptyPlaylist) }
+            var currentPlaylistTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                LibraryScreen(
+                    uiState = LibraryUiState.Content(
+                        selectedTab = LibraryTab.PLAYLISTS,
+                        tracks = listOf(t1, t2, t3),
+                        allAudioTracks = listOf(t1, t2, t3),
+                        playlists = listOf(emptyPlaylist, nonEmptyPlaylist),
+                        selectedPlaylist = activePlaylist,
+                        playlistTracks = currentPlaylistTracks,
+                    ),
+                    playerState = PlayerUiState(),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onRequestPermission = {},
+                    onRefresh = {},
+                    onSelectTab = {},
+                    onSearchQueryChange = {},
+                    onSelectSort = {},
+                    onPlayTrack = { _, _ -> },
+                    onOpenPlaylist = { playlist ->
+                        activePlaylist = playlist
+                        currentPlaylistTracks = if (playlist.id == 200L) listOf(t1) else emptyList()
+                    },
+                    onClosePlaylist = { activePlaylist = null },
+                    onOpenFolder = {},
+                    onCloseFolder = {},
+                    onCreatePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onAddTracksToPlaylist = { playlist, tracks ->
+                        addedHistory.add(playlist.id to tracks.map { it.id })
+                        currentPlaylistTracks = currentPlaylistTracks + tracks
+                    },
+                    onDeletePlaylist = {},
+                    onShareTrack = {},
+                    onSetRingtone = {},
+                    onDeleteTrack = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onOpenFullPlayer = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Empty playlist displays Add from library button
+        composeRule.onNodeWithTag("playlist_detail").assertIsDisplayed()
+        composeRule.onNodeWithTag("playlist_add_tracks_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_add_tracks_dialog").assertIsDisplayed()
+
+        // Confirm disabled until at least 1 song selected
+        composeRule.onNodeWithTag("playlist_add_tracks_confirm").assertIsNotEnabled()
+
+        // Select t1 and t2, verify confirm enables, then confirm batch add
+        composeRule.onNodeWithTag("playlist_add_track_row_1").performClick()
+        composeRule.onNodeWithTag("playlist_add_track_row_2").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_add_tracks_confirm").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(100L to listOf(1L, 2L)), addedHistory)
+        composeRule.onNodeWithTag("playlist_add_tracks_dialog").assertDoesNotExist()
+
+        // Non-empty playlist still shows Add from library button and marks already-added tracks
+        composeRule.onNodeWithTag("playlist_add_tracks_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("Added").assertCountEquals(2)
+        composeRule.onNodeWithTag("playlist_add_tracks_search").performTextInput("City")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_add_track_row_3").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("playlist_add_tracks_confirm").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            listOf(100L to listOf(1L, 2L), 100L to listOf(3L)),
+            addedHistory,
+        )
     }
 }

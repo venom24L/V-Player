@@ -456,7 +456,14 @@
     <string name="lib_msg_removed_from_playlist">Removed from playlist (file kept on device)</string>
     <string name="lib_msg_removed_many_from_playlist">Removed %1$d tracks from playlist (files kept on device)</string>
     <string name="lib_playlist_empty_title">Playlist is empty</string>
-    <string name="lib_playlist_empty_subtitle">Add tracks from any song\'s options menu.</string>
+    <string name="lib_playlist_empty_subtitle">Tap "Add from library" above to add songs to this playlist.</string>
+    <string name="lib_playlist_add_tracks">Add from library</string>
+    <string name="playlist_add_dialog_title">Add from library</string>
+    <string name="playlist_add_search_hint">Search library…</string>
+    <string name="playlist_add_already_added">Added</string>
+    <string name="playlist_add_confirm_fmt">Add (%1$d)</string>
+    <string name="playlist_add_confirm">Add</string>
+    <string name="playlist_add_empty">No tracks available in your library.</string>
     <string name="confirm_delete_track_title">Delete track?</string>
     <string name="confirm_delete_tracks_title">Delete tracks?</string>
     <string name="confirm_delete_track_trash_msg">\"%1$s\" will be moved to Trash.</string>

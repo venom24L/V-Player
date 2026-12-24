@@ -456,7 +456,14 @@
     <string name="lib_msg_removed_from_playlist">تمت إزالة المقطع من القائمة (الملف محفوظ على الجهاز)</string>
     <string name="lib_msg_removed_many_from_playlist">تمت إزالة %1$d مقاطع من القائمة (الملفات محفوظة على الجهاز)</string>
     <string name="lib_playlist_empty_title">القائمة فارغة</string>
-    <string name="lib_playlist_empty_subtitle">أضف مقاطع إلى هذه القائمة من خيارات أي أغنية.</string>
+    <string name="lib_playlist_empty_subtitle">اضغط «إضافة من المكتبة» لإضافة مقاطع إلى هذه القائمة.</string>
+    <string name="lib_playlist_add_tracks">إضافة من المكتبة</string>
+    <string name="playlist_add_dialog_title">إضافة من المكتبة</string>
+    <string name="playlist_add_search_hint">ابحث في المكتبة…</string>
+    <string name="playlist_add_already_added">مضافة</string>
+    <string name="playlist_add_confirm_fmt">إضافة (%1$d)</string>
+    <string name="playlist_add_confirm">إضافة</string>
+    <string name="playlist_add_empty">لا توجد مقاطع متاحة في المكتبة.</string>
     <string name="confirm_delete_track_title">حذف المقطع؟</string>
     <string name="confirm_delete_tracks_title">حذف المقاطع؟</string>
     <string name="confirm_delete_track_trash_msg">سيتم نقل «%1$s» إلى سلة المهملات.</string>

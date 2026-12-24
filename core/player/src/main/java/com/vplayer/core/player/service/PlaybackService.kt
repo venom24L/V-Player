@@ -48,6 +48,8 @@ import com.vplayer.core.player.engine.EqualizerManager
 import com.vplayer.core.player.engine.PlayTimeDelta
 import com.vplayer.core.player.engine.PlayTimeTracker
 import com.vplayer.core.player.engine.PlaybackResumePolicy
+import com.vplayer.core.player.engine.PlaybackSessionSnapshot
+import com.vplayer.core.player.engine.PlaybackSessionStore
 import com.vplayer.core.player.engine.PlaybackSkipExecutor
 import com.vplayer.core.player.engine.PlaybackTuningMath
 import com.vplayer.core.player.engine.QueueOrderOperations
@@ -117,6 +119,9 @@ class PlaybackService : MediaSessionService() {
 
     @Inject
     lateinit var playbackWidgetUpdater: PlaybackWidgetUpdater
+
+    @Inject
+    lateinit var playbackSessionStore: PlaybackSessionStore
 
     @Inject
     @IoDispatcher
@@ -360,53 +365,14 @@ class PlaybackService : MediaSessionService() {
         }.getOrNull()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        flushActivePlaybackState(markWidgetPaused = false)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         stopAutoSaveLoop()
-
-        // Capture final state synchronously on Main thread without doing any disk I/O or blocking.
-        val player = mediaSession?.player
-        val finalTrackId = activeTrackId ?: player?.currentMediaItem?.mediaId?.toLongOrNull()
-        val finalDurationMs = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
-            ?: activeTrackDurationMs
-        val finalCurrentPosMs = player?.currentPosition?.coerceAtLeast(0L) ?: lastKnownPositionMs
-        val finalPositionToSave = PlaybackResumePolicy.resolvePositionToPersist(
-            durationMs = finalDurationMs,
-            currentPositionMs = finalCurrentPosMs,
-        )
-
-        playTimeTracker.onPlaybackStateChanged(mediaType = null, isPlaying = false)
-        val finalPlayTimeDelta = playTimeTracker.flushDeltas()
-
-        val pausedWidgetAction: (suspend () -> Unit)? = lastPublishedSnapshot?.let { prev ->
-            if (prev.isPlaying) {
-                val paused = prev.copy(isPlaying = false)
-                lastPublishedSnapshot = paused
-                suspend {
-                    widgetPlaybackStore.saveSnapshot(paused)
-                    playbackWidgetUpdater.onPlaybackSnapshotChanged(paused)
-                }
-            } else {
-                null
-            }
-        }
-
-        // Dispatch on detached IO scope so serviceScope.cancel() NEVER cancels these writes.
-        if (::shutdownPersister.isInitialized) {
-            shutdownPersister.persistAsync(
-                payload = ShutdownPersistPayload(
-                    trackId = finalTrackId,
-                    positionMs = finalPositionToSave,
-                    playTimeDelta = finalPlayTimeDelta,
-                    pausedWidgetAction = pausedWidgetAction,
-                ),
-                onPersistPosition = { id, pos ->
-                    mediaLibraryRepository.updateLastPlayedPosition(id, pos)
-                },
-                onPersistPlayTime = { delta ->
-                    appPreferencesStore.addPlayTime(delta.musicDeltaMs, delta.videoDeltaMs)
-                },
-            )
-        }
+        flushActivePlaybackState(markWidgetPaused = true)
 
         sleepTimerManager.unbindPlayerCallbacks()
         equalizerManager.release()
@@ -423,6 +389,111 @@ class PlaybackService : MediaSessionService() {
         }
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun flushActivePlaybackState(markWidgetPaused: Boolean) {
+        val player = mediaSession?.player
+        val finalTrackId = activeTrackId ?: player?.currentMediaItem?.mediaId?.toLongOrNull()
+        val finalDurationMs = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: activeTrackDurationMs
+        val rawCurrentPosMs = player?.currentPosition?.coerceAtLeast(0L) ?: lastKnownPositionMs
+        val finalCurrentPosMs = if (
+            player != null &&
+            player.playbackState != Player.STATE_READY &&
+            player.playbackState != Player.STATE_ENDED &&
+            rawCurrentPosMs == 0L &&
+            lastKnownPositionMs > 0L
+        ) {
+            lastKnownPositionMs
+        } else {
+            rawCurrentPosMs
+        }
+        val finalPositionToSave = PlaybackResumePolicy.resolvePositionToPersist(
+            durationMs = finalDurationMs,
+            currentPositionMs = finalCurrentPosMs,
+        )
+        val exactSessionPosMs = if (player?.playbackState == Player.STATE_ENDED) 0L else finalCurrentPosMs
+        val sessionSnapshot = player?.let { captureSessionSnapshot(it, overridePosMs = exactSessionPosMs) }
+
+        if (markWidgetPaused) {
+            playTimeTracker.onPlaybackStateChanged(mediaType = null, isPlaying = false)
+        }
+        val finalPlayTimeDelta = playTimeTracker.flushDeltas()
+
+        val pausedWidgetAction: (suspend () -> Unit)? = if (markWidgetPaused) {
+            lastPublishedSnapshot?.let { prev ->
+                if (prev.isPlaying) {
+                    val paused = prev.copy(isPlaying = false)
+                    lastPublishedSnapshot = paused
+                    suspend {
+                        widgetPlaybackStore.saveSnapshot(paused)
+                        playbackWidgetUpdater.onPlaybackSnapshotChanged(paused)
+                    }
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+
+        val persistSessionAction: (suspend () -> Unit)? = if (sessionSnapshot != null &&
+            sessionSnapshot.hasRestorableTrack &&
+            this::playbackSessionStore.isInitialized
+        ) {
+            val isUnpreparedZero = player.playbackState != Player.STATE_READY &&
+                player.playbackState != Player.STATE_ENDED &&
+                sessionSnapshot.positionMs == 0L
+            suspend {
+                val effectivePosMs = if (isUnpreparedZero) {
+                    val existing = playbackSessionStore.getSnapshot()
+                    if (existing.trackId == sessionSnapshot.trackId && existing.positionMs > 0L) {
+                        existing.positionMs
+                    } else {
+                        sessionSnapshot.positionMs
+                    }
+                } else {
+                    sessionSnapshot.positionMs
+                }
+                playbackSessionStore.saveSession(
+                    trackId = sessionSnapshot.trackId!!,
+                    title = sessionSnapshot.title,
+                    artist = sessionSnapshot.artist,
+                    album = sessionSnapshot.album,
+                    contentUri = sessionSnapshot.contentUri,
+                    albumArtUri = sessionSnapshot.albumArtUri,
+                    durationMs = sessionSnapshot.durationMs,
+                    dateModifiedSec = sessionSnapshot.dateModifiedSec,
+                    mediaType = sessionSnapshot.mediaType,
+                    positionMs = effectivePosMs,
+                    queueTrackIds = sessionSnapshot.queueTrackIds,
+                )
+            }
+        } else {
+            null
+        }
+
+        if (::shutdownPersister.isInitialized) {
+            shutdownPersister.persistAsync(
+                payload = ShutdownPersistPayload(
+                    trackId = finalTrackId,
+                    positionMs = finalPositionToSave,
+                    playTimeDelta = finalPlayTimeDelta,
+                    pausedWidgetAction = pausedWidgetAction,
+                    persistSessionAction = persistSessionAction,
+                ),
+                onPersistPosition = { id, pos ->
+                    if (this::mediaLibraryRepository.isInitialized) {
+                        mediaLibraryRepository.updateLastPlayedPosition(id, pos)
+                    }
+                },
+                onPersistPlayTime = { delta ->
+                    if (this::appPreferencesStore.isInitialized) {
+                        appPreferencesStore.addPlayTime(delta.musicDeltaMs, delta.videoDeltaMs)
+                    }
+                },
+            )
+        }
     }
 
     private val playbackListener = object : Player.Listener {
@@ -458,10 +529,12 @@ class PlaybackService : MediaSessionService() {
             if (isPlaying) {
                 syncActiveTrackMetadata(player)
                 incrementPlayCountOnceForCurrentTrack()
+                persistSessionAsync(player)
                 startAutoSaveLoop()
             } else {
                 stopAutoSaveLoop()
                 persistCurrentPositionNow(resetToZeroIfNearEnd = true)
+                persistSessionAsync(player)
                 flushAndPersistPlayTimeAsync()
             }
             publishWidgetSnapshotIfChanged(player)
@@ -502,11 +575,13 @@ class PlaybackService : MediaSessionService() {
                 }
                 lastKnownPositionMs = 0L
                 countedPlayForTrackId = null
+                persistSessionAsync(player, overridePosMs = 0L)
                 sleepTimerManager.onTrackEnded()
                 publishWidgetSnapshotIfChanged(player)
             } else if (playbackState == Player.STATE_READY) {
                 syncActiveTrackMetadata(player)
                 lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
                 publishWidgetSnapshotIfChanged(player)
             }
         }
@@ -548,6 +623,13 @@ class PlaybackService : MediaSessionService() {
             val player = mediaSession?.player
             if (player != null) {
                 playTimeTracker.onSeekOrDiscontinuity(resolveMediaType(player))
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
+                    val seekPos = newPosition.positionMs.coerceAtLeast(0L)
+                    lastKnownPositionMs = seekPos
+                    persistSessionAsync(player, overridePosMs = seekPos)
+                }
             }
         }
 
@@ -646,6 +728,7 @@ class PlaybackService : MediaSessionService() {
             if (player.isPlaying) {
                 incrementPlayCountOnceForCurrentTrack()
             }
+            persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
             publishWidgetSnapshotIfChanged(player)
         }
     }
@@ -829,6 +912,13 @@ class PlaybackService : MediaSessionService() {
                     currentPositionMs = currentPos,
                 )
                 persistPositionAsync(trackId, positionToSave)
+                if (this@PlaybackService::playbackSessionStore.isInitialized) {
+                    serviceScope.launch(ioDispatcher) {
+                        runCatching {
+                            playbackSessionStore.updatePosition(trackId, currentPos, durationMs)
+                        }
+                    }
+                }
                 flushAndPersistPlayTimeAsync()
             }
         }
@@ -881,6 +971,90 @@ class PlaybackService : MediaSessionService() {
         serviceScope.launch(ioDispatcher) {
             runCatching {
                 mediaLibraryRepository.updateLastPlayedPosition(trackId, positionMs)
+            }
+        }
+    }
+
+    private fun captureSessionSnapshot(
+        player: Player,
+        overridePosMs: Long? = null,
+    ): PlaybackSessionSnapshot? {
+        val currentItem = player.currentMediaItem ?: return null
+        val trackId = currentItem.mediaId.toLongOrNull() ?: return null
+        val metadata = currentItem.mediaMetadata
+        val extras = metadata.extras
+        val contentUri = currentItem.localConfiguration?.uri?.toString()
+            ?: currentItem.requestMetadata.mediaUri?.toString()
+            ?: extras?.getString(EXTRA_CONTENT_URI)
+            ?: return null
+        if (contentUri.isBlank()) return null
+
+        val durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: activeTrackDurationMs
+        val posMs = (overridePosMs ?: player.currentPosition).coerceAtLeast(0L)
+        val queueIds = snapshotMediaIds(player).filter { it >= 0L }
+        return PlaybackSessionSnapshot(
+            trackId = trackId,
+            title = metadata.title?.toString().orEmpty(),
+            artist = metadata.artist?.toString().orEmpty(),
+            album = metadata.albumTitle?.toString().orEmpty(),
+            contentUri = contentUri,
+            albumArtUri = metadata.artworkUri?.toString()
+                ?.takeIf { !it.startsWith("content://media/external/audio/albumart") },
+            durationMs = durationMs,
+            dateModifiedSec = extras?.getLong(EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L,
+            mediaType = resolveMediaType(player) ?: MediaType.AUDIO,
+            positionMs = posMs,
+            queueTrackIds = queueIds,
+        )
+    }
+
+    private fun persistSessionAsync(
+        player: Player,
+        overridePosMs: Long? = null,
+    ) {
+        if (!this::playbackSessionStore.isInitialized) return
+        val snapshot = captureSessionSnapshot(player, overridePosMs) ?: return
+        val trackId = snapshot.trackId ?: return
+        val isUnpreparedZero = player.playbackState != Player.STATE_READY &&
+            player.playbackState != Player.STATE_ENDED &&
+            snapshot.positionMs == 0L
+        serviceScope.launch(ioDispatcher) {
+            runCatching {
+                val effectivePosMs = if (isUnpreparedZero) {
+                    val existing = playbackSessionStore.getSnapshot()
+                    if (existing.trackId == trackId && existing.positionMs > 0L) {
+                        existing.positionMs
+                    } else {
+                        snapshot.positionMs
+                    }
+                } else {
+                    snapshot.positionMs
+                }
+                playbackSessionStore.saveSession(
+                    trackId = trackId,
+                    title = snapshot.title,
+                    artist = snapshot.artist,
+                    album = snapshot.album,
+                    contentUri = snapshot.contentUri,
+                    albumArtUri = snapshot.albumArtUri,
+                    durationMs = snapshot.durationMs,
+                    dateModifiedSec = snapshot.dateModifiedSec,
+                    mediaType = snapshot.mediaType,
+                    positionMs = effectivePosMs,
+                    queueTrackIds = snapshot.queueTrackIds,
+                )
+            }
+        }
+    }
+
+    private fun persistQueueOrderAsync(player: Player) {
+        if (!this::playbackSessionStore.isInitialized) return
+        val queueIds = snapshotMediaIds(player).filter { it >= 0L }
+        val activeId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: activeTrackId
+        serviceScope.launch(ioDispatcher) {
+            runCatching {
+                playbackSessionStore.updateQueue(queueTrackIds = queueIds, activeTrackId = activeId)
             }
         }
     }
@@ -1352,12 +1526,14 @@ class PlaybackService : MediaSessionService() {
                     COMMAND_SEEK_BACK -> {
                         player.seekBack()
                         lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                        persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
                     COMMAND_SEEK_FORWARD -> {
                         player.seekForward()
                         lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                        persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
@@ -1429,6 +1605,7 @@ class PlaybackService : MediaSessionService() {
                         val exo = exoPlayerInstance
                         if (exo != null) {
                             applyPlayNextCommand(exo, args)
+                            persistQueueOrderAsync(exo)
                         }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
@@ -1438,6 +1615,7 @@ class PlaybackService : MediaSessionService() {
                         val removeIndex = args.getInt(EXTRA_REMOVE_INDEX, -1)
                         if (exo != null) {
                             applyRemoveQueueItemCommand(exo, removeIndex)
+                            persistQueueOrderAsync(exo)
                         }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
@@ -1449,6 +1627,7 @@ class PlaybackService : MediaSessionService() {
                             val toPos = args.getInt(EXTRA_MOVE_TO, -1)
                             val rotateFromCurrent = args.getBoolean(EXTRA_ROTATE_FROM_CURRENT, false)
                             applyMoveQueueItemCommand(exo, fromPos, toPos, rotateFromCurrent)
+                            persistQueueOrderAsync(exo)
                         }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
@@ -1845,7 +2024,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
-        const val AUTO_SAVE_INTERVAL_MS: Long = 5_000L
+        const val AUTO_SAVE_INTERVAL_MS: Long = 3_000L
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
         const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_DATE_MODIFIED_SEC: String = "com.vplayer.extra.DATE_MODIFIED_SEC"

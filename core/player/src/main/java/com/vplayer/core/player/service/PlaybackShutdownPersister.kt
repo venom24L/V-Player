@@ -18,6 +18,7 @@ data class ShutdownPersistPayload(
     val positionMs: Long,
     val playTimeDelta: PlayTimeDelta,
     val pausedWidgetAction: (suspend () -> Unit)? = null,
+    val persistSessionAction: (suspend () -> Unit)? = null,
 )
 
 /**
@@ -42,6 +43,9 @@ class PlaybackShutdownPersister(
             }
             if (!payload.playTimeDelta.isEmpty) {
                 runCatching { onPersistPlayTime(payload.playTimeDelta) }
+            }
+            payload.persistSessionAction?.let { action ->
+                runCatching { action() }
             }
             payload.pausedWidgetAction?.let { action ->
                 runCatching { action() }

@@ -22,6 +22,7 @@ import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
+import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
 import com.vplayer.core.player.model.RepeatModeState
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,12 +57,47 @@ import javax.inject.Singleton
  * - Applies [PlaybackResumePolicy] when starting long tracks (> 5 min).
  */
 @Singleton
-class Media3PlayerController @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class Media3PlayerController private constructor(
+    private val context: Context,
     private val preferencesStore: AudioEffectsPreferencesStore,
     private val appPreferencesStore: AppPreferencesStore,
-    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val playbackSessionStore: PlaybackSessionStore,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val mediaLibraryRepository: MediaLibraryRepository?,
 ) : PlayerController {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        preferencesStore: AudioEffectsPreferencesStore,
+        appPreferencesStore: AppPreferencesStore,
+        playbackSessionStore: PlaybackSessionStore,
+        mediaLibraryRepository: MediaLibraryRepository,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        context,
+        preferencesStore,
+        appPreferencesStore,
+        playbackSessionStore,
+        ioDispatcher,
+        mediaLibraryRepository,
+    )
+
+    @JvmOverloads
+    constructor(
+        context: Context,
+        preferencesStore: AudioEffectsPreferencesStore,
+        appPreferencesStore: AppPreferencesStore,
+        ioDispatcher: CoroutineDispatcher,
+        playbackSessionStore: PlaybackSessionStore = PlaybackSessionStore(context, ioDispatcher),
+    ) : this(
+        context,
+        preferencesStore,
+        appPreferencesStore,
+        playbackSessionStore,
+        ioDispatcher,
+        null,
+    )
 
     private data class PendingControllerAction(
         val label: String,
@@ -93,12 +130,76 @@ class Media3PlayerController @Inject constructor(
             }
         }
         controllerScope.launch {
+            restoreLastSession()
+        }
+        controllerScope.launch {
             appPreferencesStore.preferencesFlow
                 .map { it.seekIntervalSeconds }
                 .distinctUntilChanged()
                 .collect { seconds ->
                     _uiState.update { it.copy(seekIntervalSeconds = seconds) }
                 }
+        }
+    }
+
+    private suspend fun restoreLastSession() {
+        val snapshot = withContext(ioDispatcher) {
+            runCatching { playbackSessionStore.getSnapshot() }.getOrNull()
+        } ?: return
+        val fallbackTrack = snapshot.toFallbackMediaTrack() ?: return
+        val restoredPositionMs = snapshot.resolveRestoredPositionMs()
+
+        val activeController = mediaController
+        if (_uiState.value.currentTrack != null ||
+            (activeController != null && activeController.mediaItemCount > 0)
+        ) {
+            return
+        }
+
+        _uiState.update { state ->
+            if (state.currentTrack != null) {
+                state
+            } else {
+                state.copy(
+                    currentTrack = fallbackTrack,
+                    queue = listOf(fallbackTrack),
+                    isPlaying = false,
+                    isBuffering = false,
+                    positionMs = restoredPositionMs,
+                    durationMs = fallbackTrack.durationMs,
+                )
+            }
+        }
+
+        val repo = mediaLibraryRepository ?: return
+        val idsToLoad = if (snapshot.queueTrackIds.isNotEmpty()) {
+            if (fallbackTrack.id in snapshot.queueTrackIds) snapshot.queueTrackIds
+            else listOf(fallbackTrack.id) + snapshot.queueTrackIds
+        } else {
+            listOf(fallbackTrack.id)
+        }
+        val enrichedTracks = withContext(ioDispatcher) {
+            runCatching { repo.getTracksByIds(idsToLoad) }.getOrDefault(emptyList())
+        }
+        if (enrichedTracks.isEmpty()) return
+        val enrichedCurrent = enrichedTracks.firstOrNull { it.id == fallbackTrack.id } ?: fallbackTrack
+        _uiState.update { state ->
+            if (state.currentTrack?.id != fallbackTrack.id) {
+                state
+            } else if (state.queue.size <= 1) {
+                val finalQueue = if (enrichedTracks.any { it.id == enrichedCurrent.id }) {
+                    enrichedTracks
+                } else {
+                    listOf(enrichedCurrent) + enrichedTracks
+                }
+                state.copy(
+                    currentTrack = enrichedCurrent,
+                    queue = finalQueue,
+                    durationMs = state.durationMs.takeIf { it > 0L } ?: enrichedCurrent.durationMs,
+                )
+            } else {
+                state
+            }
         }
     }
 
@@ -218,6 +319,15 @@ class Media3PlayerController @Inject constructor(
             tag = "MediaController.playTrack",
             message = "Selected trackId=${track.id} startIndex=$startIndex queueSize=${effectiveQueue.size} resumeMs=$resumeStartPositionMs uri=${track.contentUri}",
         )
+        controllerScope.launch(ioDispatcher) {
+            runCatching {
+                playbackSessionStore.saveSession(
+                    track = track,
+                    positionMs = resumeStartPositionMs,
+                    queue = effectiveQueue,
+                )
+            }
+        }
 
         withControllerOnMain("playTrack(id=${track.id}, idx=$startIndex, size=${effectiveQueue.size})") { controller ->
             val desiredShuffle = _uiState.value.isShuffleEnabled
@@ -274,7 +384,14 @@ class Media3PlayerController @Inject constructor(
     override fun togglePlayPause() {
         withControllerOnMain("togglePlayPause") { controller ->
             if (controller.isPlaying) {
+                val posMs = controller.currentPosition.coerceAtLeast(0L)
+                val trackId = _uiState.value.currentTrack?.id
                 controller.pause()
+                if (trackId != null) {
+                    controllerScope.launch(ioDispatcher) {
+                        runCatching { playbackSessionStore.updatePosition(trackId, posMs) }
+                    }
+                }
             } else {
                 when (controller.playbackState) {
                     Player.STATE_IDLE -> {
@@ -286,12 +403,13 @@ class Media3PlayerController @Inject constructor(
                                 val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
                                 AppErrorLog.info(
                                     tag = "MediaController.togglePlayPause",
-                                    message = "Restoring ${effectiveQueue.size} items from IDLE state at startIdx=$startIdx",
+                                    message = "Restoring ${effectiveQueue.size} items from IDLE state at startIdx=$startIdx posMs=${_uiState.value.positionMs}",
                                 )
-                                controller.setMediaItems(
-                                    effectiveQueue.map { it.toMediaItem() },
-                                    startIdx,
-                                    _uiState.value.positionMs.coerceAtLeast(0L),
+                                restoreControllerQueueAndSeek(
+                                    controller = controller,
+                                    queue = effectiveQueue,
+                                    startIndex = startIdx,
+                                    startPositionMs = _uiState.value.positionMs.coerceAtLeast(0L),
                                 )
                             } else {
                                 AppErrorLog.warn("MediaController.togglePlayPause", "Ignored: STATE_IDLE with empty queue")
@@ -312,17 +430,50 @@ class Media3PlayerController @Inject constructor(
     }
 
     override fun seekTo(positionMs: Long) {
+        val currentState = _uiState.value
+        val activeController = mediaController
+        val maxDuration = activeController?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: currentState.durationMs
+        val safeMax = if (maxDuration > 1_000L) maxDuration - 1_000L else maxDuration
+        val clampedInitial = if (safeMax > 0L) {
+            positionMs.coerceIn(0L, safeMax)
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        _uiState.update { it.copy(positionMs = clampedInitial) }
+        currentState.currentTrack?.id?.let { trackId ->
+            controllerScope.launch(ioDispatcher) {
+                runCatching { playbackSessionStore.updatePosition(trackId, clampedInitial, maxDuration) }
+            }
+        }
+
         withControllerOnMain("seekTo($positionMs)") { controller ->
-            val maxDuration = controller.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            val ctrlMaxDuration = controller.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                 ?: _uiState.value.durationMs
-            val safeMax = if (maxDuration > 1_000L) maxDuration - 1_000L else maxDuration
-            val clamped = if (safeMax > 0L) {
-                positionMs.coerceIn(0L, safeMax)
+            val ctrlSafeMax = if (ctrlMaxDuration > 1_000L) ctrlMaxDuration - 1_000L else ctrlMaxDuration
+            val clamped = if (ctrlSafeMax > 0L) {
+                positionMs.coerceIn(0L, ctrlSafeMax)
             } else {
                 positionMs.coerceAtLeast(0L)
             }
-            controller.seekTo(clamped)
-            syncFromController()
+            if (controller.mediaItemCount == 0) {
+                val fallbackTrack = _uiState.value.currentTrack
+                if (fallbackTrack != null) {
+                    val effectiveQueue = _uiState.value.queue.ifEmpty { listOf(fallbackTrack) }
+                    val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                    restoreControllerQueueAndSeek(
+                        controller = controller,
+                        queue = effectiveQueue,
+                        startIndex = startIdx,
+                        startPositionMs = clamped,
+                    )
+                    controller.prepare()
+                    syncFromController()
+                }
+            } else {
+                controller.seekTo(clamped)
+                syncFromController()
+            }
         }
     }
 
@@ -346,8 +497,20 @@ class Media3PlayerController @Inject constructor(
     override fun skipToNext() {
         withControllerOnMain("skipToNext") { controller ->
             if (controller.mediaItemCount == 0) {
-                AppErrorLog.warn("MediaController.skipToNext", "Ignored: mediaItemCount == 0")
-                return@withControllerOnMain
+                val fallbackTrack = _uiState.value.currentTrack
+                if (fallbackTrack == null) {
+                    AppErrorLog.warn("MediaController.skipToNext", "Ignored: mediaItemCount == 0")
+                    return@withControllerOnMain
+                }
+                val effectiveQueue = _uiState.value.queue.ifEmpty { listOf(fallbackTrack) }
+                val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                restoreControllerQueueAndSeek(
+                    controller = controller,
+                    queue = effectiveQueue,
+                    startIndex = startIdx,
+                    startPositionMs = 0L,
+                )
+                controller.prepare()
             }
             if (controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
                 AppErrorLog.info(
@@ -400,8 +563,20 @@ class Media3PlayerController @Inject constructor(
     override fun skipToPrevious() {
         withControllerOnMain("skipToPrevious") { controller ->
             if (controller.mediaItemCount == 0) {
-                AppErrorLog.warn("MediaController.skipToPrevious", "Ignored: mediaItemCount == 0")
-                return@withControllerOnMain
+                val fallbackTrack = _uiState.value.currentTrack
+                if (fallbackTrack == null) {
+                    AppErrorLog.warn("MediaController.skipToPrevious", "Ignored: mediaItemCount == 0")
+                    return@withControllerOnMain
+                }
+                val effectiveQueue = _uiState.value.queue.ifEmpty { listOf(fallbackTrack) }
+                val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                restoreControllerQueueAndSeek(
+                    controller = controller,
+                    queue = effectiveQueue,
+                    startIndex = startIdx,
+                    startPositionMs = 0L,
+                )
+                controller.prepare()
             }
             if (controller.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
                 AppErrorLog.info(
@@ -720,12 +895,22 @@ class Media3PlayerController @Inject constructor(
                 errorCode = null,
             )
         }
+        controllerScope.launch(ioDispatcher) {
+            runCatching {
+                playbackSessionStore.saveSession(
+                    track = target,
+                    positionMs = 0L,
+                    queue = currentQueue,
+                )
+            }
+        }
         withControllerOnMain("playQueueIndex($index, id=${target.id})") { controller ->
             if (controller.mediaItemCount == 0 && currentQueue.isNotEmpty()) {
-                controller.setMediaItems(
-                    currentQueue.map { it.toMediaItem() },
-                    index,
-                    0L,
+                restoreControllerQueueAndSeek(
+                    controller = controller,
+                    queue = currentQueue,
+                    startIndex = index,
+                    startPositionMs = 0L,
                 )
                 controller.prepare()
                 controller.play()
@@ -998,15 +1183,101 @@ class Media3PlayerController @Inject constructor(
         }
     }
 
+    private fun restoreControllerQueueAndSeek(
+        controller: MediaController,
+        queue: List<MediaTrack>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ) {
+        val desiredShuffle = _uiState.value.isShuffleEnabled
+        if (controller.shuffleModeEnabled != desiredShuffle) {
+            controller.shuffleModeEnabled = desiredShuffle
+        }
+        val desiredSpeed = _uiState.value.playbackSpeed
+        if (controller.playbackParameters.speed != desiredSpeed) {
+            controller.setPlaybackParameters(
+                PlaybackParameters(desiredSpeed, PlaybackTuningMath.DEFAULT_PITCH),
+            )
+        }
+        val safeStartIndex = startIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+        try {
+            controller.setMediaItems(
+                queue.map { it.toMediaItem() },
+                safeStartIndex,
+                startPositionMs.coerceAtLeast(0L),
+            )
+        } catch (t: Throwable) {
+            AppErrorLog.record(
+                tag = "MediaController.restoreQueue",
+                message = "setMediaItems failed for queueSize=${queue.size}; retrying windowed queue",
+                throwable = t,
+            )
+            val halfWindow = FALLBACK_QUEUE_WINDOW_SIZE / 2
+            val from = (safeStartIndex - halfWindow).coerceAtLeast(0)
+            val to = (from + FALLBACK_QUEUE_WINDOW_SIZE).coerceAtMost(queue.size)
+            val windowed = queue.subList(from, to)
+            val adjustedStart = (safeStartIndex - from).coerceIn(0, windowed.lastIndex)
+            _uiState.update { it.copy(queue = windowed) }
+            controller.setMediaItems(
+                windowed.map { it.toMediaItem() },
+                adjustedStart,
+                startPositionMs.coerceAtLeast(0L),
+            )
+        }
+    }
+
     private fun syncFromController() {
         val controller = mediaController ?: return
-        val currentQueue = _uiState.value.queue
+        val existingState = _uiState.value
+
+        // On cold start PlaybackService connects idle with mediaItemCount == 0 while _uiState
+        // already holds the restored session track & timestamp for the Mini Player. Preserve it.
+        if (controller.mediaItemCount == 0 &&
+            controller.playbackState == Player.STATE_IDLE &&
+            existingState.currentTrack != null
+        ) {
+            _uiState.update { state ->
+                state.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    playbackSpeed = PlaybackTuningMath.normalizePlaybackSpeed(
+                        controller.playbackParameters.speed,
+                    ),
+                    repeatMode = controller.repeatMode.toRepeatModeState(),
+                    isShuffleEnabled = controller.shuffleModeEnabled,
+                )
+            }
+            return
+        }
+
+        var currentQueue = existingState.queue
+        if (controller.mediaItemCount > 0 && currentQueue.isEmpty()) {
+            val rebuilt = ArrayList<MediaTrack>(controller.mediaItemCount)
+            for (i in 0 until controller.mediaItemCount) {
+                rebuilt.add(controller.getMediaItemAt(i).toFallbackMediaTrack(fallbackId = -1L - i))
+            }
+            currentQueue = rebuilt
+        }
+
         val currentMediaId = controller.currentMediaItem?.mediaId?.toLongOrNull()
         val resolvedTrack = currentQueue.firstOrNull { it.id == currentMediaId }
             ?: currentQueue.getOrNull(controller.currentMediaItemIndex)
+            ?: controller.currentMediaItem?.toFallbackMediaTrack(fallbackId = currentMediaId ?: -1L)
         val durationMs = controller.duration.takeIf { it > 0L && it != C.TIME_UNSET }
             ?: resolvedTrack?.durationMs
-            ?: 0L
+            ?: existingState.durationMs
+
+        val controllerPosMs = controller.currentPosition.coerceAtLeast(0L)
+        val resolvedPositionMs = if (controller.playbackState == Player.STATE_IDLE &&
+            !controller.isPlaying &&
+            controllerPosMs == 0L &&
+            existingState.positionMs > 0L &&
+            resolvedTrack?.id == existingState.currentTrack?.id
+        ) {
+            existingState.positionMs
+        } else {
+            controllerPosMs
+        }
 
         val reportedRepeatCount = controller.sessionExtras.getInt(
             PlaybackService.EXTRA_REPEAT_COUNT,
@@ -1019,9 +1290,9 @@ class Media3PlayerController @Inject constructor(
                 .orEmpty()
             if (fromExtras.size == currentQueue.size && fromExtras.isNotEmpty()) {
                 fromExtras
-            } else if (_uiState.value.shuffleOrder.size == currentQueue.size) {
+            } else if (existingState.shuffleOrder.size == currentQueue.size) {
                 // Keep the valid local effective order instead of flashing back to unshuffled order.
-                _uiState.value.shuffleOrder
+                existingState.shuffleOrder
             } else {
                 fromExtras
             }
@@ -1032,9 +1303,10 @@ class Media3PlayerController @Inject constructor(
         _uiState.update { state ->
             state.copy(
                 currentTrack = resolvedTrack,
+                queue = if (state.queue.isEmpty() && currentQueue.isNotEmpty()) currentQueue else state.queue,
                 isPlaying = controller.isPlaying,
                 isBuffering = controller.playbackState == Player.STATE_BUFFERING,
-                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                positionMs = resolvedPositionMs,
                 durationMs = durationMs,
                 playbackSpeed = PlaybackTuningMath.normalizePlaybackSpeed(
                     controller.playbackParameters.speed,
@@ -1142,6 +1414,35 @@ class Media3PlayerController @Inject constructor(
             )
             .setMediaMetadata(metadataBuilder.build())
             .build()
+    }
+
+    private fun MediaItem.toFallbackMediaTrack(fallbackId: Long): MediaTrack {
+        val extras = mediaMetadata.extras
+        val resolvedId = mediaId.toLongOrNull() ?: extras?.getLong(PlaybackService.EXTRA_TRACK_ID, fallbackId) ?: fallbackId
+        val contentUri = localConfiguration?.uri?.toString()
+            ?: requestMetadata.mediaUri?.toString()
+            ?: extras?.getString(PlaybackService.EXTRA_CONTENT_URI).orEmpty()
+        val rawMediaType = extras?.getString(PlaybackService.EXTRA_MEDIA_TYPE)
+        val mediaType = runCatching {
+            if (rawMediaType != null) MediaType.valueOf(rawMediaType) else MediaType.AUDIO
+        }.getOrDefault(MediaType.AUDIO)
+        return MediaTrack(
+            id = resolvedId,
+            title = mediaMetadata.title?.toString().orEmpty(),
+            artist = mediaMetadata.artist?.toString().orEmpty(),
+            album = mediaMetadata.albumTitle?.toString().orEmpty(),
+            folderName = "",
+            folderPath = "",
+            durationMs = 0L,
+            sizeBytes = 0L,
+            mimeType = localConfiguration?.mimeType.orEmpty(),
+            dateAddedSec = 0L,
+            dateModifiedSec = extras?.getLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L,
+            contentUri = contentUri,
+            albumArtUri = mediaMetadata.artworkUri?.toString()
+                ?.takeIf { !it.startsWith("content://media/external/audio/albumart") },
+            mediaType = mediaType,
+        )
     }
 
     companion object {

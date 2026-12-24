@@ -169,6 +169,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     private data class CollectionData(
+        val allTracks: List<MediaTrack>,
         val artists: List<MediaArtist>,
         val artistTracksMap: Map<String, List<MediaTrack>>,
         val albums: List<MediaAlbum>,
@@ -186,6 +187,7 @@ class LibraryViewModel @Inject constructor(
         val (artists, artistMap) = MediaGrouping.groupByArtist(allTracks)
         val (albums, albumMap) = MediaGrouping.groupByAlbum(allTracks)
         CollectionData(
+            allTracks = allTracks,
             artists = artists,
             artistTracksMap = artistMap,
             albums = albums,
@@ -343,6 +345,7 @@ class LibraryViewModel @Inject constructor(
                     folderTracks = selection.folderTracks,
                     selectedPlaylist = activePlaylist,
                     playlistTracks = activePlaylistTracks,
+                    allAudioTracks = collections.allTracks,
                     isRefreshing = meta.refreshing,
                 )
             }
@@ -815,6 +818,13 @@ class LibraryViewModel @Inject constructor(
     fun addTrackToPlaylist(playlistId: Long, trackId: Long, position: Int) {
         viewModelScope.launch {
             mediaLibraryRepository.addTrackToPlaylist(playlistId, trackId, position)
+        }
+    }
+
+    fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>, startPosition: Int) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            mediaLibraryRepository.addTracksToPlaylist(playlistId, trackIds, startPosition)
         }
     }
 

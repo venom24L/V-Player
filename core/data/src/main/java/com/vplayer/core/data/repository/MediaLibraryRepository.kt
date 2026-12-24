@@ -129,7 +129,13 @@ interface MediaLibraryRepository {
         playlistIds.forEach { deletePlaylist(it) }
     }
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long, position: Int)
+    suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>, startPosition: Int) {
+        trackIds.forEachIndexed { offset, trackId ->
+            addTrackToPlaylist(playlistId, trackId, startPosition + offset)
+        }
+    }
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+    suspend fun getTracksByIds(trackIds: List<Long>): List<MediaTrack> = emptyList()
 
     suspend fun getTrackLyrics(trackId: Long): String? = null
     suspend fun saveTrackLyrics(trackId: Long, content: String) {}
@@ -727,9 +733,36 @@ class LocalMediaLibraryRepository @Inject constructor(
             )
         }
 
+    override suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>, startPosition: Int) =
+        withContext(ioDispatcher) {
+            if (trackIds.isEmpty()) return@withContext
+            val crossRefs = trackIds.distinct().mapIndexed { offset, trackId ->
+                PlaylistTrackCrossRef(
+                    playlistId = playlistId,
+                    trackId = trackId,
+                    position = startPosition + offset,
+                )
+            }
+            crossRefs.chunked(900).forEach { chunk ->
+                playlistDao.addTracksToPlaylist(chunk)
+            }
+        }
+
     override suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) =
         withContext(ioDispatcher) {
             playlistDao.removeTrackFromPlaylist(playlistId, trackId)
+        }
+
+    override suspend fun getTracksByIds(trackIds: List<Long>): List<MediaTrack> =
+        withContext(ioDispatcher) {
+            if (trackIds.isEmpty()) return@withContext emptyList()
+            val byId = HashMap<Long, MediaTrack>(trackIds.size)
+            trackIds.distinct().chunked(900).forEach { chunk ->
+                trackDao.getTracksByIds(chunk).forEach { entity ->
+                    byId[entity.id] = entity.toDomain()
+                }
+            }
+            trackIds.mapNotNull { byId[it] }
         }
 
     override suspend fun getTrackLyrics(trackId: Long): String? =

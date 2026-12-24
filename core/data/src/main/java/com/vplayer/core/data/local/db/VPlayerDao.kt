@@ -270,6 +270,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
     suspend fun getTrackById(trackId: Long): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE id IN (:trackIds) AND isTrashed = 0 AND isHidden = 0")
+    suspend fun getTracksByIds(trackIds: List<Long>): List<TrackEntity>
+
     @Query("UPDATE tracks SET isHidden = :isHidden WHERE id = :trackId")
     suspend fun setHidden(trackId: Long, isHidden: Boolean)
 
@@ -662,6 +665,9 @@ interface PlaylistDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addTrackToPlaylist(crossRef: PlaylistTrackCrossRef)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addTracksToPlaylist(crossRefs: List<PlaylistTrackCrossRef>)
 
     @Query("DELETE FROM playlist_track_cross_ref WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)

@@ -300,9 +300,7 @@ fun LibraryRoute(
             }
         },
         onAddTracksToPlaylist = { playlist, tracks ->
-            tracks.forEachIndexed { offset, track ->
-                viewModel.addTrackToPlaylist(playlist.id, track.id, playlist.trackCount + offset)
-            }
+            viewModel.addTracksToPlaylist(playlist.id, tracks.map { it.id }, playlist.trackCount)
             scope.launch {
                 val msg = if (tracks.size == 1) {
                     context.getString(DsR.string.lib_msg_added_to_playlist, playlist.name)
@@ -562,6 +560,7 @@ fun LibraryScreen(
     var showTrackMenu by remember { mutableStateOf(false) }
     var trackForInfo by remember { mutableStateOf<MediaTrack?>(null) }
     var tracksForPlaylist by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var playlistForAddingTracks by remember { mutableStateOf<Playlist?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var tracksPendingDeleteConfirm by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var playlistsPendingDeleteConfirm by remember { mutableStateOf<List<Playlist>>(emptyList()) }
@@ -622,6 +621,9 @@ fun LibraryScreen(
         showTrackMenu = false
         if (currentTab != LibraryTab.PLAYLISTS || contentState?.selectedPlaylist != null) {
             selectedPlaylistIds = emptySet()
+        }
+        if (currentTab != LibraryTab.PLAYLISTS || contentState?.selectedPlaylist == null) {
+            playlistForAddingTracks = null
         }
     }
 
@@ -1115,6 +1117,11 @@ fun LibraryScreen(
                                 onTrackLongClick = handleTrackLongClick,
                                 selectedPlaylistIds = selectedPlaylistIds,
                                 onCreatePlaylistClick = { showCreatePlaylistDialog = true },
+                                onAddTracksClick = {
+                                    uiState.selectedPlaylist?.let { playlist ->
+                                        playlistForAddingTracks = playlist
+                                    }
+                                },
                                 onRemoveTrackFromPlaylist = { track ->
                                     uiState.selectedPlaylist?.let { playlist ->
                                         onRemoveTracksFromPlaylist(playlist, listOf(track))
@@ -1264,6 +1271,23 @@ fun LibraryScreen(
         CreatePlaylistDialog(
             onConfirm = onCreatePlaylist,
             onDismiss = { showCreatePlaylistDialog = false },
+        )
+    }
+
+    playlistForAddingTracks?.let { targetPlaylist ->
+        val libraryTracks = contentState?.allAudioTracks?.takeIf { it.isNotEmpty() }
+            ?: contentState?.tracks.orEmpty()
+        val existingIds = remember(contentState?.playlistTracks) {
+            contentState?.playlistTracks?.map { it.id }?.toSet().orEmpty()
+        }
+        PlaylistAddTracksDialog(
+            playlistName = targetPlaylist.name,
+            libraryTracks = libraryTracks,
+            existingTrackIds = existingIds,
+            onConfirmAdd = { chosenTracks ->
+                onAddTracksToPlaylist(targetPlaylist, chosenTracks)
+            },
+            onDismiss = { playlistForAddingTracks = null },
         )
     }
 }
@@ -1473,6 +1497,7 @@ private fun PlaylistsContent(
     onTrackLongClick: (MediaTrack) -> Unit = {},
     selectedPlaylistIds: Set<Long> = emptySet(),
     onCreatePlaylistClick: () -> Unit,
+    onAddTracksClick: () -> Unit = {},
     onRemoveTrackFromPlaylist: (MediaTrack) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     detailListState: LazyListState = rememberLazyListState(),
@@ -1503,6 +1528,8 @@ private fun PlaylistsContent(
                 context.getString(DsR.string.lib_cd_remove_from_playlist, track.title)
             },
             removeTrackTestTagPrefix = "playlist_remove_track",
+            onAddTracksClick = onAddTracksClick,
+            addTracksLabel = stringResource(DsR.string.lib_playlist_add_tracks),
             emptyContent = {
                 CenteredStateCard(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,

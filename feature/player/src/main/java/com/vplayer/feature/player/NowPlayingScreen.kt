@@ -875,35 +875,39 @@ private fun BlendedDefaultNowPlayingArtwork(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    Image(
-        painter = painterResource(id = R.drawable.np_default_artwork),
-        contentDescription = contentDescription,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
+    val emblemTint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.90f)
+    val glowPrimary = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val glowSecondary = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.05f)
+
+    Box(
+        modifier = modifier.drawBehind {
+            if (size.minDimension > 0f) {
+                val haloRadius = (size.minDimension * 0.485f).coerceAtLeast(1f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to glowPrimary,
+                        0.45f to glowSecondary,
+                        1.0f to Color.Transparent,
+                        center = center,
+                        radius = haloRadius,
+                    ),
+                    radius = haloRadius,
+                    center = center,
+                )
             }
-            .drawWithContent {
-                if (size.minDimension > 0f) {
-                    drawContent()
-                    // Keep alpha strictly 0 before any square side or corner (r = 0.485 * minDim < 0.5 * minDim)
-                    val fadeRadius = (size.minDimension * 0.485f).coerceAtLeast(1f)
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            0.00f to Color.Black,
-                            0.32f to Color.Black.copy(alpha = 0.94f),
-                            0.56f to Color.Black.copy(alpha = 0.62f),
-                            0.76f to Color.Black.copy(alpha = 0.24f),
-                            0.90f to Color.Black.copy(alpha = 0.05f),
-                            1.00f to Color.Transparent,
-                            center = center,
-                            radius = fadeRadius,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                }
-            },
-    )
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(id = DsR.drawable.ic_default_cover_emblem),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(emblemTint),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(18.dp),
+        )
+    }
 }
 
 @Composable
