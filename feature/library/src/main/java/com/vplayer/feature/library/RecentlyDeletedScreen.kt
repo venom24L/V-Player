@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +29,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Deselect
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -50,8 +58,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,7 +76,6 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.formatDurationMs
-import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import kotlinx.coroutines.launch
 
@@ -85,10 +95,10 @@ fun RecentlyDeletedRoute(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var pendingRestoreTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var pendingDeleteTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingRestoreTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
+    var pendingDeleteTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var confirmPermanentTrack by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
-    var pendingInAppConfirmTrack by remember { mutableStateOf<MediaTrack?>(null) }
+    var pendingInAppConfirmTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshTrashedMetadata()
@@ -97,14 +107,17 @@ fun RecentlyDeletedRoute(
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val trackId = pendingRestoreTrackId
-        pendingRestoreTrackId = null
-        if (result.resultCode == Activity.RESULT_OK && trackId != null) {
-            viewModel.restoreTrashedTrack(trackId)
+        val ids = pendingRestoreTrackIds
+        pendingRestoreTrackIds = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && ids.isNotEmpty()) {
+            viewModel.restoreTrashedTracks(ids)
             scope.launch {
-                snackbarHostState.showSnackbar(
-                    context.getString(DsR.string.lib_msg_restored_from_trash),
-                )
+                val message = if (ids.size == 1) {
+                    context.getString(DsR.string.lib_msg_restored_from_trash)
+                } else {
+                    context.getString(DsR.string.trash_restored_many_fmt, ids.size)
+                }
+                snackbarHostState.showSnackbar(message)
             }
         }
     }
@@ -112,14 +125,17 @@ fun RecentlyDeletedRoute(
     val permanentDeleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val trackId = pendingDeleteTrackId
-        pendingDeleteTrackId = null
-        if (result.resultCode == Activity.RESULT_OK && trackId != null) {
-            viewModel.deleteTrackRecord(trackId)
+        val ids = pendingDeleteTrackIds
+        pendingDeleteTrackIds = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && ids.isNotEmpty()) {
+            viewModel.deleteTrackRecords(ids)
             scope.launch {
-                snackbarHostState.showSnackbar(
-                    context.getString(DsR.string.lib_msg_deleted_permanently),
-                )
+                val message = if (ids.size == 1) {
+                    context.getString(DsR.string.lib_msg_deleted_permanently)
+                } else {
+                    context.getString(DsR.string.lib_msg_deleted_many_permanently, ids.size)
+                }
+                snackbarHostState.showSnackbar(message)
             }
         }
     }
@@ -135,7 +151,25 @@ fun RecentlyDeletedRoute(
                 moveToTrash = false,
             )
             if (request != null) {
-                pendingRestoreTrackId = track.id
+                pendingRestoreTrackIds = listOf(track.id)
+                restoreLauncher.launch(request)
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                }
+            }
+        },
+        onRestoreTracks = { tracks ->
+            val restorable = tracks.filter {
+                LibraryMediaActions.checkTrashSupport(it) == TrashSupport.SUPPORTED
+            }
+            val request = LibraryMediaActions.createTrashRequestForTracks(
+                context = context,
+                tracks = restorable,
+                moveToTrash = false,
+            )
+            if (request != null) {
+                pendingRestoreTrackIds = restorable.map { it.id }
                 restoreLauncher.launch(request)
             } else {
                 scope.launch {
@@ -144,51 +178,84 @@ fun RecentlyDeletedRoute(
             }
         },
         onPermanentDeleteTrack = { track ->
-            pendingInAppConfirmTrack = track
+            pendingInAppConfirmTracks = listOf(track)
+        },
+        onPermanentDeleteTracks = { tracks ->
+            if (tracks.isNotEmpty()) {
+                pendingInAppConfirmTracks = tracks
+            }
         },
         onDismiss = onDismiss,
         modifier = modifier,
     )
 
-    pendingInAppConfirmTrack?.let { track ->
+    if (pendingInAppConfirmTracks.isNotEmpty()) {
+        val tracksToConfirm = pendingInAppConfirmTracks
+        val isSingle = tracksToConfirm.size == 1
         ConfirmDeleteDialog(
-            title = stringResource(DsR.string.confirm_delete_forever_title),
-            message = stringResource(DsR.string.confirm_delete_forever_msg, track.title),
+            title = if (isSingle) {
+                stringResource(DsR.string.confirm_delete_forever_title)
+            } else {
+                stringResource(DsR.string.confirm_delete_tracks_title)
+            },
+            message = if (isSingle) {
+                stringResource(DsR.string.confirm_delete_forever_msg, tracksToConfirm.first().title)
+            } else {
+                stringResource(DsR.string.confirm_delete_tracks_permanent_msg, tracksToConfirm.size)
+            },
             dialogTestTag = "trash_permanent_confirm_dialog",
             onConfirm = {
-                pendingInAppConfirmTrack = null
-                val support = LibraryMediaActions.checkTrashSupport(track)
-                if (support == TrashSupport.SUPPORTED) {
-                    val request = LibraryMediaActions.createDeleteRequest(context, track)
+                pendingInAppConfirmTracks = emptyList()
+                val mediaStoreTracks = tracksToConfirm.filter {
+                    LibraryMediaActions.checkTrashSupport(it) == TrashSupport.SUPPORTED
+                }
+                val otherTracks = tracksToConfirm.filter {
+                    LibraryMediaActions.checkTrashSupport(it) != TrashSupport.SUPPORTED
+                }
+
+                if (mediaStoreTracks.isNotEmpty()) {
+                    val request = if (mediaStoreTracks.size == 1) {
+                        LibraryMediaActions.createDeleteRequest(context, mediaStoreTracks.first())
+                    } else {
+                        LibraryMediaActions.createDeleteRequestForTracks(context, mediaStoreTracks)
+                    }
                     if (request != null) {
-                        pendingDeleteTrackId = track.id
+                        pendingDeleteTrackIds = mediaStoreTracks.map { it.id }
                         permanentDeleteLauncher.launch(request)
                     } else {
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
                         }
                     }
-                } else {
+                }
+
+                if (otherTracks.isNotEmpty()) {
                     scope.launch {
-                        val deleted = if (support == TrashSupport.UNSUPPORTED_SAF) {
-                            LibraryMediaActions.deleteSafDocument(context, track)
-                        } else {
-                            LibraryMediaActions.deleteTrackLegacy(context, track)
+                        val deletedIds = mutableListOf<Long>()
+                        otherTracks.forEach { track ->
+                            val support = LibraryMediaActions.checkTrashSupport(track)
+                            val deleted = if (support == TrashSupport.UNSUPPORTED_SAF) {
+                                LibraryMediaActions.deleteSafDocument(context, track)
+                            } else {
+                                LibraryMediaActions.deleteTrackLegacy(context, track)
+                            }
+                            if (deleted) deletedIds.add(track.id)
                         }
-                        if (deleted) {
-                            viewModel.deleteTrackRecord(track.id)
-                            snackbarHostState.showSnackbar(
-                                context.getString(DsR.string.lib_msg_deleted_permanently),
-                            )
-                        } else {
-                            snackbarHostState.showSnackbar(
-                                context.getString(DsR.string.lib_msg_delete_failed),
-                            )
+                        if (deletedIds.isNotEmpty()) {
+                            viewModel.deleteTrackRecords(deletedIds)
+                        }
+                        if (mediaStoreTracks.isEmpty()) {
+                            val message = when {
+                                deletedIds.isEmpty() -> context.getString(DsR.string.lib_msg_delete_failed)
+                                deletedIds.size == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                                else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedIds.size)
+                            }
+                            snackbarHostState.showSnackbar(message)
                         }
                     }
                 }
             },
-            onDismiss = { pendingInAppConfirmTrack = null },
+            onDismiss = { pendingInAppConfirmTracks = emptyList() },
         )
     }
 
@@ -227,12 +294,36 @@ fun RecentlyDeletedScreen(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     nowMs: Long = System.currentTimeMillis(),
     onRestoreTrack: (MediaTrack) -> Unit,
+    onRestoreTracks: (List<MediaTrack>) -> Unit = { tracks -> tracks.forEach(onRestoreTrack) },
     onPermanentDeleteTrack: (MediaTrack) -> Unit,
+    onPermanentDeleteTracks: (List<MediaTrack>) -> Unit = { tracks -> tracks.forEach(onPermanentDeleteTrack) },
     onDismiss: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onDismiss)
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val haptic = LocalHapticFeedback.current
+
+    LaunchedEffect(trashedTracks) {
+        val visibleIds = trashedTracks.mapTo(HashSet(trashedTracks.size)) { it.id }
+        val pruned = selectedIds.filterTo(HashSet()) { it in visibleIds }
+        if (pruned.size != selectedIds.size) {
+            selectedIds = pruned
+        }
+    }
+
+    val selectedTracks = remember(trashedTracks, selectedIds) {
+        trashedTracks.filter { it.id in selectedIds }
+    }
+    val allSelected = trashedTracks.isNotEmpty() && selectedTracks.size == trashedTracks.size
+
+    BackHandler {
+        if (selectedIds.isNotEmpty()) {
+            selectedIds = emptySet()
+        } else {
+            onDismiss()
+        }
+    }
 
     Scaffold(
         modifier = modifier
@@ -266,7 +357,13 @@ fun RecentlyDeletedScreen(
                         contentDescription = stringResource(DsR.string.trash_cd_back),
                         visualSize = 40.dp,
                         iconSize = 20.dp,
-                        onClick = onDismiss,
+                        onClick = {
+                            if (selectedIds.isNotEmpty()) {
+                                selectedIds = emptySet()
+                            } else {
+                                onDismiss()
+                            }
+                        },
                         testTag = "recently_deleted_back_button",
                     )
                     Text(
@@ -277,6 +374,169 @@ fun RecentlyDeletedScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (trashedTracks.isNotEmpty()) {
+                        NothingIconButton(
+                            icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                            contentDescription = stringResource(
+                                if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                            ),
+                            isActive = allSelected,
+                            visualSize = 40.dp,
+                            iconSize = 20.dp,
+                            onClick = {
+                                selectedIds = if (allSelected) {
+                                    emptySet()
+                                } else {
+                                    trashedTracks.mapTo(HashSet(trashedTracks.size)) { it.id }
+                                }
+                            },
+                            testTag = "recently_deleted_select_all_button",
+                        )
+                    }
+                }
+
+                if (selectedTracks.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("recently_deleted_selection_bar"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = { selectedIds = emptySet() },
+                                    modifier = Modifier.testTag("recently_deleted_selection_clear_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(DsR.string.lib_cd_clear_selection),
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(DsR.string.lib_selected_count_fmt, selectedTracks.size),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        selectedIds = if (allSelected) {
+                                            emptySet()
+                                        } else {
+                                            trashedTracks.mapTo(HashSet(trashedTracks.size)) { it.id }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("recently_deleted_selection_toggle_all_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                                        contentDescription = stringResource(
+                                            if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                                        ),
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        val chosen = selectedTracks
+                                        selectedIds = emptySet()
+                                        onRestoreTracks(chosen)
+                                    },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onBackground),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("recently_deleted_batch_restore_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RestoreFromTrash,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                DsR.string.trash_restore_selected_fmt,
+                                                selectedTracks.size,
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        val chosen = selectedTracks
+                                        selectedIds = emptySet()
+                                        onPermanentDeleteTracks(chosen)
+                                    },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(1.dp, VPlayerThemeExtras.colors.accentRed),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("recently_deleted_batch_delete_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteForever,
+                                            contentDescription = null,
+                                            tint = VPlayerThemeExtras.colors.accentRed,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                DsR.string.trash_delete_forever_selected_fmt,
+                                                selectedTracks.size,
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = VPlayerThemeExtras.colors.accentRed,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -291,6 +551,7 @@ fun RecentlyDeletedScreen(
                         testTag = "recently_deleted_empty_state",
                     )
                 } else {
+                    val selectionMode = selectedIds.isNotEmpty()
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -313,6 +574,7 @@ fun RecentlyDeletedScreen(
                             key = { it.id },
                             contentType = { "trashed_track" },
                         ) { track ->
+                            val isSelected = track.id in selectedIds
                             TrashedTrackRow(
                                 track = track,
                                 remainingDays = LibraryMediaActions.calculateRemainingDays(
@@ -320,6 +582,19 @@ fun RecentlyDeletedScreen(
                                     trashedAtMs = track.trashedAtMs,
                                     nowMs = nowMs,
                                 ),
+                                selectionMode = selectionMode,
+                                isSelected = isSelected,
+                                onToggleSelect = {
+                                    selectedIds = if (isSelected) {
+                                        selectedIds - track.id
+                                    } else {
+                                        selectedIds + track.id
+                                    }
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedIds = selectedIds + track.id
+                                },
                                 onRestore = { onRestoreTrack(track) },
                                 onDeleteForever = { onPermanentDeleteTrack(track) },
                             )
@@ -331,16 +606,26 @@ fun RecentlyDeletedScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrashedTrackRow(
     track: MediaTrack,
     remainingDays: Int,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    onLongClick: () -> Unit,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
 ) {
     NothingSurfaceCard(
+        borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
         modifier = Modifier
             .fillMaxWidth()
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() },
+                onLongClick = onLongClick,
+            )
             .testTag("trash_track_row_${track.id}"),
     ) {
         Column(
@@ -354,6 +639,27 @@ private fun TrashedTrackRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (selectionMode) {
+                    Icon(
+                        imageVector = if (isSelected) {
+                            Icons.Rounded.CheckCircle
+                        } else {
+                            Icons.Rounded.RadioButtonUnchecked
+                        },
+                        contentDescription = stringResource(
+                            if (isSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                        ),
+                        tint = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .size(22.dp)
+                            .testTag("trash_select_badge_${track.id}"),
+                    )
+                }
+
                 AlbumArtThumbnail(
                     albumArtUri = track.albumArtUri,
                     contentDescription = track.title,

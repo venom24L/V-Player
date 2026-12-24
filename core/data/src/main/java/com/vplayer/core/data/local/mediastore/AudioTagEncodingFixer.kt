@@ -29,10 +29,20 @@ data class RawId3TextTags(
  */
 object AudioTagEncodingFixer {
 
+    private val WINDOWS_1252: Charset = runCatching { Charset.forName("windows-1252") }
+        .getOrDefault(Charsets.ISO_8859_1)
+
     private val WINDOWS_1256: Charset = runCatching { Charset.forName("windows-1256") }
         .getOrDefault(Charsets.ISO_8859_1)
 
-    private const val MAX_ID3V2_READ_BYTES = 512 * 1024 // 512 KB cap
+    private val CP1252_EXTRA_CHARS: Set<Char> = hashSetOf(
+        '\u20AC', '\u201A', '\u0192', '\u201E', '\u2026', '\u2020', '\u2021',
+        '\u02C6', '\u2030', '\u0160', '\u2039', '\u0152', '\u017D', '\u2018',
+        '\u2019', '\u201C', '\u201D', '\u2022', '\u2013', '\u2014', '\u02DC',
+        '\u2122', '\u0161', '\u203A', '\u0153', '\u017E', '\u0178',
+    )
+
+    private const val MAX_ID3V2_READ_BYTES = 4 * 1024 * 1024 // 4 MB cap (APIC frames are skipped without allocating)
     private const val ID3V1_SIZE_BYTES = 128
 
     /**
@@ -68,26 +78,50 @@ object AudioTagEncodingFixer {
     }
 
     /**
-     * Returns `true` when [raw] looks like ISO-8859-1 mojibake (bytes in `0x80..0xFF`) that
-     * may represent Arabic Windows-1256 or mis-decoded UTF-8.
+     * Returns `true` when [raw] looks like ISO-8859-1 / Windows-1252 mojibake that
+     * may represent mis-decoded UTF-8 (any script) or legacy Arabic Windows-1256.
+     * Avoids flagging valid accented Latin names like `"Café"` or `"Beyoncé"`.
      */
     fun looksLikeMojibake(raw: String?): Boolean {
         if (raw.isNullOrBlank()) return false
-        var hasHighLatin1 = false
-        var hasExistingArabic = false
+        var highCount = 0
+        var nonSpaceCount = 0
+        var consecutiveHigh = 0
+        var maxConsecutiveHigh = 0
+        var hasCp1252Extra = false
+
         for (ch in raw) {
-            if (ch.code in 0x0600..0x06FF || ch.code in 0x0750..0x077F) {
-                hasExistingArabic = true
-            }
-            if (ch.code in 0x0080..0x00FF) {
-                hasHighLatin1 = true
-            }
-            // Any char above 0xFF (except Arabic/general punctuation) means it's not pure ISO-8859-1 mojibake.
-            if (ch.code > 0x00FF && ch.code != 0x200F && ch.code != 0x200E && ch != '\uFFFD') {
+            if (ch.code == 0x200F || ch.code == 0x200E || ch == '\uFFFD') continue
+            if (!ch.isWhitespace()) nonSpaceCount++
+
+            val isHigh = ch.code in 0x0080..0x00FF || ch in CP1252_EXTRA_CHARS
+            if (ch in CP1252_EXTRA_CHARS) hasCp1252Extra = true
+
+            // Any char outside Latin-1 / CP1252 extra range (e.g., already-decoded Arabic, Cyrillic, CJK)
+            // means this string is not pure single-byte mojibake.
+            if (ch.code > 0x00FF && ch !in CP1252_EXTRA_CHARS) {
                 return false
             }
+
+            if (isHigh) {
+                highCount++
+                consecutiveHigh++
+                if (consecutiveHigh > maxConsecutiveHigh) {
+                    maxConsecutiveHigh = consecutiveHigh
+                }
+            } else {
+                consecutiveHigh = 0
+            }
         }
-        return hasHighLatin1 && !hasExistingArabic
+        if (highCount == 0 || nonSpaceCount == 0) return false
+
+        // Definite UTF-8 mojibake (e.g., "Ø§Ù„Ø£ØºÙ†ÙŠØ©", "CafÃ©", "ÐŸÑ€Ð¸Ð²ÐµÑ‚", "Remix Ø¨Ø³").
+        if (tryRecoverUtf8FromSingleByte(raw) != null) return true
+
+        // Possible legacy Windows-1256 Arabic mojibake (avoid flagging single accented Latin letters).
+        if (highCount == 1 && !hasCp1252Extra) return false
+        if (maxConsecutiveHigh >= 2) return true
+        return highCount >= 2 && highCount.toFloat() / nonSpaceCount.toFloat() >= 0.35f
     }
 
     /**
@@ -97,24 +131,26 @@ object AudioTagEncodingFixer {
         isUnreadableTag(raw) || looksLikeMojibake(raw)
 
     /**
-     * Attempts to recover Arabic/UTF-8 text from an ISO-8859-1 mojibake string.
-     * Leaves clean ASCII, valid Arabic, and normal accented Latin untouched.
+     * Attempts to recover UTF-8 (any script) or Windows-1256 Arabic text from ISO-8859-1 /
+     * Windows-1252 mojibake. Leaves clean ASCII, valid Arabic, and normal accented Latin untouched.
      */
     fun repairMojibake(raw: String): String {
         val cleaned = stripControlChars(raw).trim()
         if (cleaned.isEmpty() || !looksLikeMojibake(cleaned)) return cleaned
 
-        val rawBytes = cleaned.toByteArray(Charsets.ISO_8859_1)
+        // 1. Try strict UTF-8 decoding over Windows-1252 (then ISO-8859-1) bytes first.
+        tryRecoverUtf8FromSingleByte(cleaned)?.let { return it }
 
-        // 1. Try strict UTF-8 first (recovers double-decoded UTF-8 Arabic like "Ø§Ù„Ø£ØºÙ†ÙŠØ©").
-        val utf8Candidate = decodeStrict(rawBytes, Charsets.UTF_8)?.let(::stripControlChars)?.trim()
-        if (!utf8Candidate.isNullOrEmpty() && !isUnreadableTag(utf8Candidate) && hasStrongArabic(utf8Candidate)) {
-            return utf8Candidate
-        }
+        val rawBytes = encodeWithCharset(cleaned, WINDOWS_1252)
+            ?: encodeWithCharset(cleaned, Charsets.ISO_8859_1)
+            ?: return cleaned
 
         // 2. Try Windows-1256 (recovers legacy Arabic ID3 tags saved as CP1256 bytes marked ISO-8859-1).
         val win1256Candidate = decodeStrict(rawBytes, WINDOWS_1256)?.let(::stripControlChars)?.trim()
-        if (!win1256Candidate.isNullOrEmpty() && !isUnreadableTag(win1256Candidate) && hasStrongArabic(win1256Candidate)) {
+        if (!win1256Candidate.isNullOrEmpty() &&
+            !isUnreadableTag(win1256Candidate) &&
+            (hasStrongArabic(win1256Candidate) || hasArabicMojibakeToken(cleaned, win1256Candidate))
+        ) {
             return win1256Candidate
         }
 
@@ -127,11 +163,11 @@ object AudioTagEncodingFixer {
     fun decodeId3Bytes(bytes: ByteArray, encodingByte: Int): String? {
         if (bytes.isEmpty()) return null
         val decoded = when (encodingByte) {
-            0x01 -> decodeSafe(bytes, Charsets.UTF_16)
+            0x01 -> decodeUtf16WithBomFallback(bytes)
             0x02 -> decodeSafe(bytes, Charsets.UTF_16BE)
             0x03 -> decodeStrict(bytes, Charsets.UTF_8) ?: decodeSafe(bytes, WINDOWS_1256)
             else -> {
-                // 0x00 (ISO-8859-1): many Arabic MP3s store UTF-8 or Windows-1256 bytes with flag 0x00.
+                // 0x00 (ISO-8859-1): many Arabic/non-Latin MP3s store UTF-8 or Windows-1256 bytes with flag 0x00.
                 val hasHighByte = bytes.any { (it.toInt() and 0xFF) >= 0x80 }
                 if (!hasHighByte) {
                     decodeSafe(bytes, Charsets.ISO_8859_1)
@@ -167,15 +203,23 @@ object AudioTagEncodingFixer {
         }
 
         val repairedId3 = rawId3Value?.let { repairMojibake(it) }?.take(maxLength)?.trim()
-        if (!repairedId3.isNullOrEmpty() && !isUnreadableTag(repairedId3)) {
+        if (!repairedId3.isNullOrEmpty() && !isUnreadableTag(repairedId3) && !looksLikeMojibake(repairedId3)) {
             return repairedId3
         }
 
+        val cleanFallback = stripControlChars(fallback).take(maxLength).trim()
+        if (cleanFallback.isNotEmpty() && !isUnreadableTag(cleanFallback)) {
+            return cleanFallback
+        }
+
+        if (!repairedId3.isNullOrEmpty() && !isUnreadableTag(repairedId3)) {
+            return repairedId3
+        }
         if (!repairedMs.isNullOrEmpty() && !isUnreadableTag(repairedMs)) {
             return repairedMs
         }
 
-        return stripControlChars(fallback).take(maxLength).trim()
+        return cleanFallback
     }
 
     /**
@@ -352,6 +396,105 @@ object AudioTagEncodingFixer {
         }
     }
 
+    private fun tryRecoverUtf8FromSingleByte(text: String): String? {
+        tryDecodeUtf8(encodeWithCharset(text, WINDOWS_1252), text)?.let { return it }
+        return tryDecodeUtf8(encodeWithCharset(text, Charsets.ISO_8859_1), text)
+    }
+
+    private fun tryDecodeUtf8(rawBytes: ByteArray?, originalText: String): String? {
+        if (rawBytes == null) return null
+        val utf8Candidate = decodeStrict(rawBytes, Charsets.UTF_8)
+            ?.let(::stripControlChars)
+            ?.trim()
+            ?: return null
+        if (utf8Candidate.isEmpty() || utf8Candidate.length >= originalText.length) return null
+        if (isUnreadableTag(utf8Candidate) || !hasMeaningfulText(utf8Candidate)) return null
+        if (!hasNonAsciiLetter(utf8Candidate)) return null
+        return utf8Candidate
+    }
+
+    private fun encodeWithCharset(text: String, charset: Charset): ByteArray? = runCatching {
+        val encoder = charset.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val buffer = encoder.encode(java.nio.CharBuffer.wrap(text))
+        ByteArray(buffer.remaining()).also { buffer.get(it) }
+    }.getOrNull()
+
+    private fun decodeUtf16WithBomFallback(bytes: ByteArray): String? {
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) return decodeSafe(bytes, Charsets.UTF_16)
+            if (b0 == 0xFE && b1 == 0xFF) return decodeSafe(bytes, Charsets.UTF_16)
+
+            // Some Windows taggers emit UTF-16 without BOM: detect byte order via zero-byte parity first.
+            var evenZeros = 0
+            var oddZeros = 0
+            for (i in bytes.indices) {
+                if (bytes[i] == 0.toByte()) {
+                    if (i % 2 == 0) evenZeros++ else oddZeros++
+                }
+            }
+            if (oddZeros > evenZeros) return decodeSafe(bytes, Charsets.UTF_16LE)
+            if (evenZeros > oddZeros) return decodeSafe(bytes, Charsets.UTF_16BE)
+
+            // Non-ASCII scripts (e.g. Arabic 0x06xx, Cyrillic 0x04xx) have no zero bytes in UTF-16.
+            val leCandidate = decodeSafe(bytes, Charsets.UTF_16LE)
+            val beCandidate = decodeSafe(bytes, Charsets.UTF_16BE)
+            if (leCandidate != null && beCandidate != null) {
+                return if (utf16ScriptPlausibility(leCandidate) >= utf16ScriptPlausibility(beCandidate)) {
+                    leCandidate
+                } else {
+                    beCandidate
+                }
+            }
+        }
+        return decodeSafe(bytes, Charsets.UTF_16)
+    }
+
+    private fun utf16ScriptPlausibility(text: String): Int {
+        var score = 0
+        for (ch in text) {
+            val code = ch.code
+            when {
+                code == 0x0000 -> Unit
+                ch == '\uFFFD' || ch.isSurrogate() || code in 0xE000..0xF8FF -> score -= 5
+                code < 0x0020 && ch != '\t' && ch != '\n' && ch != '\r' -> score -= 4
+                code in 0x0600..0x06FF || code in 0x0750..0x077F || code in 0x08A0..0x08FF -> score += 4
+                code in 0x0020..0x024F || code in 0x0370..0x05FF -> score += 3
+                code in 0x0900..0x1FFF -> score += 2
+                ch.isLetterOrDigit() || ch.isWhitespace() -> score += 1
+                else -> score -= 2
+            }
+        }
+        return score
+    }
+
+    private fun hasNonAsciiLetter(text: String): Boolean =
+        text.any { ch -> ch.code > 0x007F && ch.isLetter() }
+
+    private fun hasArabicMojibakeToken(source: String, win1256Decoded: String): Boolean {
+        var consecutiveHigh = 0
+        var maxConsecutiveHigh = 0
+        for (ch in source) {
+            if (ch.code in 0x00C0..0x00FF || ch in CP1252_EXTRA_CHARS) {
+                consecutiveHigh++
+                if (consecutiveHigh > maxConsecutiveHigh) maxConsecutiveHigh = consecutiveHigh
+            } else {
+                consecutiveHigh = 0
+            }
+        }
+        if (maxConsecutiveHigh < 3) return false
+        var arabicCount = 0
+        for (ch in win1256Decoded) {
+            if (ch.code in 0x0600..0x06FF || ch.code in 0x0750..0x077F) {
+                arabicCount++
+            }
+        }
+        return arabicCount >= 3
+    }
+
     private fun hasStrongArabic(text: String): Boolean {
         var arabicCount = 0
         var letterCount = 0
@@ -370,6 +513,7 @@ object AudioTagEncodingFixer {
         var hasValidLetter = false
         for (ch in text) {
             if (ch == '\uFFFD') return false
+            if (ch.code in 0xE000..0xF8FF) return false
             if (ch.isLetterOrDigit()) hasValidLetter = true
         }
         return hasValidLetter

@@ -653,6 +653,48 @@ fun PlaylistAddTracksDialog(
                         .testTag("playlist_add_tracks_search"),
                 )
 
+                val selectableIds = remember(filteredTracks, existingTrackIds) {
+                    filteredTracks.filter { it.id !in existingTrackIds }.map { it.id }.toSet()
+                }
+                if (selectableIds.isNotEmpty()) {
+                    val allVisibleSelected = selectableIds.all { it in selectedIds }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        val selectedVisibleCount = selectableIds.count { it in selectedIds }
+                        Text(
+                            text = stringResource(
+                                DsR.string.playlist_add_selected_count_fmt,
+                                selectedVisibleCount,
+                                selectableIds.size,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = {
+                                selectedIds = if (allVisibleSelected) {
+                                    selectedIds - selectableIds
+                                } else {
+                                    selectedIds + selectableIds
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("playlist_add_select_all_button"),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (allVisibleSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+
                 if (filteredTracks.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -670,7 +712,8 @@ fun PlaylistAddTracksDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(260.dp)
+                            .weight(1f, fill = false)
+                            .heightIn(min = 120.dp, max = 260.dp)
                             .testTag("playlist_add_tracks_list"),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

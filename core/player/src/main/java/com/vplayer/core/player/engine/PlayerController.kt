@@ -40,6 +40,7 @@ interface PlayerController {
     fun playNext(tracks: List<MediaTrack>) {}
     fun playQueueIndex(index: Int)
     fun removeQueueItem(index: Int)
+    fun removeTracksFromQueue(trackIds: Set<Long>) {}
 
     /**
      * Signals whether a playback-displaying UI surface is currently visible.

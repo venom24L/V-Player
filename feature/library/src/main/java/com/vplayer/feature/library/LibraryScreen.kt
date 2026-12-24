@@ -913,6 +913,26 @@ fun LibraryScreen(
                             onClick = { showSortSheet = true },
                             testTag = "library_sort_button",
                         )
+                        if (currentVisibleTracks.isNotEmpty()) {
+                            val allTracksSelected = selectedTracks.size == currentVisibleTracks.size
+                            NothingIconButton(
+                                icon = if (allTracksSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                                contentDescription = stringResource(
+                                    if (allTracksSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                                ),
+                                isActive = allTracksSelected,
+                                visualSize = 44.dp,
+                                iconSize = 20.dp,
+                                onClick = {
+                                    selectedTrackIds = if (allTracksSelected) {
+                                        emptySet()
+                                    } else {
+                                        currentVisibleTracks.mapTo(HashSet(currentVisibleTracks.size)) { it.id }
+                                    }
+                                },
+                                testTag = "tracks_select_all_button",
+                            )
+                        }
                     }
                 }
 
@@ -1114,6 +1134,14 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.artistTracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                onToggleSelectAllTracks = {
+                                    val ids = uiState.artistTracks.mapTo(HashSet(uiState.artistTracks.size)) { it.id }
+                                    selectedTrackIds = if (ids.isNotEmpty() && ids.all { it in selectedTrackIds }) {
+                                        emptySet()
+                                    } else {
+                                        ids
+                                    }
+                                },
                                 listState = artistsListState,
                                 detailListState = artistDetailListState,
                             )
@@ -1131,6 +1159,14 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.albumTracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                onToggleSelectAllTracks = {
+                                    val ids = uiState.albumTracks.mapTo(HashSet(uiState.albumTracks.size)) { it.id }
+                                    selectedTrackIds = if (ids.isNotEmpty() && ids.all { it in selectedTrackIds }) {
+                                        emptySet()
+                                    } else {
+                                        ids
+                                    }
+                                },
                                 listState = albumsListState,
                                 detailListState = albumDetailListState,
                             )
@@ -1146,6 +1182,14 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.folderTracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                onToggleSelectAllTracks = {
+                                    val ids = uiState.folderTracks.mapTo(HashSet(uiState.folderTracks.size)) { it.id }
+                                    selectedTrackIds = if (ids.isNotEmpty() && ids.all { it in selectedTrackIds }) {
+                                        emptySet()
+                                    } else {
+                                        ids
+                                    }
+                                },
                                 listState = foldersListState,
                                 detailListState = folderDetailListState,
                             )
@@ -1191,6 +1235,27 @@ fun LibraryScreen(
                                 },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                onToggleSelectAllTracks = {
+                                    val sourceTracks = if (uiState.isFavoritesPlaylistSelected) {
+                                        uiState.favoriteTracks
+                                    } else {
+                                        uiState.playlistTracks
+                                    }
+                                    val ids = sourceTracks.mapTo(HashSet(sourceTracks.size)) { it.id }
+                                    selectedTrackIds = if (ids.isNotEmpty() && ids.all { it in selectedTrackIds }) {
+                                        emptySet()
+                                    } else {
+                                        ids
+                                    }
+                                },
+                                onToggleSelectAllPlaylists = {
+                                    val ids = uiState.playlists.mapTo(HashSet(uiState.playlists.size)) { it.id }
+                                    selectedPlaylistIds = if (ids.isNotEmpty() && ids.all { it in selectedPlaylistIds }) {
+                                        emptySet()
+                                    } else {
+                                        ids
+                                    }
+                                },
                                 selectedPlaylistIds = selectedPlaylistIds,
                                 onCreatePlaylistClick = { showCreatePlaylistDialog = true },
                                 onAddTracksClick = {
@@ -1489,6 +1554,7 @@ private fun FoldersContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    onToggleSelectAllTracks: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     detailListState: LazyListState = rememberLazyListState(),
 ) {
@@ -1516,7 +1582,22 @@ private fun FoldersContent(
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (onToggleSelectAllTracks != null && folderTracks.isNotEmpty()) {
+                    val allSelected = folderTracks.all { it.id in selectedTrackIds }
+                    NothingIconButton(
+                        icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                        contentDescription = stringResource(
+                            if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                        ),
+                        isActive = allSelected,
+                        visualSize = 40.dp,
+                        iconSize = 20.dp,
+                        onClick = onToggleSelectAllTracks,
+                        testTag = "folder_detail_select_all_button",
+                    )
+                }
             }
             DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
             TracksListContent(
@@ -1617,6 +1698,8 @@ private fun PlaylistsContent(
     onTrackClick: (Int) -> Unit = {},
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    onToggleSelectAllTracks: (() -> Unit)? = null,
+    onToggleSelectAllPlaylists: (() -> Unit)? = null,
     selectedPlaylistIds: Set<Long> = emptySet(),
     onCreatePlaylistClick: () -> Unit,
     onAddTracksClick: () -> Unit = {},
@@ -1647,6 +1730,7 @@ private fun PlaylistsContent(
             onTrackClick = onTrackClick,
             selectedTrackIds = selectedTrackIds,
             onTrackLongClick = onTrackLongClick,
+            onToggleSelectAllTracks = onToggleSelectAllTracks,
             listState = favoritesDetailListState,
             onRemoveTrack = onRemoveTrackFromFavorites,
             removeTrackContentDescription = { track ->
@@ -1688,6 +1772,7 @@ private fun PlaylistsContent(
             onTrackClick = onTrackClick,
             selectedTrackIds = selectedTrackIds,
             onTrackLongClick = onTrackLongClick,
+            onToggleSelectAllTracks = onToggleSelectAllTracks,
             listState = detailListState,
             onRemoveTrack = onRemoveTrackFromPlaylist,
             removeTrackContentDescription = { track ->
@@ -1725,16 +1810,36 @@ private fun PlaylistsContent(
                 text = stringResource(DsR.string.lib_playlists_header),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
             )
-            NothingIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = stringResource(DsR.string.lib_cd_create_playlist),
-                isActive = true,
-                visualSize = 40.dp,
-                iconSize = 20.dp,
-                onClick = onCreatePlaylistClick,
-                testTag = "create_playlist_button",
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onToggleSelectAllPlaylists != null && playlists.isNotEmpty()) {
+                    val allSelected = playlists.all { it.id in selectedPlaylistIds }
+                    NothingIconButton(
+                        icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                        contentDescription = stringResource(
+                            if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                        ),
+                        isActive = allSelected,
+                        visualSize = 40.dp,
+                        iconSize = 20.dp,
+                        onClick = onToggleSelectAllPlaylists,
+                        testTag = "playlists_select_all_button",
+                    )
+                }
+                NothingIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = stringResource(DsR.string.lib_cd_create_playlist),
+                    isActive = true,
+                    visualSize = 40.dp,
+                    iconSize = 20.dp,
+                    onClick = onCreatePlaylistClick,
+                    testTag = "create_playlist_button",
+                )
+            }
         }
         DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 

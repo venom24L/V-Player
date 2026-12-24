@@ -199,6 +199,25 @@ object LibraryMediaActions {
     }
 
     /**
+     * Builds a system permanent delete confirmation request for multiple MediaStore items on Android 11+ (API 30+).
+     */
+    fun createDeleteRequestForTracks(
+        context: Context,
+        tracks: List<MediaTrack>,
+    ): IntentSenderRequest? {
+        if (tracks.isEmpty()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val uris = tracks
+            .filter { isMediaStoreUri(it.contentUri) }
+            .mapNotNull { runCatching { Uri.parse(it.contentUri) }.getOrNull() }
+        if (uris.isEmpty()) return null
+        return runCatching {
+            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, uris)
+            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+        }.getOrNull()
+    }
+
+    /**
      * Permanently deletes a SAF-selected document via [DocumentsContract.deleteDocument] on Dispatchers.IO.
      */
     suspend fun deleteSafDocument(context: Context, track: MediaTrack): Boolean =

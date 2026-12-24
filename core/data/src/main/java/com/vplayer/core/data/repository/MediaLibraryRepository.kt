@@ -99,6 +99,9 @@ interface MediaLibraryRepository {
 
     fun observeHiddenTracks(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaTrack>>
     suspend fun setTrackHidden(trackId: Long, isHidden: Boolean)
+    suspend fun setTracksHidden(trackIds: List<Long>, isHidden: Boolean) {
+        trackIds.forEach { setTrackHidden(it, isHidden) }
+    }
 
     fun observeTrashedTracks(mediaType: MediaType = MediaType.AUDIO): Flow<List<MediaTrack>>
     suspend fun markTrackTrashed(trackId: Long, trashedAtMs: Long, expiresAtMs: Long?)
@@ -322,6 +325,12 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     override suspend fun setTrackHidden(trackId: Long, isHidden: Boolean) = withContext(ioDispatcher) {
         trackDao.setHiddenPersistent(trackId, isHidden)
+    }
+
+    override suspend fun setTracksHidden(trackIds: List<Long>, isHidden: Boolean) = withContext(ioDispatcher) {
+        trackIds.distinct().forEach { trackId ->
+            trackDao.setHiddenPersistent(trackId, isHidden)
+        }
     }
 
     override fun observeTrashedTracks(mediaType: MediaType): Flow<List<MediaTrack>> =

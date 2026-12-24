@@ -282,4 +282,63 @@ class QueueOrderOperationsTest {
         // Each entry preserves its real underlying index in `queue`
         assertEquals(listOf(4, 0, 2, 3, 1), display.map { it.index })
     }
+
+    @Test
+    fun `removeByIds removes active track in shuffle mode and advances to next in effective order`() {
+        val queue = listOf(track(1), track(2), track(3), track(4), track(5))
+        // Effective order: [3, 1, 5, 2, 4]
+        val shuffleOrder = intArrayOf(2, 0, 4, 1, 3)
+        val currentIndex = 0 // track 1 is playing
+
+        val result = QueueOrderOperations.removeByIds(
+            items = queue,
+            currentIndex = currentIndex,
+            isShuffleEnabled = true,
+            shuffleOrder = shuffleOrder,
+            removeIds = setOf(1L, 5L),
+            idSelector = { it.id },
+        )
+
+        assertTrue(result.removedActive)
+        assertEquals(listOf(0, 4), result.removedIndices)
+        // Next surviving track after 1 (skipping removed 5) is track 2
+        assertEquals(2L, result.state.items[result.nextActiveIndex].id)
+        assertTrue(QueueOrderOperations.isPermutation(result.state.shuffleOrder, result.state.items.size))
+        assertEquals(listOf(3L, 2L, 4L), effectiveIds(result.state, isShuffleEnabled = true))
+    }
+
+    @Test
+    fun `removeByIds removes non-active tracks without changing active track`() {
+        val queue = listOf(track(1), track(2), track(3), track(4))
+        val result = QueueOrderOperations.removeByIds(
+            items = queue,
+            currentIndex = 2, // track 3 playing
+            isShuffleEnabled = false,
+            shuffleOrder = IntArray(0),
+            removeIds = setOf(1L, 4L),
+            idSelector = { it.id },
+        )
+
+        assertTrue(!result.removedActive)
+        assertEquals(listOf(2L, 3L), result.state.items.map { it.id })
+        assertEquals(3L, result.state.items[result.nextActiveIndex].id)
+    }
+
+    @Test
+    fun `removeByIds empties queue and returns invalid nextActiveIndex when all tracks removed`() {
+        val queue = listOf(track(1), track(2))
+        val result = QueueOrderOperations.removeByIds(
+            items = queue,
+            currentIndex = 0,
+            isShuffleEnabled = true,
+            shuffleOrder = intArrayOf(1, 0),
+            removeIds = setOf(1L, 2L),
+            idSelector = { it.id },
+        )
+
+        assertTrue(result.removedActive)
+        assertTrue(result.state.items.isEmpty())
+        assertEquals(-1, result.nextActiveIndex)
+        assertEquals(0, result.state.shuffleOrder.size)
+    }
 }

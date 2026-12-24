@@ -494,4 +494,10 @@
     <string name="favorites_msg_removed_one">تمت الإزالة من المفضلة</string>
     <string name="favorites_msg_removed_many">تمت إزالة %1$d مقاطع من المفضلة</string>
     <string name="np_cd_toggle_time">تبديل عرض الوقت المتبقي والمدة الأصلية</string>
+    <string name="hidden_files_unhide_many_fmt">تم إرجاع %1$d مقاطع للمكتبة</string>
+    <string name="trash_restored_many_fmt">تم استرجاع %1$d مقاطع مع المفضلة والقوائم</string>
+    <string name="trash_delete_forever_selected_fmt">حذف (%1$d)</string>
+    <string name="trash_restore_selected_fmt">استرجاع (%1$d)</string>
+    <string name="hidden_files_unhide_selected_fmt">إرجاع (%1$d)</string>
+    <string name="playlist_add_selected_count_fmt">محدد: %1$d / %2$d</string>
 </resources>

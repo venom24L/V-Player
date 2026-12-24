@@ -852,6 +852,13 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun unhideTracks(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            mediaLibraryRepository.setTracksHidden(trackIds, false)
+        }
+    }
+
     fun toggleFavorite(track: MediaTrack) {
         viewModelScope.launch {
             mediaLibraryRepository.setFavorite(track.id, !track.isFavorite)
@@ -949,6 +956,8 @@ class LibraryViewModel @Inject constructor(
         defaultExpiresAtMs: Long = trashedAtMs + AudioScanner.DEFAULT_TRASH_RETENTION_MS,
     ) {
         if (tracks.isEmpty()) return
+        val handledIds = tracks.mapTo(HashSet(tracks.size)) { it.id }
+        playerController.removeTracksFromQueue(handledIds)
         synchronized(pendingTrashTracksLock) {
             pendingTrashTracks = (pendingTrashTracks + tracks).distinctBy { it.id }
         }
@@ -963,7 +972,6 @@ class LibraryViewModel @Inject constructor(
                 }
             } finally {
                 synchronized(pendingTrashTracksLock) {
-                    val handledIds = tracks.mapTo(HashSet(tracks.size)) { it.id }
                     pendingTrashTracks = pendingTrashTracks.filterNot { it.id in handledIds }
                 }
             }
@@ -976,6 +984,7 @@ class LibraryViewModel @Inject constructor(
         trashedAtMs: Long = System.currentTimeMillis(),
         expiresAtMs: Long? = null,
     ) {
+        playerController.removeTracksFromQueue(setOf(trackId))
         viewModelScope.launch {
             mediaLibraryRepository.markTrackTrashed(
                 trackId = trackId,
@@ -991,9 +1000,30 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun restoreTrashedTracks(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            trackIds.distinct().forEach { trackId ->
+                mediaLibraryRepository.restoreTrashedTrack(trackId)
+            }
+        }
+    }
+
     fun deleteTrackRecord(trackId: Long) {
+        playerController.removeTracksFromQueue(setOf(trackId))
         viewModelScope.launch {
             mediaLibraryRepository.deleteTrackRecord(trackId)
+        }
+    }
+
+    fun deleteTrackRecords(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        val uniqueIds = trackIds.toSet()
+        playerController.removeTracksFromQueue(uniqueIds)
+        viewModelScope.launch {
+            uniqueIds.forEach { trackId ->
+                mediaLibraryRepository.deleteTrackRecord(trackId)
+            }
         }
     }
 

@@ -273,6 +273,131 @@ object QueueOrderOperations {
         )
     }
 
+    data class QueueRemovalResult<T>(
+        val state: QueueOrderState<T>,
+        val removedIndices: List<Int>,
+        val removedActive: Boolean,
+        val nextActiveIndex: Int,
+    )
+
+    /**
+     * Removes every item whose ID is in [removeIds] while preserving the exact relative
+     * effective playback order of all remaining items.
+     *
+     * When the active track itself is removed and items remain, [nextActiveIndex] points to the
+     * next surviving item in the effective playback order (wrapping around if needed).
+     * When all items are removed, [nextActiveIndex] is `-1`.
+     */
+    fun <T> removeByIds(
+        items: List<T>,
+        currentIndex: Int,
+        isShuffleEnabled: Boolean,
+        shuffleOrder: IntArray,
+        removeIds: Set<Long>,
+        idSelector: (T) -> Long,
+    ): QueueRemovalResult<T> {
+        if (items.isEmpty() || removeIds.isEmpty()) {
+            return QueueRemovalResult(
+                state = QueueOrderState(
+                    items = items,
+                    shuffleOrder = if (isShuffleEnabled) normalizedShuffleOrder(items.size, shuffleOrder) else IntArray(0),
+                    currentIndex = currentIndex,
+                ),
+                removedIndices = emptyList(),
+                removedActive = false,
+                nextActiveIndex = currentIndex,
+            )
+        }
+
+        val removedIndices = ArrayList<Int>()
+        val oldToNew = IntArray(items.size) { -1 }
+        val newItems = ArrayList<T>(items.size)
+        for (i in items.indices) {
+            if (idSelector(items[i]) in removeIds) {
+                removedIndices.add(i)
+            } else {
+                oldToNew[i] = newItems.size
+                newItems.add(items[i])
+            }
+        }
+
+        if (removedIndices.isEmpty()) {
+            return QueueRemovalResult(
+                state = QueueOrderState(
+                    items = items,
+                    shuffleOrder = if (isShuffleEnabled) normalizedShuffleOrder(items.size, shuffleOrder) else IntArray(0),
+                    currentIndex = currentIndex,
+                ),
+                removedIndices = emptyList(),
+                removedActive = false,
+                nextActiveIndex = currentIndex,
+            )
+        }
+
+        val removedActive = currentIndex in items.indices && oldToNew[currentIndex] < 0
+        if (newItems.isEmpty()) {
+            return QueueRemovalResult(
+                state = QueueOrderState(
+                    items = emptyList(),
+                    shuffleOrder = IntArray(0),
+                    currentIndex = -1,
+                ),
+                removedIndices = removedIndices,
+                removedActive = removedActive,
+                nextActiveIndex = -1,
+            )
+        }
+
+        val effectiveOldOrder = if (isShuffleEnabled) {
+            normalizedShuffleOrder(items.size, shuffleOrder)
+        } else {
+            IntArray(items.size) { it }
+        }
+
+        val nextActiveIndex = if (!removedActive && currentIndex in items.indices) {
+            oldToNew[currentIndex]
+        } else if (currentIndex in items.indices) {
+            val activeEffPos = effectiveOldOrder.indexOf(currentIndex).coerceAtLeast(0)
+            var found = -1
+            for (step in 1 until effectiveOldOrder.size) {
+                val candidateOld = effectiveOldOrder[(activeEffPos + step) % effectiveOldOrder.size]
+                val mapped = oldToNew[candidateOld]
+                if (mapped >= 0) {
+                    found = mapped
+                    break
+                }
+            }
+            if (found >= 0) found else 0
+        } else {
+            0
+        }
+
+        val newShuffleOrder = if (isShuffleEnabled) {
+            val updated = IntArray(newItems.size)
+            var writePos = 0
+            for (oldIdx in effectiveOldOrder) {
+                val mapped = oldToNew[oldIdx]
+                if (mapped >= 0) {
+                    updated[writePos++] = mapped
+                }
+            }
+            updated
+        } else {
+            IntArray(0)
+        }
+
+        return QueueRemovalResult(
+            state = QueueOrderState(
+                items = newItems,
+                shuffleOrder = newShuffleOrder,
+                currentIndex = nextActiveIndex,
+            ),
+            removedIndices = removedIndices,
+            removedActive = removedActive,
+            nextActiveIndex = nextActiveIndex,
+        )
+    }
+
     /**
      * Moves an item from [fromDisplayPos] to [toDisplayPos] inside the **current effective order**
      * (wrapping around from the currently playing track if [rotateFromCurrent] is `true`).

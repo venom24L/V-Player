@@ -960,6 +960,74 @@ class Media3PlayerController private constructor(
         }
     }
 
+    override fun removeTracksFromQueue(trackIds: Set<Long>) {
+        if (trackIds.isEmpty()) return
+        val state = _uiState.value
+        val currentQueue = state.queue
+        val currentIdx = state.currentTrack?.let { active ->
+            currentQueue.indexOfFirst { it.id == active.id }
+        } ?: -1
+        val result = QueueOrderOperations.removeByIds(
+            items = currentQueue,
+            currentIndex = currentIdx,
+            isShuffleEnabled = state.isShuffleEnabled,
+            shuffleOrder = state.shuffleOrder.toIntArray(),
+            removeIds = trackIds,
+            idSelector = { it.id },
+        )
+        val activeWasRemoved = result.removedActive ||
+            (state.currentTrack?.id != null && state.currentTrack.id in trackIds)
+
+        if (result.removedIndices.isNotEmpty() || activeWasRemoved) {
+            val nextTrack = result.state.items.getOrNull(result.nextActiveIndex)
+            _uiState.update { prev ->
+                prev.copy(
+                    queue = result.state.items,
+                    shuffleOrder = result.state.shuffleOrder.toList(),
+                    currentTrack = nextTrack,
+                    positionMs = if (activeWasRemoved || nextTrack == null) 0L else prev.positionMs,
+                    durationMs = if (nextTrack == null) 0L else if (activeWasRemoved) nextTrack.durationMs else prev.durationMs,
+                    isPlaying = if (nextTrack == null) false else prev.isPlaying,
+                )
+            }
+        }
+
+        val idsArray = trackIds.toLongArray()
+        withControllerOnMain("removeTracksFromQueue(${trackIds.size})") { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_REMOVE_TRACKS_BY_ID, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                val args = Bundle().apply {
+                    putLongArray(PlaybackService.EXTRA_REMOVE_TRACK_IDS, idsArray)
+                }
+                sendCustomCommandChecked(controller, command, args)
+            } else {
+                val indicesDesc = buildList {
+                    for (i in 0 until controller.mediaItemCount) {
+                        val id = controller.getMediaItemAt(i).mediaId.toLongOrNull()
+                        if (id != null && id in trackIds) add(i)
+                    }
+                }.sortedDescending()
+                if (indicesDesc.isNotEmpty()) {
+                    val activeId = controller.currentMediaItem?.mediaId?.toLongOrNull()
+                    val removingActive = activeId != null && activeId in trackIds
+                    val wasPlaying = controller.isPlaying || controller.playWhenReady
+                    if (indicesDesc.size >= controller.mediaItemCount) {
+                        controller.stop()
+                        controller.clearMediaItems()
+                    } else {
+                        indicesDesc.forEach { controller.removeMediaItem(it) }
+                        if (removingActive) {
+                            controller.seekToDefaultPosition(controller.currentMediaItemIndex.coerceAtLeast(0))
+                            controller.prepare()
+                            if (wasPlaying) controller.play() else controller.pause()
+                        }
+                    }
+                    syncFromController()
+                }
+            }
+        }
+    }
+
     override fun setUiVisible(visible: Boolean) = setUiVisible(visible, source = "default")
 
     override fun setUiVisible(visible: Boolean, source: String) {

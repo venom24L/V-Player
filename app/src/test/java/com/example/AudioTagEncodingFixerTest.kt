@@ -109,6 +109,80 @@ class AudioTagEncodingFixerTest {
         assertEquals("01_fairuz_track", resolved)
     }
 
+    @Test
+    fun `repairMojibake recovers UTF-8 Arabic misdecoded as Windows-1252 punctuation chars`() {
+        val win1252 = Charset.forName("windows-1252")
+        val original = "الأغنية"
+        val mojibake = String(original.toByteArray(Charsets.UTF_8), win1252)
+
+        assertTrue(AudioTagEncodingFixer.looksLikeMojibake(mojibake))
+        assertEquals(original, AudioTagEncodingFixer.repairMojibake(mojibake))
+    }
+
+    @Test
+    fun `repairMojibake recovers mixed Arabic-English and non-Arabic UTF-8 mojibake`() {
+        val win1252 = Charset.forName("windows-1252")
+
+        val mixed = "Remix بس"
+        val mixedMojibake = String(mixed.toByteArray(Charsets.UTF_8), win1252)
+        assertTrue(AudioTagEncodingFixer.looksLikeMojibake(mixedMojibake))
+        assertEquals(mixed, AudioTagEncodingFixer.repairMojibake(mixedMojibake))
+
+        val cyrillic = "Привет"
+        val cyrillicMojibake = String(cyrillic.toByteArray(Charsets.UTF_8), win1252)
+        assertTrue(AudioTagEncodingFixer.looksLikeMojibake(cyrillicMojibake))
+        assertEquals(cyrillic, AudioTagEncodingFixer.repairMojibake(cyrillicMojibake))
+
+        val french = "Café"
+        val frenchMojibake = String(french.toByteArray(Charsets.UTF_8), win1252)
+        assertTrue(AudioTagEncodingFixer.looksLikeMojibake(frenchMojibake))
+        assertEquals(french, AudioTagEncodingFixer.repairMojibake(frenchMojibake))
+    }
+
+    @Test
+    fun `looksLikeMojibake ignores normal accented Latin names`() {
+        assertFalse(AudioTagEncodingFixer.looksLikeMojibake("Café"))
+        assertFalse(AudioTagEncodingFixer.looksLikeMojibake("Beyoncé"))
+        assertFalse(AudioTagEncodingFixer.looksLikeMojibake("Noël & Café"))
+    }
+
+    @Test
+    fun `resolveCleanTag prefers clean filename fallback over persistent mojibake`() {
+        val persistentMojibake = "\u00D7\u00F7\u00B1\u00B5" // high bytes invalid as UTF-8 and non-Arabic in Windows-1256
+        val resolved = AudioTagEncodingFixer.resolveCleanTag(
+            mediaStoreValue = persistentMojibake,
+            rawId3Value = persistentMojibake,
+            fallback = "Clean Song Name",
+            maxLength = 120,
+        )
+        assertEquals("Clean Song Name", resolved)
+    }
+
+    @Test
+    fun `decodeId3Bytes handles UTF-16LE without BOM`() {
+        val original = "مرحبا"
+        val noBomLe = original.toByteArray(Charsets.UTF_16LE)
+        assertEquals(
+            original,
+            AudioTagEncodingFixer.decodeId3Bytes(noBomLe, encodingByte = 0x01),
+        )
+    }
+
+    @Test
+    fun `parseId3v2 skips APIC frame larger than 512KB and still reads TIT2`() {
+        val title = "أغنية بعد الغلاف"
+        val bigCover = ByteArray(600 * 1024) { 0x11 }
+        val bytes = buildId3v23Stream(
+            linkedMapOf(
+                "APIC" to bigCover,
+                "TIT2" to (byteArrayOf(0x03) + title.toByteArray(Charsets.UTF_8)),
+            ),
+        )
+
+        val parsed = AudioTagEncodingFixer.parseId3v2(ByteArrayInputStream(bytes))
+        assertEquals(title, parsed?.title)
+    }
+
     private fun buildId3v23Stream(frames: Map<String, ByteArray>): ByteArray {
         val body = ByteArrayOutputStream()
         for ((id, payload) in frames) {

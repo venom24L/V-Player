@@ -24,9 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Deselect
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +72,7 @@ internal fun ArtistsContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    onToggleSelectAllTracks: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     detailListState: LazyListState = rememberLazyListState(),
 ) {
@@ -92,6 +96,7 @@ internal fun ArtistsContent(
             onTrackClick = onTrackClick,
             selectedTrackIds = selectedTrackIds,
             onTrackLongClick = onTrackLongClick,
+            onToggleSelectAllTracks = onToggleSelectAllTracks,
             listState = detailListState,
             testTagPrefix = "artist_detail",
         )
@@ -156,6 +161,7 @@ internal fun AlbumsContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    onToggleSelectAllTracks: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     detailListState: LazyListState = rememberLazyListState(),
 ) {
@@ -184,6 +190,7 @@ internal fun AlbumsContent(
             onTrackClick = onTrackClick,
             selectedTrackIds = selectedTrackIds,
             onTrackLongClick = onTrackLongClick,
+            onToggleSelectAllTracks = onToggleSelectAllTracks,
             listState = detailListState,
             testTagPrefix = "album_detail",
         )
@@ -307,6 +314,7 @@ internal fun CollectionDetailContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    onToggleSelectAllTracks: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     onRemoveTrack: ((MediaTrack) -> Unit)? = null,
     removeTrackContentDescription: ((MediaTrack) -> String)? = null,
@@ -373,6 +381,20 @@ internal fun CollectionDetailContent(
                     style = VPlayerThemeExtras.textStyles.duration,
                     color = VPlayerThemeExtras.colors.textMuted,
                     maxLines = 1,
+                )
+            }
+            if (onToggleSelectAllTracks != null && tracks.isNotEmpty()) {
+                val allSelected = tracks.all { it.id in selectedTrackIds }
+                NothingIconButton(
+                    icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                    contentDescription = stringResource(
+                        if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                    ),
+                    isActive = allSelected,
+                    visualSize = 40.dp,
+                    iconSize = 20.dp,
+                    onClick = onToggleSelectAllTracks,
+                    testTag = "${testTagPrefix}_select_all_button",
                 )
             }
         }

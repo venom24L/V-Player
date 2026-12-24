@@ -67,6 +67,22 @@ object IncrementalLibrarySync {
         if (existing.mimeType != candidate.mimeType) return true
         val artUri = existing.albumArtUri
         if (artUri.isNullOrBlank() || artUri.startsWith(LEGACY_ALBUM_ART_PREFIX)) return true
+        if (needsTagRepair(existing)) return true
+        return false
+    }
+
+    private fun needsTagRepair(existing: TrackEntity): Boolean {
+        val cleanFileStem = existing.fileName.substringBeforeLast('.').trim()
+        val titleAlreadyFallback = cleanFileStem.isNotEmpty() && existing.title == cleanFileStem
+        if (!titleAlreadyFallback && AudioTagEncodingFixer.needsRawTagLookup(existing.title)) {
+            return true
+        }
+        if (existing.artist.isNotBlank() && AudioTagEncodingFixer.looksLikeMojibake(existing.artist)) {
+            return true
+        }
+        if (existing.album.isNotBlank() && AudioTagEncodingFixer.looksLikeMojibake(existing.album)) {
+            return true
+        }
         return false
     }
 

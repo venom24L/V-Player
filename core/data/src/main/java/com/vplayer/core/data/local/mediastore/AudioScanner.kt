@@ -495,9 +495,23 @@ class AudioScanner @Inject constructor(
                         val rawArtist = safeString(c, artistIdx)
                         val rawAlbum = safeString(c, albumIdx)
 
+                        val artistNeedsLookup = rawArtist != MediaStore.UNKNOWN_STRING &&
+                            rawArtist.isNotBlank() &&
+                            AudioTagEncodingFixer.needsRawTagLookup(rawArtist)
+                        val albumNeedsLookup = rawAlbum != MediaStore.UNKNOWN_STRING &&
+                            rawAlbum.isNotBlank() &&
+                            AudioTagEncodingFixer.needsRawTagLookup(rawAlbum)
+                        val titleNeedsLookup = AudioTagEncodingFixer.needsRawTagLookup(rawTitle)
+
+                        val rawId3 = if (titleNeedsLookup || artistNeedsLookup || albumNeedsLookup) {
+                            AudioTagEncodingFixer.readId3Tags(contentResolver, contentUriObj)
+                        } else {
+                            null
+                        }
+
                         val title = AudioTagEncodingFixer.resolveCleanTag(
                             mediaStoreValue = rawTitle,
-                            rawId3Value = null,
+                            rawId3Value = rawId3?.title,
                             fallback = baseDisplayName.ifBlank { unknownTitle },
                             maxLength = MAX_TITLE_LENGTH,
                         )
@@ -506,7 +520,7 @@ class AudioScanner @Inject constructor(
                         } else {
                             AudioTagEncodingFixer.resolveCleanTag(
                                 mediaStoreValue = rawArtist,
-                                rawId3Value = null,
+                                rawId3Value = rawId3?.artist,
                                 fallback = unknownArtist,
                                 maxLength = MAX_METADATA_LENGTH,
                                 unknownSentinel = MediaStore.UNKNOWN_STRING,
@@ -517,7 +531,7 @@ class AudioScanner @Inject constructor(
                         } else {
                             AudioTagEncodingFixer.resolveCleanTag(
                                 mediaStoreValue = rawAlbum,
-                                rawId3Value = null,
+                                rawId3Value = rawId3?.album,
                                 fallback = "",
                                 maxLength = MAX_METADATA_LENGTH,
                                 unknownSentinel = MediaStore.UNKNOWN_STRING,

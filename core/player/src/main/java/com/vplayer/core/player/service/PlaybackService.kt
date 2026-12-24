@@ -135,6 +135,9 @@ class PlaybackService : MediaSessionService() {
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
     private var autoSaveJob: Job? = null
     private var shuffleJob: Job? = null
+    private var autoTransitionGapJob: Job? = null
+    private var isInAutoTransitionGap: Boolean = false
+    private var isSchedulingAutoTransitionGap: Boolean = false
 
     private var activeTrackId: Long? = null
     private var activeTrackDurationMs: Long = 0L
@@ -372,6 +375,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         stopAutoSaveLoop()
+        cancelAutoTransitionGap()
         flushActivePlaybackState(markWidgetPaused = true)
 
         sleepTimerManager.unbindPlayerCallbacks()
@@ -586,6 +590,12 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (isInAutoTransitionGap && !isSchedulingAutoTransitionGap) {
+                cancelAutoTransitionGap()
+            }
+        }
+
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
             if (!isApplyingRestoredPrefs) {
                 speedSetExternallyBeforeRestore = true
@@ -626,6 +636,9 @@ class PlaybackService : MediaSessionService() {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                     reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
                 ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        cancelAutoTransitionGap()
+                    }
                     val seekPos = newPosition.positionMs.coerceAtLeast(0L)
                     lastKnownPositionMs = seekPos
                     persistSessionAsync(player, overridePosMs = seekPos)
@@ -647,6 +660,9 @@ class PlaybackService : MediaSessionService() {
 
             val completedNaturally = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            if (!completedNaturally) {
+                cancelAutoTransitionGap()
+            }
 
             if (previousTrackId != null) {
                 val positionToSave = if (completedNaturally) {
@@ -670,7 +686,9 @@ class PlaybackService : MediaSessionService() {
                 newTrackId != previousTrackId
 
             // Respect End-of-Track sleep timer before advancing or repeating.
-            if (completedNaturally && sleepTimerManager.onTrackEnded()) {
+            val blockedBySleepTimer = completedNaturally && sleepTimerManager.onTrackEnded()
+            if (blockedBySleepTimer) {
+                cancelAutoTransitionGap()
                 return
             }
 
@@ -733,7 +751,56 @@ class PlaybackService : MediaSessionService() {
             }
             persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
             publishWidgetSnapshotIfChanged(player)
+
+            if (shouldApplyAutoTransitionGap(
+                    reason = reason,
+                    blockedBySleepTimer = false,
+                    playWhenReady = player.playWhenReady,
+                    isMutatingQueueInPlace = isMutatingQueueInPlace,
+                )
+            ) {
+                scheduleAutoTransitionGap(player)
+            }
         }
+    }
+
+    private fun scheduleAutoTransitionGap(player: Player) {
+        cancelAutoTransitionGap()
+        isInAutoTransitionGap = true
+        isSchedulingAutoTransitionGap = true
+        try {
+            player.pause()
+            if (player.currentPosition > 0L) {
+                player.seekTo(0L)
+            }
+            lastKnownPositionMs = 0L
+        } finally {
+            isSchedulingAutoTransitionGap = false
+        }
+        autoTransitionGapJob = serviceScope.launch {
+            try {
+                delay(AUTO_TRANSITION_GAP_MS)
+                if (isActive && isInAutoTransitionGap) {
+                    isInAutoTransitionGap = false
+                    autoTransitionGapJob = null
+                    if (player.mediaItemCount > 0) {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
+                        player.play()
+                    }
+                }
+            } finally {
+                isInAutoTransitionGap = false
+                autoTransitionGapJob = null
+            }
+        }
+    }
+
+    private fun cancelAutoTransitionGap() {
+        autoTransitionGapJob?.cancel()
+        autoTransitionGapJob = null
+        isInAutoTransitionGap = false
     }
 
     private fun applyTrackRepeatMode(player: Player) {
@@ -1307,6 +1374,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_RESHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_PLAY_NEXT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_REMOVE_QUEUE_ITEM, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_REMOVE_TRACKS_BY_ID, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_MOVE_QUEUE_ITEM, Bundle.EMPTY))
                 .build()
             AppErrorLog.info(
@@ -1400,6 +1468,7 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_HEADSETHOOK,
                 -> {
+                    cancelAutoTransitionGap()
                     if (player.mediaItemCount == 0) {
                         handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
                     } else if (player.isPlaying) {
@@ -1417,6 +1486,7 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    cancelAutoTransitionGap()
                     if (player.mediaItemCount == 0) {
                         handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
                     } else {
@@ -1434,6 +1504,7 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_STOP,
                 -> {
+                    cancelAutoTransitionGap()
                     player.pause()
                     true
                 }
@@ -1619,6 +1690,15 @@ class PlaybackService : MediaSessionService() {
                         if (exo != null) {
                             applyRemoveQueueItemCommand(exo, removeIndex)
                             persistQueueOrderAsync(exo)
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
+                    COMMAND_REMOVE_TRACKS_BY_ID -> {
+                        val exo = exoPlayerInstance
+                        val rawIds = args.getLongArray(EXTRA_REMOVE_TRACK_IDS)
+                        if (exo != null && rawIds != null && rawIds.isNotEmpty()) {
+                            applyRemoveTracksByIdCommand(exo, rawIds.toSet())
                         }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
@@ -1856,6 +1936,94 @@ class PlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
+    private fun applyRemoveTracksByIdCommand(exo: ExoPlayer, removeIds: Set<Long>) {
+        val count = exo.mediaItemCount
+        if (count == 0 || removeIds.isEmpty()) return
+
+        val itemIds = List(count) { idx ->
+            exo.getMediaItemAt(idx).mediaId.toLongOrNull() ?: Long.MIN_VALUE
+        }
+        val currentIdx = exo.currentMediaItemIndex
+        val isShuffled = exo.shuffleModeEnabled
+        val result = QueueOrderOperations.removeByIds(
+            items = itemIds,
+            currentIndex = currentIdx,
+            isShuffleEnabled = isShuffled,
+            shuffleOrder = activeShuffleOrder,
+            removeIds = removeIds,
+            idSelector = { it },
+        )
+        if (result.removedIndices.isEmpty()) return
+
+        val wasPlaying = exo.isPlaying || exo.playWhenReady || isInAutoTransitionGap
+        if (result.removedActive) {
+            cancelAutoTransitionGap()
+        }
+
+        shuffleJob?.cancel()
+        isMutatingQueueInPlace = true
+        try {
+            if (result.state.items.isEmpty()) {
+                stopAutoSaveLoop()
+                exo.stop()
+                exo.clearMediaItems()
+                activeTrackId = null
+                activeTrackDurationMs = 0L
+                lastKnownPositionMs = 0L
+                countedPlayForTrackId = null
+                activeShuffleOrder = IntArray(0)
+                lastShuffleTrackId = null
+                lastQueueSignature = emptyList()
+                lastPublishedSnapshot = null
+                publishShuffleOrderToSession(IntArray(0))
+                if (this::playbackSessionStore.isInitialized) {
+                    serviceScope.launch(ioDispatcher) {
+                        runCatching { playbackSessionStore.clear() }
+                    }
+                }
+                triggerNotificationUpdate()
+                return
+            }
+
+            for (removeIdx in result.removedIndices.sortedDescending()) {
+                if (removeIdx in 0 until exo.mediaItemCount) {
+                    exo.removeMediaItem(removeIdx)
+                }
+            }
+            val newIds = snapshotMediaIds(exo)
+            lastQueueSignature = newIds
+
+            if (isShuffled) {
+                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(newIds.size, result.state.shuffleOrder)
+                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
+                activeShuffleOrder = finalOrder
+                lastShuffleTrackId = finalOrder.lastOrNull()?.let { newIds.getOrNull(it) }
+                publishShuffleOrderToSession(finalOrder)
+            } else {
+                activeShuffleOrder = IntArray(0)
+                publishShuffleOrderToSession(IntArray(0))
+            }
+
+            if (result.removedActive) {
+                val nextIndex = result.nextActiveIndex.coerceIn(0, exo.mediaItemCount - 1)
+                exo.seekTo(nextIndex, 0L)
+                exo.prepare()
+                if (wasPlaying) exo.play() else exo.pause()
+                syncActiveTrackMetadata(exo)
+                lastKnownPositionMs = 0L
+                countedPlayForTrackId = null
+                persistSessionAsync(exo, overridePosMs = 0L)
+                publishWidgetSnapshotIfChanged(exo)
+                triggerNotificationUpdate()
+            } else {
+                persistQueueOrderAsync(exo)
+            }
+        } finally {
+            isMutatingQueueInPlace = false
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     private fun applyMoveQueueItemCommand(
         exo: ExoPlayer,
         fromPos: Int,
@@ -1915,6 +2083,7 @@ class PlaybackService : MediaSessionService() {
         overrideRepeatMode: RepeatModeState? = null,
         ensurePlay: Boolean = true,
     ) {
+        cancelAutoTransitionGap()
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
             AppErrorLog.warn("PlaybackService.skipNext", "Ignored: ExoPlayer mediaItemCount == 0")
@@ -1943,6 +2112,7 @@ class PlaybackService : MediaSessionService() {
         forcePreviousTrack: Boolean = true,
         ensurePlay: Boolean = true,
     ) {
+        cancelAutoTransitionGap()
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
             AppErrorLog.warn("PlaybackService.skipPrevious", "Ignored: ExoPlayer mediaItemCount == 0")
@@ -2028,12 +2198,14 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val AUTO_SAVE_INTERVAL_MS: Long = 3_000L
+        const val AUTO_TRANSITION_GAP_MS: Long = 400L
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
         const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_DATE_MODIFIED_SEC: String = "com.vplayer.extra.DATE_MODIFIED_SEC"
         const val EXTRA_REPEAT_COUNT: String = "com.vplayer.extra.REPEAT_COUNT"
         const val EXTRA_SHUFFLE_ORDER: String = "com.vplayer.extra.SHUFFLE_ORDER"
         const val EXTRA_REMOVE_INDEX: String = "com.vplayer.extra.REMOVE_INDEX"
+        const val EXTRA_REMOVE_TRACK_IDS: String = "com.vplayer.extra.REMOVE_TRACK_IDS"
         const val EXTRA_MOVE_FROM: String = "com.vplayer.extra.MOVE_FROM"
         const val EXTRA_MOVE_TO: String = "com.vplayer.extra.MOVE_TO"
         const val EXTRA_ROTATE_FROM_CURRENT: String = "com.vplayer.extra.ROTATE_FROM_CURRENT"
@@ -2056,8 +2228,23 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_RESHUFFLE: String = "com.vplayer.command.RESHUFFLE"
         const val COMMAND_PLAY_NEXT: String = "com.vplayer.command.PLAY_NEXT"
         const val COMMAND_REMOVE_QUEUE_ITEM: String = "com.vplayer.command.REMOVE_QUEUE_ITEM"
+        const val COMMAND_REMOVE_TRACKS_BY_ID: String = "com.vplayer.command.REMOVE_TRACKS_BY_ID"
         const val COMMAND_MOVE_QUEUE_ITEM: String = "com.vplayer.command.MOVE_QUEUE_ITEM"
         const val EXTRA_OPEN_PLAYER: String = "com.vplayer.extra.OPEN_PLAYER"
+
+        internal fun shouldApplyAutoTransitionGap(
+            reason: Int,
+            blockedBySleepTimer: Boolean,
+            playWhenReady: Boolean,
+            isMutatingQueueInPlace: Boolean,
+            gapMs: Long = AUTO_TRANSITION_GAP_MS,
+        ): Boolean {
+            if (gapMs <= 0L || blockedBySleepTimer || !playWhenReady || isMutatingQueueInPlace) {
+                return false
+            }
+            return reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        }
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
         private const val SESSION_ACTIVITY_REQUEST_CODE: Int = 9_402
