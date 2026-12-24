@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
         TrackLyricsEntity::class,
+        HiddenTrackKeyEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class VPlayerDatabase : RoomDatabase() {
@@ -96,6 +97,44 @@ abstract class VPlayerDatabase : RoomDatabase() {
                     SET albumArtUri = NULL
                     WHERE mediaType = 'AUDIO'
                       AND albumArtUri LIKE 'content://media/external/audio/albumart%'
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        /**
+         * Adds `fileName` column to `tracks` and creates `hidden_track_keys` to persist user-hidden
+         * files by stable identity (`relative path + file name + size`) across MediaStore ID changes.
+         * Seeds all currently hidden rows from `tracks` so no previously hidden track is lost.
+         */
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN fileName TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS hidden_track_keys (
+                        stableKey TEXT NOT NULL,
+                        folderPath TEXT NOT NULL,
+                        fileName TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        hiddenAtMs INTEGER NOT NULL,
+                        PRIMARY KEY(stableKey)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO hidden_track_keys (stableKey, folderPath, fileName, sizeBytes, hiddenAtMs)
+                    SELECT
+                        lower(trim(replace(folderPath, '\', '/'), '/ ')) || '|' ||
+                        lower(trim(CASE WHEN fileName != '' THEN fileName ELSE title END)) || '|' ||
+                        size,
+                        folderPath,
+                        CASE WHEN fileName != '' THEN fileName ELSE title END,
+                        size,
+                        0
+                    FROM tracks
+                    WHERE isHidden = 1
                     """.trimIndent(),
                 )
             }

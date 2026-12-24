@@ -267,8 +267,46 @@ interface TrackDao {
     )
     fun observeHiddenTracks(mediaType: String): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: Long): TrackEntity?
+
     @Query("UPDATE tracks SET isHidden = :isHidden WHERE id = :trackId")
     suspend fun setHidden(trackId: Long, isHidden: Boolean)
+
+    @Query("UPDATE tracks SET fileName = :fileName WHERE id = :trackId")
+    suspend fun updateTrackFileName(trackId: Long, fileName: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHiddenTrackKey(entry: HiddenTrackKeyEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHiddenTrackKeys(entries: List<HiddenTrackKeyEntity>)
+
+    @Query("SELECT * FROM hidden_track_keys")
+    suspend fun getAllHiddenTrackKeys(): List<HiddenTrackKeyEntity>
+
+    @Query("DELETE FROM hidden_track_keys WHERE stableKey IN (:stableKeys)")
+    suspend fun deleteHiddenTrackKeys(stableKeys: List<String>)
+
+    @Transaction
+    suspend fun setHiddenPersistent(trackId: Long, isHidden: Boolean) {
+        val track = getTrackById(trackId)
+        setHidden(trackId, isHidden)
+        if (track != null) {
+            if (isHidden) {
+                upsertHiddenTrackKey(HiddenTrackKey.fromTrack(track))
+            } else {
+                val keysToRemove = HiddenTrackKey.candidateKeysForTrack(track).toMutableSet()
+                val existingMatches = getAllHiddenTrackKeys()
+                    .filter { HiddenTrackKey.matches(track, setOf(it.stableKey)) }
+                    .map { it.stableKey }
+                keysToRemove.addAll(existingMatches)
+                if (keysToRemove.isNotEmpty()) {
+                    deleteHiddenTrackKeys(keysToRemove.toList())
+                }
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Recently Deleted (Trash) management — preserves favorites, playlists & counts
@@ -389,7 +427,8 @@ interface TrackDao {
             dateAdded = :dateAdded,
             dateModified = :dateModified,
             uri = :uri,
-            albumArtUri = :albumArtUri
+            albumArtUri = :albumArtUri,
+            fileName = CASE WHEN :fileName != '' THEN :fileName ELSE fileName END
         WHERE id = :id
         """,
     )
@@ -407,6 +446,7 @@ interface TrackDao {
         uri: String,
         albumArtUri: String?,
         dateModified: Long = 0L,
+        fileName: String = "",
     )
 
     @Query("SELECT id FROM tracks WHERE mediaType = :mediaType AND source = :source AND isTrashed = 0")
@@ -442,8 +482,21 @@ interface TrackDao {
             return
         }
 
-        val insertResults = insertNewTracks(scannedTracks)
-        scannedTracks.forEachIndexed { index, track ->
+        val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
+        val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
+        val preparedTracks = scannedTracks.map { track ->
+            if (track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)) {
+                if (track.fileName.isNotBlank()) {
+                    upgradedKeys.add(HiddenTrackKey.fromTrack(track))
+                }
+                track.copy(isHidden = true)
+            } else {
+                track
+            }
+        }
+
+        val insertResults = insertNewTracks(preparedTracks)
+        preparedTracks.forEachIndexed { index, track ->
             // Room returns -1L when IGNORE skipped an existing primary key.
             if (insertResults.getOrNull(index) == -1L) {
                 updateTrackMetadata(
@@ -460,11 +513,18 @@ interface TrackDao {
                     uri = track.uri,
                     albumArtUri = track.albumArtUri,
                     dateModified = track.dateModified,
+                    fileName = track.fileName,
                 )
+                if (track.isHidden) {
+                    setHidden(track.id, true)
+                }
             }
         }
+        if (upgradedKeys.isNotEmpty()) {
+            upsertHiddenTrackKeys(upgradedKeys)
+        }
 
-        val scannedIds = scannedTracks.mapTo(HashSet(scannedTracks.size)) { it.id }
+        val scannedIds = preparedTracks.mapTo(HashSet(preparedTracks.size)) { it.id }
         val existingIds = getTrackIdsByTypeAndSource(mediaType, source)
         val removedIds = existingIds.filter { it !in scannedIds }
         // Chunk deletions to stay safely under SQLite's 999 bound-variable limit on API 24-28.
@@ -475,7 +535,8 @@ interface TrackDao {
 
     /**
      * Applies an incremental sync plan inside a single Room transaction:
-     * inserts only new tracks, updates metadata only for changed tracks (preserving all user data),
+     * inserts only new tracks, updates metadata only for changed tracks (preserving all user data
+     * and re-applying hidden state via [hidden_track_keys] even if MediaStore assigned a new `_ID`),
      * and deletes only removed tracks. Unchanged rows are never written.
      */
     @Transaction
@@ -484,9 +545,24 @@ interface TrackDao {
         updatedTracks: List<TrackEntity>,
         deletedIds: List<Long>,
     ) {
+        val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
+        val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
+
+        fun reconcileHidden(track: TrackEntity): TrackEntity {
+            return if (track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)) {
+                if (track.fileName.isNotBlank()) {
+                    upgradedKeys.add(HiddenTrackKey.fromTrack(track))
+                }
+                track.copy(isHidden = true)
+            } else {
+                track
+            }
+        }
+
         if (newTracks.isNotEmpty()) {
-            val insertResults = insertNewTracks(newTracks)
-            newTracks.forEachIndexed { index, track ->
+            val preparedNew = newTracks.map(::reconcileHidden)
+            val insertResults = insertNewTracks(preparedNew)
+            preparedNew.forEachIndexed { index, track ->
                 if (insertResults.getOrNull(index) == -1L) {
                     updateTrackMetadata(
                         id = track.id,
@@ -502,11 +578,16 @@ interface TrackDao {
                         uri = track.uri,
                         albumArtUri = track.albumArtUri,
                         dateModified = track.dateModified,
+                        fileName = track.fileName,
                     )
+                    if (track.isHidden) {
+                        setHidden(track.id, true)
+                    }
                 }
             }
         }
-        for (track in updatedTracks) {
+        for (rawTrack in updatedTracks) {
+            val track = reconcileHidden(rawTrack)
             updateTrackMetadata(
                 id = track.id,
                 title = track.title,
@@ -521,7 +602,14 @@ interface TrackDao {
                 uri = track.uri,
                 albumArtUri = track.albumArtUri,
                 dateModified = track.dateModified,
+                fileName = track.fileName,
             )
+            if (track.isHidden) {
+                setHidden(track.id, true)
+            }
+        }
+        if (upgradedKeys.isNotEmpty()) {
+            upsertHiddenTrackKeys(upgradedKeys)
         }
         if (deletedIds.isNotEmpty()) {
             deletedIds.chunked(SQLITE_MAX_BIND_PARAMS).forEach { chunk ->
@@ -548,6 +636,18 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
     fun observePlaylistWithTracks(playlistId: Long): Flow<PlaylistWithTracks?>
 
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN playlist_track_cross_ref ref ON t.id = ref.trackId
+        WHERE ref.playlistId = :playlistId
+          AND t.isTrashed = 0
+          AND t.isHidden = 0
+        ORDER BY ref.position ASC, t.title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksInPlaylist(playlistId: Long): Flow<List<TrackEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
@@ -556,6 +656,9 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylistById(playlistId: Long)
+
+    @Query("DELETE FROM playlists WHERE id IN (:playlistIds)")
+    suspend fun deletePlaylistsByIds(playlistIds: List<Long>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addTrackToPlaylist(crossRef: PlaylistTrackCrossRef)

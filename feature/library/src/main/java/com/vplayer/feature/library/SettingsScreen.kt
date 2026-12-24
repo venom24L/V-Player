@@ -35,7 +35,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -109,6 +112,7 @@ import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
@@ -225,6 +229,13 @@ fun SettingsRoute(
         },
         onPickSafFolder = { safFolderPickerLauncher.launch(null) },
         onRemoveSafFolder = viewModel::removeSafHiddenFolder,
+        hubScrollState = viewModel.settingsHubScrollState,
+        languageListState = viewModel.settingsLanguageListState,
+        filesListState = viewModel.settingsFilesListState,
+        playbackListState = viewModel.settingsPlaybackListState,
+        playTimeListState = viewModel.settingsPlayTimeListState,
+        errorLogVerticalScrollState = viewModel.settingsErrorLogVerticalScrollState,
+        errorLogHorizontalScrollState = viewModel.settingsErrorLogHorizontalScrollState,
         onDismiss = onDismiss,
         modifier = modifier,
     )
@@ -260,6 +271,13 @@ fun SettingsScreen(
     onToggleSystemHiddenFiles: (Boolean) -> Unit = {},
     onPickSafFolder: () -> Unit = {},
     onRemoveSafFolder: (String) -> Unit = {},
+    hubScrollState: ScrollState = rememberScrollState(),
+    languageListState: LazyListState = rememberLazyListState(),
+    filesListState: LazyListState = rememberLazyListState(),
+    playbackListState: LazyListState = rememberLazyListState(),
+    playTimeListState: LazyListState = rememberLazyListState(),
+    errorLogVerticalScrollState: ScrollState = rememberScrollState(),
+    errorLogHorizontalScrollState: ScrollState = rememberScrollState(),
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -362,6 +380,7 @@ fun SettingsScreen(
                 ) { page ->
                     when (page) {
                         SettingsSubPage.HUB -> SettingsHubContent(
+                            scrollState = hubScrollState,
                             onOpenTheme = onOpenThemeSettings,
                             onOpenLanguage = { activeSubPage = SettingsSubPage.LANGUAGE },
                             onOpenFiles = { activeSubPage = SettingsSubPage.FILES },
@@ -376,6 +395,7 @@ fun SettingsScreen(
 
                         SettingsSubPage.LANGUAGE -> SettingsLanguagePage(
                             appPreferences = appPreferences,
+                            listState = languageListState,
                             onSelectLanguage = onSelectLanguage,
                         )
 
@@ -385,6 +405,7 @@ fun SettingsScreen(
                             hasAudioPermission = hasAudioPermission,
                             hasVideoPermission = hasVideoPermission,
                             hasNotificationPermission = hasNotificationPermission,
+                            listState = filesListState,
                             onToggleShortAudio = onToggleShortAudio,
                             onOpenHiddenFiles = onOpenHiddenFiles,
                             onToggleSystemHiddenFiles = onToggleSystemHiddenFiles,
@@ -396,15 +417,19 @@ fun SettingsScreen(
 
                         SettingsSubPage.PLAYBACK -> SettingsPlaybackPage(
                             appPreferences = appPreferences,
+                            listState = playbackListState,
                             onEditSeekInterval = { showSeekIntervalDialog = true },
                         )
 
                         SettingsSubPage.PLAY_TIME -> SettingsPlayTimePage(
                             appPreferences = appPreferences,
+                            listState = playTimeListState,
                         )
 
                         SettingsSubPage.ERROR_LOG -> SettingsErrorLogPage(
                             snackbarHostState = snackbarHostState,
+                            verticalScrollState = errorLogVerticalScrollState,
+                            horizontalScrollState = errorLogHorizontalScrollState,
                         )
                     }
                 }
@@ -430,6 +455,7 @@ fun SettingsScreen(
  */
 @Composable
 private fun SettingsHubContent(
+    scrollState: ScrollState = rememberScrollState(),
     onOpenTheme: () -> Unit,
     onOpenLanguage: () -> Unit,
     onOpenFiles: () -> Unit,
@@ -441,6 +467,7 @@ private fun SettingsHubContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .testTag("settings_list"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -541,9 +568,11 @@ private fun SettingsCompactHubRow(
 @Composable
 private fun SettingsLanguagePage(
     appPreferences: AppPreferences,
+    listState: LazyListState = rememberLazyListState(),
     onSelectLanguage: (AppLanguage) -> Unit,
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_subpage_language"),
@@ -592,6 +621,7 @@ private fun SettingsFilesPage(
     hasAudioPermission: Boolean,
     hasVideoPermission: Boolean,
     hasNotificationPermission: Boolean,
+    listState: LazyListState = rememberLazyListState(),
     onToggleShortAudio: (Boolean) -> Unit,
     onOpenHiddenFiles: () -> Unit,
     onToggleSystemHiddenFiles: (Boolean) -> Unit,
@@ -603,6 +633,7 @@ private fun SettingsFilesPage(
     val allPermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_subpage_files"),
@@ -864,9 +895,11 @@ private fun PermissionStatusLine(
 @Composable
 private fun SettingsPlaybackPage(
     appPreferences: AppPreferences,
+    listState: LazyListState = rememberLazyListState(),
     onEditSeekInterval: () -> Unit,
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_subpage_playback"),
@@ -899,8 +932,10 @@ private fun SettingsPlaybackPage(
 @Composable
 private fun SettingsPlayTimePage(
     appPreferences: AppPreferences,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_subpage_playtime"),
@@ -948,10 +983,13 @@ private fun SettingsPlayTimePage(
 @Composable
 private fun SettingsErrorLogPage(
     snackbarHostState: SnackbarHostState,
+    verticalScrollState: ScrollState = rememberScrollState(),
+    horizontalScrollState: ScrollState = rememberScrollState(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val logText by AppErrorLog.logText.collectAsStateWithLifecycle()
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         AppErrorLog.refresh()
@@ -1029,14 +1067,7 @@ private fun SettingsErrorLogPage(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("error_log_clear_button"),
-                onClick = {
-                    AppErrorLog.clear()
-                    scope.launch {
-                        snackbarHostState.showSnackbar(
-                            context.getString(DsR.string.settings_error_log_cleared),
-                        )
-                    }
-                },
+                onClick = { showClearConfirmDialog = true },
                 enabled = logText.isNotBlank(),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface,
@@ -1095,14 +1126,34 @@ private fun SettingsErrorLogPage(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
+                            .verticalScroll(verticalScrollState)
+                            .horizontalScroll(horizontalScrollState)
                             .padding(12.dp)
                             .testTag("error_log_content"),
                     )
                 }
             }
         }
+    }
+
+    if (showClearConfirmDialog) {
+        ConfirmDeleteDialog(
+            title = stringResource(DsR.string.confirm_clear_error_log_title),
+            message = stringResource(DsR.string.confirm_clear_error_log_msg),
+            dialogTestTag = "error_log_clear_confirm_dialog",
+            confirmTestTag = "error_log_clear_confirm_button",
+            cancelTestTag = "error_log_clear_cancel_button",
+            onConfirm = {
+                showClearConfirmDialog = false
+                AppErrorLog.clear()
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(DsR.string.settings_error_log_cleared),
+                    )
+                }
+            },
+            onDismiss = { showClearConfirmDialog = false },
+        )
     }
 }
 

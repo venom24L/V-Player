@@ -4,6 +4,7 @@
     <string name="ui_brand_title">V-Player</string>
     <string name="ui_close">Close</string>
     <string name="ui_cancel">Cancel</string>
+    <string name="ui_delete">Delete</string>
     <string name="ui_save">Save</string>
     <string name="ui_retry">Retry</string>
     <string name="ui_back">Back</string>
@@ -35,8 +36,10 @@
     <string name="lib_cd_back_folders">Back to folders</string>
     <string name="lib_cd_back_artists">Back to artists</string>
     <string name="lib_cd_back_albums">Back to albums</string>
+    <string name="lib_cd_back_playlists">Back to playlists</string>
     <string name="lib_cd_create_playlist">Create playlist</string>
     <string name="lib_cd_delete_playlist">Delete %1$s</string>
+    <string name="lib_cd_delete_selected_playlists">Delete selected playlists</string>
     <string name="lib_playlists_header">Playlists</string>
     <string name="lib_folder_meta_fmt">%1$d tracks · %2$s</string>
     <string name="lib_collection_meta_fmt">%1$d tracks · %2$s</string>
@@ -446,4 +449,28 @@
     <string name="mini_player_cd_toggle_time">Toggle remaining time or total duration</string>
     <string name="lib_msg_play_next_one">Playing track next</string>
     <string name="lib_msg_play_next_many">Playing %1$d tracks next</string>
+
+    <!-- Playlist Detail & Confirmation Dialogs -->
+    <string name="action_remove_from_playlist">Remove from playlist</string>
+    <string name="lib_cd_remove_from_playlist">Remove %1$s from playlist</string>
+    <string name="lib_msg_removed_from_playlist">Removed from playlist (file kept on device)</string>
+    <string name="lib_msg_removed_many_from_playlist">Removed %1$d tracks from playlist (files kept on device)</string>
+    <string name="lib_playlist_empty_title">Playlist is empty</string>
+    <string name="lib_playlist_empty_subtitle">Add tracks from any song\'s options menu.</string>
+    <string name="confirm_delete_track_title">Delete track?</string>
+    <string name="confirm_delete_tracks_title">Delete tracks?</string>
+    <string name="confirm_delete_track_trash_msg">\"%1$s\" will be moved to Trash.</string>
+    <string name="confirm_delete_tracks_trash_msg">%1$d tracks will be moved to Trash.</string>
+    <string name="confirm_delete_track_permanent_msg">\"%1$s\" will be permanently deleted from your device and cannot be undone.</string>
+    <string name="confirm_delete_tracks_permanent_msg">%1$d tracks will be permanently deleted from your device and cannot be undone.</string>
+    <string name="confirm_delete_playlist_title">Delete playlist?</string>
+    <string name="confirm_delete_playlists_title">Delete playlists?</string>
+    <string name="confirm_delete_playlist_msg">Playlist \"%1$s\" will be deleted. Audio files on your device will not be removed.</string>
+    <string name="confirm_delete_playlists_msg">%1$d playlists will be deleted. Audio files on your device will not be removed.</string>
+    <string name="lib_msg_playlists_deleted_fmt">Deleted %1$d playlists</string>
+    <string name="confirm_delete_forever_title">Delete permanently?</string>
+    <string name="confirm_delete_forever_msg">\"%1$s\" will be permanently deleted from your device and cannot be undone.</string>
+    <string name="confirm_clear_error_log_title">Clear error log?</string>
+    <string name="confirm_clear_error_log_msg">All recorded error log entries on this device will be deleted.</string>
+    <string name="lyrics_delete_dialog_message_track">Saved lyrics for \"%1$s\" will be deleted.</string>
 </resources>

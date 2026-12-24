@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,6 +78,7 @@ fun HiddenFilesRoute(
     HiddenFilesScreen(
         hiddenTracks = hiddenTracks,
         snackbarHostState = snackbarHostState,
+        listState = viewModel.hiddenFilesListState,
         onUnhideTrack = { track ->
             viewModel.unhideTrack(track.id)
             scope.launch {
@@ -95,6 +98,7 @@ fun HiddenFilesScreen(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onUnhideTrack: (MediaTrack) -> Unit,
     onDismiss: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onDismiss)
@@ -157,6 +161,7 @@ fun HiddenFilesScreen(
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()

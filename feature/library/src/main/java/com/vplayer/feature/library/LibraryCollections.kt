@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -67,6 +68,8 @@ internal fun ArtistsContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    detailListState: LazyListState = rememberLazyListState(),
 ) {
     val unknownLabel = stringResource(DsR.string.lib_unknown_label)
 
@@ -88,6 +91,7 @@ internal fun ArtistsContent(
             onTrackClick = onTrackClick,
             selectedTrackIds = selectedTrackIds,
             onTrackLongClick = onTrackLongClick,
+            listState = detailListState,
             testTagPrefix = "artist_detail",
         )
         return
@@ -103,7 +107,6 @@ internal fun ArtistsContent(
         return
     }
 
-    val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -152,6 +155,8 @@ internal fun AlbumsContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    detailListState: LazyListState = rememberLazyListState(),
 ) {
     val unknownLabel = stringResource(DsR.string.lib_unknown_label)
 
@@ -178,6 +183,7 @@ internal fun AlbumsContent(
             onTrackClick = onTrackClick,
             selectedTrackIds = selectedTrackIds,
             onTrackLongClick = onTrackLongClick,
+            listState = detailListState,
             testTagPrefix = "album_detail",
         )
         return
@@ -193,7 +199,6 @@ internal fun AlbumsContent(
         return
     }
 
-    val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -285,7 +290,7 @@ private fun CollectionRow(
 }
 
 @Composable
-private fun CollectionDetailContent(
+internal fun CollectionDetailContent(
     title: String,
     subtitle: String?,
     trackCount: Int,
@@ -301,6 +306,11 @@ private fun CollectionDetailContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    onRemoveTrack: ((MediaTrack) -> Unit)? = null,
+    removeTrackContentDescription: ((MediaTrack) -> String)? = null,
+    removeTrackTestTagPrefix: String? = null,
+    emptyContent: (@Composable () -> Unit)? = null,
     testTagPrefix: String,
 ) {
     Column(
@@ -394,14 +404,22 @@ private fun CollectionDetailContent(
         Spacer(modifier = Modifier.height(6.dp))
         DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        TracksListContent(
-            tracks = tracks,
-            activeTrackId = activeTrackId,
-            isPlaying = isPlaying,
-            onTrackClick = onTrackClick,
-            selectedTrackIds = selectedTrackIds,
-            onTrackLongClick = onTrackLongClick,
-        )
+        if (tracks.isEmpty() && emptyContent != null) {
+            emptyContent()
+        } else {
+            TracksListContent(
+                tracks = tracks,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                onTrackClick = onTrackClick,
+                selectedTrackIds = selectedTrackIds,
+                onTrackLongClick = onTrackLongClick,
+                listState = listState,
+                onRemoveTrack = onRemoveTrack,
+                removeTrackContentDescription = removeTrackContentDescription,
+                removeTrackTestTagPrefix = removeTrackTestTagPrefix,
+            )
+        }
     }
 }
 

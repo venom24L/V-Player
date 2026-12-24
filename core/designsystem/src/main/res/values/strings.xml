@@ -4,6 +4,7 @@
     <string name="ui_brand_title">V-Player</string>
     <string name="ui_close">إغلاق</string>
     <string name="ui_cancel">إلغاء</string>
+    <string name="ui_delete">حذف</string>
     <string name="ui_save">حفظ</string>
     <string name="ui_retry">إعادة المحاولة</string>
     <string name="ui_back">رجوع</string>
@@ -35,8 +36,10 @@
     <string name="lib_cd_back_folders">العودة للمجلدات</string>
     <string name="lib_cd_back_artists">العودة للفنانين</string>
     <string name="lib_cd_back_albums">العودة للألبومات</string>
+    <string name="lib_cd_back_playlists">العودة لقوائم التشغيل</string>
     <string name="lib_cd_create_playlist">إنشاء قائمة جديدة</string>
     <string name="lib_cd_delete_playlist">حذف %1$s</string>
+    <string name="lib_cd_delete_selected_playlists">حذف قوائم التشغيل المحددة</string>
     <string name="lib_playlists_header">قوائم التشغيل</string>
     <string name="lib_folder_meta_fmt">%1$d ملفات · %2$s</string>
     <string name="lib_collection_meta_fmt">%1$d مقاطع · %2$s</string>
@@ -446,4 +449,28 @@
     <string name="mini_player_cd_toggle_time">تبديل عرض الوقت المتبقي أو المدة الكلية</string>
     <string name="lib_msg_play_next_one">سيتم تشغيل المقطع تالياً</string>
     <string name="lib_msg_play_next_many">سيتم تشغيل %1$d مقاطع تالياً</string>
+
+    <!-- Playlist Detail & Confirmation Dialogs -->
+    <string name="action_remove_from_playlist">إزالة من القائمة</string>
+    <string name="lib_cd_remove_from_playlist">إزالة %1$s من القائمة</string>
+    <string name="lib_msg_removed_from_playlist">تمت إزالة المقطع من القائمة (الملف محفوظ على الجهاز)</string>
+    <string name="lib_msg_removed_many_from_playlist">تمت إزالة %1$d مقاطع من القائمة (الملفات محفوظة على الجهاز)</string>
+    <string name="lib_playlist_empty_title">القائمة فارغة</string>
+    <string name="lib_playlist_empty_subtitle">أضف مقاطع إلى هذه القائمة من خيارات أي أغنية.</string>
+    <string name="confirm_delete_track_title">حذف المقطع؟</string>
+    <string name="confirm_delete_tracks_title">حذف المقاطع؟</string>
+    <string name="confirm_delete_track_trash_msg">سيتم نقل «%1$s» إلى سلة المهملات.</string>
+    <string name="confirm_delete_tracks_trash_msg">سيتم نقل %1$d مقاطع إلى سلة المهملات.</string>
+    <string name="confirm_delete_track_permanent_msg">سيتم حذف «%1$s» نهائياً من الجهاز ولا يمكن التراجع.</string>
+    <string name="confirm_delete_tracks_permanent_msg">سيتم حذف %1$d مقاطع نهائياً من الجهاز ولا يمكن التراجع.</string>
+    <string name="confirm_delete_playlist_title">حذف قائمة التشغيل؟</string>
+    <string name="confirm_delete_playlists_title">حذف قوائم التشغيل؟</string>
+    <string name="confirm_delete_playlist_msg">سيتم حذف قائمة التشغيل «%1$s» فقط. ستبقى الملفات الصوتية محفوظة على جهازك.</string>
+    <string name="confirm_delete_playlists_msg">سيتم حذف %1$d قوائم تشغيل فقط. ستبقى الملفات الصوتية محفوظة على جهازك.</string>
+    <string name="lib_msg_playlists_deleted_fmt">تم حذف %1$d قوائم تشغيل</string>
+    <string name="confirm_delete_forever_title">حذف نهائي؟</string>
+    <string name="confirm_delete_forever_msg">سيتم حذف «%1$s» نهائياً من جهازك ولا يمكن التراجع عن ذلك.</string>
+    <string name="confirm_clear_error_log_title">مسح سجل الأخطاء؟</string>
+    <string name="confirm_clear_error_log_msg">سيتم حذف جميع الأخطاء المسجلة في التطبيق ولا يمكن التراجع.</string>
+    <string name="lyrics_delete_dialog_message_track">سيتم حذف الكلمات المحفوظة لمقطع «%1$s» فقط.</string>
 </resources>

@@ -13,6 +13,7 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.model.Playlist
+import java.util.Locale
 
 /**
  * Cached MediaStore track row enabling fast, offline-first library queries on low-RAM devices.
@@ -59,7 +60,117 @@ data class TrackEntity(
     @ColumnInfo(defaultValue = "0") val lastPlayedAtMs: Long = 0L,
     @ColumnInfo(defaultValue = "0") val skipCount: Int = 0,
     @ColumnInfo(defaultValue = "0") val dateModified: Long = 0L,
+    @ColumnInfo(defaultValue = "''") val fileName: String = "",
 )
+
+/**
+ * Persistent registry of user-hidden tracks keyed by a stable file identity
+ * (`normalized relative folderPath | normalized fileName | sizeBytes`) rather than volatile
+ * MediaStore `_ID` values, so hidden tracks stay hidden after rescans, OS updates, or re-indexing.
+ */
+@Entity(tableName = "hidden_track_keys")
+data class HiddenTrackKeyEntity(
+    @PrimaryKey val stableKey: String,
+    val folderPath: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val hiddenAtMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Deterministic key builder/matcher for [HiddenTrackKeyEntity].
+ */
+object HiddenTrackKey {
+    fun normalizeFolderPath(raw: String): String =
+        raw.replace('\\', '/')
+            .replace(MULTI_SLASH_REGEX, "/")
+            .trim()
+            .trim('/')
+            .lowercase(Locale.ROOT)
+
+    fun normalizeName(raw: String): String =
+        raw.trim().lowercase(Locale.ROOT)
+
+    fun build(
+        folderPath: String,
+        fileName: String,
+        fallbackTitle: String = "",
+        sizeBytes: Long,
+    ): String {
+        val normPath = normalizeFolderPath(folderPath)
+        val chosenName = fileName.ifBlank { fallbackTitle }
+        val normName = normalizeName(chosenName)
+        return "$normPath|$normName|${sizeBytes.coerceAtLeast(0L)}"
+    }
+
+    fun buildLegacy(
+        folderPath: String,
+        title: String,
+        sizeBytes: Long,
+    ): String {
+        val normPath = normalizeFolderPath(folderPath)
+        val normTitle = normalizeName(title)
+        return "$normPath|$normTitle|${sizeBytes.coerceAtLeast(0L)}"
+    }
+
+    fun fromTrack(
+        track: TrackEntity,
+        hiddenAtMs: Long = System.currentTimeMillis(),
+    ): HiddenTrackKeyEntity {
+        val chosenName = track.fileName.ifBlank { track.title }.trim()
+        return HiddenTrackKeyEntity(
+            stableKey = build(
+                folderPath = track.folderPath,
+                fileName = track.fileName,
+                fallbackTitle = track.title,
+                sizeBytes = track.size,
+            ),
+            folderPath = track.folderPath,
+            fileName = chosenName,
+            sizeBytes = track.size.coerceAtLeast(0L),
+            hiddenAtMs = hiddenAtMs,
+        )
+    }
+
+    fun candidateKeysForTrack(track: TrackEntity): Set<String> = buildSet {
+        add(
+            build(
+                folderPath = track.folderPath,
+                fileName = track.fileName,
+                fallbackTitle = track.title,
+                sizeBytes = track.size,
+            ),
+        )
+        if (track.title.isNotBlank()) {
+            add(buildLegacy(track.folderPath, track.title, track.size))
+        }
+        val baseName = track.fileName.substringBeforeLast('.')
+        if (baseName.isNotBlank()) {
+            add(buildLegacy(track.folderPath, baseName, track.size))
+        }
+    }
+
+    fun normalizedKeySet(entries: List<HiddenTrackKeyEntity>): Set<String> =
+        entries.flatMapTo(HashSet(entries.size * 2)) { entry ->
+            buildSet {
+                add(entry.stableKey)
+                add(
+                    build(
+                        folderPath = entry.folderPath,
+                        fileName = entry.fileName,
+                        sizeBytes = entry.sizeBytes,
+                    ),
+                )
+            }
+        }
+
+    fun matches(track: TrackEntity, storedKeys: Set<String>): Boolean {
+        if (storedKeys.isEmpty()) return false
+        return candidateKeysForTrack(track).any { it in storedKeys }
+    }
+
+    private val MULTI_SLASH_REGEX = Regex("/+")
+}
 
 /**
  * User-created local playlist stored in Room.

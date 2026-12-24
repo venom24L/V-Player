@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.local.db.HiddenTrackKey
 import com.vplayer.core.data.local.db.PlaylistDao
 import com.vplayer.core.data.local.db.PlaylistEntity
 import com.vplayer.core.data.local.db.PlaylistTrackCrossRef
@@ -104,6 +105,7 @@ interface MediaLibraryRepository {
     suspend fun refreshTrashedMetadata() {}
 
     fun observePlaylists(): Flow<List<Playlist>>
+    fun observePlaylistTracks(playlistId: Long): Flow<List<MediaTrack>> = kotlinx.coroutines.flow.flowOf(emptyList())
 
     suspend fun refreshAudioLibrary(includeShortAudio: Boolean = false): LibrarySyncResult
     suspend fun refreshSafHiddenAudio(treeUris: Set<String>): LibrarySyncResult
@@ -123,6 +125,9 @@ interface MediaLibraryRepository {
     suspend fun createPlaylist(name: String): Long
     suspend fun renamePlaylist(playlistId: Long, name: String)
     suspend fun deletePlaylist(playlistId: Long)
+    suspend fun deletePlaylists(playlistIds: List<Long>) {
+        playlistIds.forEach { deletePlaylist(it) }
+    }
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long, position: Int)
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
 
@@ -294,7 +299,7 @@ class LocalMediaLibraryRepository @Inject constructor(
             .flowOn(ioDispatcher)
 
     override suspend fun setTrackHidden(trackId: Long, isHidden: Boolean) = withContext(ioDispatcher) {
-        trackDao.setHidden(trackId, isHidden)
+        trackDao.setHiddenPersistent(trackId, isHidden)
     }
 
     override fun observeTrashedTracks(mediaType: MediaType): Flow<List<MediaTrack>> =
@@ -411,6 +416,16 @@ class LocalMediaLibraryRepository @Inject constructor(
 
                 is IncrementalAudioScanResult.Success -> {
                     try {
+                        if (scanResult.hiddenFileNameBackfills.isNotEmpty()) {
+                            val keysToUpsert = scanResult.hiddenFileNameBackfills.mapNotNull { (trackId, fileName) ->
+                                val existing = existingById[trackId] ?: return@mapNotNull null
+                                trackDao.updateTrackFileName(trackId, fileName)
+                                HiddenTrackKey.fromTrack(existing.copy(fileName = fileName))
+                            }
+                            if (keysToUpsert.isNotEmpty()) {
+                                trackDao.upsertHiddenTrackKeys(keysToUpsert)
+                            }
+                        }
                         if (scanResult.newTracks.isNotEmpty() ||
                             scanResult.updatedTracks.isNotEmpty() ||
                             scanResult.deletedIds.isNotEmpty()
@@ -686,8 +701,19 @@ class LocalMediaLibraryRepository @Inject constructor(
             }
         }
 
+    override fun observePlaylistTracks(playlistId: Long): Flow<List<MediaTrack>> =
+        playlistDao.observeTracksInPlaylist(playlistId)
+            .map { entities -> entities.map { it.toDomain() } }
+            .flowOn(ioDispatcher)
+
     override suspend fun deletePlaylist(playlistId: Long) = withContext(ioDispatcher) {
         playlistDao.deletePlaylistById(playlistId)
+    }
+
+    override suspend fun deletePlaylists(playlistIds: List<Long>) = withContext(ioDispatcher) {
+        playlistIds.distinct().chunked(900).forEach { chunk ->
+            playlistDao.deletePlaylistsByIds(chunk)
+        }
     }
 
     override suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long, position: Int) =

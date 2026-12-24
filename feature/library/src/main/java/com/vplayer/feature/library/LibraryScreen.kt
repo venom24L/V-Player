@@ -8,8 +8,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Deselect
@@ -46,6 +51,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.SelectAll
@@ -71,18 +77,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
@@ -97,6 +107,7 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
@@ -161,7 +172,6 @@ fun LibraryRoute(
     }
 
     var pendingTrashTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var confirmPermanentDelete by remember { mutableStateOf<Pair<List<MediaTrack>, TrashSupport>?>(null) }
 
     val trashLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -253,6 +263,28 @@ fun LibraryRoute(
         onCloseAlbum = viewModel::closeAlbum,
         onOpenFolder = viewModel::openFolder,
         onCloseFolder = viewModel::closeFolder,
+        onOpenPlaylist = viewModel::openPlaylist,
+        onClosePlaylist = viewModel::closePlaylist,
+        onRemoveTracksFromPlaylist = { playlist, tracks ->
+            viewModel.removeTracksFromPlaylist(playlist.id, tracks.map { it.id })
+            scope.launch {
+                val msg = if (tracks.size == 1) {
+                    context.getString(DsR.string.lib_msg_removed_from_playlist)
+                } else {
+                    context.getString(DsR.string.lib_msg_removed_many_from_playlist, tracks.size)
+                }
+                snackbarHostState.showSnackbar(msg)
+            }
+        },
+        tracksListState = viewModel.tracksListState,
+        playlistsListState = viewModel.playlistsListState,
+        foldersListState = viewModel.foldersListState,
+        artistsListState = viewModel.artistsListState,
+        albumsListState = viewModel.albumsListState,
+        artistDetailListState = viewModel.artistDetailListState,
+        albumDetailListState = viewModel.albumDetailListState,
+        folderDetailListState = viewModel.folderDetailListState,
+        playlistDetailListState = viewModel.playlistDetailListState,
         onCreatePlaylist = { name ->
             viewModel.createPlaylist(name)
             scope.launch {
@@ -284,6 +316,19 @@ fun LibraryRoute(
             viewModel.deletePlaylist(playlist.id)
             scope.launch {
                 snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_playlist_deleted))
+            }
+        },
+        onDeletePlaylists = { playlistsToDelete ->
+            if (playlistsToDelete.isNotEmpty()) {
+                viewModel.deletePlaylists(playlistsToDelete.map { it.id })
+                scope.launch {
+                    val msg = if (playlistsToDelete.size == 1) {
+                        context.getString(DsR.string.lib_msg_playlist_deleted)
+                    } else {
+                        context.getString(DsR.string.lib_msg_playlists_deleted_fmt, playlistsToDelete.size)
+                    }
+                    snackbarHostState.showSnackbar(msg)
+                }
             }
         },
         onShareTrack = { track ->
@@ -342,7 +387,7 @@ fun LibraryRoute(
             }
         },
         onDeleteTrack = { track ->
-            when (val support = LibraryMediaActions.checkTrashSupport(track)) {
+            when (LibraryMediaActions.checkTrashSupport(track)) {
                 TrashSupport.SUPPORTED -> {
                     val request = LibraryMediaActions.createTrashRequest(
                         context = context,
@@ -362,8 +407,9 @@ fun LibraryRoute(
                 TrashSupport.UNSUPPORTED_SAF -> {
                     scope.launch {
                         val capability = LibraryMediaActions.inspectSafDeleteCapability(context, track)
-                        if (capability.supportsDelete) {
-                            confirmPermanentDelete = listOf(track) to support
+                        if (capability.supportsDelete && LibraryMediaActions.deleteSafDocument(context, track)) {
+                            viewModel.deleteTrackRecord(track.id)
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_deleted_permanently))
                         } else {
                             snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
                         }
@@ -371,7 +417,14 @@ fun LibraryRoute(
                 }
 
                 TrashSupport.UNSUPPORTED_LEGACY_ANDROID -> {
-                    confirmPermanentDelete = listOf(track) to support
+                    scope.launch {
+                        if (LibraryMediaActions.deleteTrackLegacy(context, track)) {
+                            viewModel.deleteTrackRecord(track.id)
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_deleted_permanently))
+                        } else {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                        }
+                    }
                 }
             }
         },
@@ -395,21 +448,29 @@ fun LibraryRoute(
                         }
                     }
                 } else {
-                    val firstUnsupported = tracks.firstOrNull {
-                        LibraryMediaActions.checkTrashSupport(it) != TrashSupport.SUPPORTED
-                    } ?: tracks.first()
-                    val support = LibraryMediaActions.checkTrashSupport(firstUnsupported)
-                    if (support == TrashSupport.UNSUPPORTED_SAF) {
-                        scope.launch {
-                            val capability = LibraryMediaActions.inspectSafDeleteCapability(context, firstUnsupported)
-                            if (capability.supportsDelete) {
-                                confirmPermanentDelete = tracks to support
-                            } else {
-                                snackbarHostState.showSnackbar(context.getString(DsR.string.lib_msg_delete_failed))
+                    scope.launch {
+                        var deletedCount = 0
+                        tracks.forEach { track ->
+                            val trackSupport = LibraryMediaActions.checkTrashSupport(track)
+                            val deleted = when (trackSupport) {
+                                TrashSupport.UNSUPPORTED_SAF -> {
+                                    val cap = LibraryMediaActions.inspectSafDeleteCapability(context, track)
+                                    cap.supportsDelete && LibraryMediaActions.deleteSafDocument(context, track)
+                                }
+                                TrashSupport.UNSUPPORTED_LEGACY_ANDROID -> LibraryMediaActions.deleteTrackLegacy(context, track)
+                                TrashSupport.SUPPORTED -> false
+                            }
+                            if (deleted) {
+                                viewModel.deleteTrackRecord(track.id)
+                                deletedCount++
                             }
                         }
-                    } else {
-                        confirmPermanentDelete = tracks to support
+                        val message = when {
+                            deletedCount == 0 -> context.getString(DsR.string.lib_msg_delete_failed)
+                            deletedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                            else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedCount)
+                        }
+                        snackbarHostState.showSnackbar(message)
                     }
                 }
             }
@@ -424,43 +485,6 @@ fun LibraryRoute(
         },
         modifier = modifier,
     )
-
-    confirmPermanentDelete?.let { (tracks, support) ->
-        val label = if (tracks.size == 1) {
-            tracks.first().title
-        } else {
-            context.getString(DsR.string.lib_selected_count_fmt, tracks.size)
-        }
-        PermanentDeleteWarningDialog(
-            trackTitle = label,
-            isSafUnsupported = support == TrashSupport.UNSUPPORTED_SAF,
-            onConfirm = {
-                confirmPermanentDelete = null
-                scope.launch {
-                    var deletedCount = 0
-                    tracks.forEach { track ->
-                        val trackSupport = LibraryMediaActions.checkTrashSupport(track)
-                        val deleted = if (trackSupport == TrashSupport.UNSUPPORTED_SAF) {
-                            LibraryMediaActions.deleteSafDocument(context, track)
-                        } else {
-                            LibraryMediaActions.deleteTrackLegacy(context, track)
-                        }
-                        if (deleted) {
-                            viewModel.deleteTrackRecord(track.id)
-                            deletedCount++
-                        }
-                    }
-                    val message = when {
-                        deletedCount == 0 -> context.getString(DsR.string.lib_msg_delete_failed)
-                        deletedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
-                        else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedCount)
-                    }
-                    snackbarHostState.showSnackbar(message)
-                }
-            },
-            onDismiss = { confirmPermanentDelete = null },
-        )
-    }
 }
 
 /**
@@ -486,9 +510,13 @@ fun LibraryScreen(
     onCloseAlbum: () -> Unit = {},
     onOpenFolder: (MediaFolder) -> Unit,
     onCloseFolder: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit = {},
+    onClosePlaylist: () -> Unit = {},
     onCreatePlaylist: (String) -> Unit,
     onAddTrackToPlaylist: (Playlist, MediaTrack) -> Unit,
+    onRemoveTracksFromPlaylist: (Playlist, List<MediaTrack>) -> Unit = { _, _ -> },
     onDeletePlaylist: (Playlist) -> Unit,
+    onDeletePlaylists: (List<Playlist>) -> Unit = { list -> list.forEach(onDeletePlaylist) },
     onShareTrack: (MediaTrack) -> Unit,
     onSetRingtone: (MediaTrack) -> Unit,
     onHideTrack: (MediaTrack) -> Unit = {},
@@ -516,15 +544,27 @@ fun LibraryScreen(
         tracks.firstOrNull()?.let(onDeleteTrack)
     },
     onPlayNextTracks: (List<MediaTrack>) -> Unit = {},
+    tracksListState: LazyListState = rememberLazyListState(),
+    playlistsListState: LazyListState = rememberLazyListState(),
+    foldersListState: LazyListState = rememberLazyListState(),
+    artistsListState: LazyListState = rememberLazyListState(),
+    albumsListState: LazyListState = rememberLazyListState(),
+    artistDetailListState: LazyListState = rememberLazyListState(),
+    albumDetailListState: LazyListState = rememberLazyListState(),
+    folderDetailListState: LazyListState = rememberLazyListState(),
+    playlistDetailListState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var showSortSheet by remember { mutableStateOf(false) }
     var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedPlaylistIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showTrackMenu by remember { mutableStateOf(false) }
     var trackForInfo by remember { mutableStateOf<MediaTrack?>(null) }
     var tracksForPlaylist by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var tracksPendingDeleteConfirm by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var playlistsPendingDeleteConfirm by remember { mutableStateOf<List<Playlist>>(emptyList()) }
 
     LaunchedEffect(playerState.errorCode, playerState.errorMessage, suppressPlaybackErrorSnackbar) {
         if (suppressPlaybackErrorSnackbar) return@LaunchedEffect
@@ -553,6 +593,7 @@ fun LibraryScreen(
     val currentSearch = contentState?.searchQuery
         ?: (uiState as? LibraryUiState.NoSearchResults)?.query.orEmpty()
     val playlists = contentState?.playlists.orEmpty()
+    val activePlaylist = contentState?.selectedPlaylist
 
     val currentVisibleTracks = when {
         contentState == null -> emptyList()
@@ -560,10 +601,14 @@ fun LibraryScreen(
         contentState.selectedTab == LibraryTab.ARTISTS && contentState.selectedArtist != null -> contentState.artistTracks
         contentState.selectedTab == LibraryTab.ALBUMS && contentState.selectedAlbum != null -> contentState.albumTracks
         contentState.selectedTab == LibraryTab.FOLDERS && contentState.selectedFolder != null -> contentState.folderTracks
+        contentState.selectedTab == LibraryTab.PLAYLISTS && contentState.selectedPlaylist != null -> contentState.playlistTracks
         else -> emptyList()
     }
     val selectedTracks = remember(currentVisibleTracks, selectedTrackIds) {
         currentVisibleTracks.filter { it.id in selectedTrackIds }
+    }
+    val selectedPlaylists = remember(playlists, selectedPlaylistIds) {
+        playlists.filter { it.id in selectedPlaylistIds }
     }
 
     LaunchedEffect(
@@ -571,9 +616,13 @@ fun LibraryScreen(
         contentState?.selectedArtist?.key,
         contentState?.selectedAlbum?.key,
         contentState?.selectedFolder?.path,
+        contentState?.selectedPlaylist?.id,
     ) {
         selectedTrackIds = emptySet()
         showTrackMenu = false
+        if (currentTab != LibraryTab.PLAYLISTS || contentState?.selectedPlaylist != null) {
+            selectedPlaylistIds = emptySet()
+        }
     }
 
     val handleTrackClick: (List<MediaTrack>, Int) -> Unit = { tracks, idx ->
@@ -591,20 +640,25 @@ fun LibraryScreen(
 
     val handleTrackLongClick: (MediaTrack) -> Unit = { track ->
         selectedTrackIds = selectedTrackIds + track.id
-        showTrackMenu = true
     }
 
     BackHandler(
         enabled = selectedTrackIds.isNotEmpty() ||
+            selectedPlaylistIds.isNotEmpty() ||
             contentState?.selectedFolder != null ||
             contentState?.selectedArtist != null ||
-            contentState?.selectedAlbum != null,
+            contentState?.selectedAlbum != null ||
+            contentState?.selectedPlaylist != null,
     ) {
         when {
             selectedTrackIds.isNotEmpty() -> {
                 selectedTrackIds = emptySet()
                 showTrackMenu = false
             }
+            selectedPlaylistIds.isNotEmpty() -> {
+                selectedPlaylistIds = emptySet()
+            }
+            contentState?.selectedPlaylist != null -> onClosePlaylist()
             contentState?.selectedArtist != null -> onCloseArtist()
             contentState?.selectedAlbum != null -> onCloseAlbum()
             contentState?.selectedFolder != null -> onCloseFolder()
@@ -802,7 +856,80 @@ fun LibraryScreen(
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
 
-                if (selectedTrackIds.isNotEmpty() && currentVisibleTracks.isNotEmpty()) {
+                if (selectedPlaylistIds.isNotEmpty() &&
+                    currentTab == LibraryTab.PLAYLISTS &&
+                    activePlaylist == null &&
+                    playlists.isNotEmpty()
+                ) {
+                    val allPlaylistsSelected = selectedPlaylists.size == playlists.size
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("playlist_selection_bar"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = { selectedPlaylistIds = emptySet() },
+                                modifier = Modifier.testTag("playlist_selection_clear_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(DsR.string.lib_cd_clear_selection),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            Text(
+                                text = stringResource(DsR.string.lib_selected_count_fmt, selectedPlaylists.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = {
+                                    selectedPlaylistIds = if (allPlaylistsSelected) {
+                                        emptySet()
+                                    } else {
+                                        playlists.map { it.id }.toSet()
+                                    }
+                                },
+                                modifier = Modifier.testTag("playlist_selection_toggle_all_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (allPlaylistsSelected) {
+                                        Icons.Rounded.Deselect
+                                    } else {
+                                        Icons.Rounded.SelectAll
+                                    },
+                                    contentDescription = stringResource(
+                                        if (allPlaylistsSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
+                                    ),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            IconButton(
+                                onClick = { playlistsPendingDeleteConfirm = selectedPlaylists },
+                                modifier = Modifier.testTag("selection_delete_playlists_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = stringResource(DsR.string.lib_cd_delete_selected_playlists),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                } else if (selectedTrackIds.isNotEmpty() && currentVisibleTracks.isNotEmpty()) {
                     val allSelected = selectedTracks.size == currentVisibleTracks.size
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
@@ -908,6 +1035,7 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.tracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                listState = tracksListState,
                             )
 
                             LibraryTab.ARTISTS -> ArtistsContent(
@@ -923,6 +1051,8 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.artistTracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                listState = artistsListState,
+                                detailListState = artistDetailListState,
                             )
 
                             LibraryTab.ALBUMS -> AlbumsContent(
@@ -938,6 +1068,8 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.albumTracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                listState = albumsListState,
+                                detailListState = albumDetailListState,
                             )
 
                             LibraryTab.FOLDERS -> FoldersContent(
@@ -951,12 +1083,45 @@ fun LibraryScreen(
                                 onTrackClick = { idx -> handleTrackClick(uiState.folderTracks, idx) },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
+                                listState = foldersListState,
+                                detailListState = folderDetailListState,
                             )
 
                             LibraryTab.PLAYLISTS -> PlaylistsContent(
                                 playlists = uiState.playlists,
+                                selectedPlaylist = uiState.selectedPlaylist,
+                                playlistTracks = uiState.playlistTracks,
+                                activeTrackId = playerState.currentTrack?.id,
+                                isPlaying = playerState.isPlaying,
+                                onOpenPlaylist = { playlist ->
+                                    if (selectedPlaylistIds.isNotEmpty()) {
+                                        selectedPlaylistIds = if (playlist.id in selectedPlaylistIds) {
+                                            selectedPlaylistIds - playlist.id
+                                        } else {
+                                            selectedPlaylistIds + playlist.id
+                                        }
+                                    } else {
+                                        onOpenPlaylist(playlist)
+                                    }
+                                },
+                                onPlaylistLongClick = { playlist ->
+                                    selectedPlaylistIds = selectedPlaylistIds + playlist.id
+                                },
+                                onClosePlaylist = onClosePlaylist,
+                                onPlayAll = onPlayAll,
+                                onShufflePlay = onShufflePlay,
+                                onTrackClick = { idx -> handleTrackClick(uiState.playlistTracks, idx) },
+                                selectedTrackIds = selectedTrackIds,
+                                onTrackLongClick = handleTrackLongClick,
+                                selectedPlaylistIds = selectedPlaylistIds,
                                 onCreatePlaylistClick = { showCreatePlaylistDialog = true },
-                                onDeletePlaylist = onDeletePlaylist,
+                                onRemoveTrackFromPlaylist = { track ->
+                                    uiState.selectedPlaylist?.let { playlist ->
+                                        onRemoveTracksFromPlaylist(playlist, listOf(track))
+                                    }
+                                },
+                                listState = playlistsListState,
+                                detailListState = playlistDetailListState,
                             )
 
                             LibraryTab.VIDEOS -> VideosComingSoonStateView(
@@ -987,6 +1152,12 @@ fun LibraryScreen(
             onAddToPlaylist = {
                 tracksForPlaylist = selectedTracks
             },
+            onRemoveFromPlaylist = activePlaylist?.let { playlist ->
+                {
+                    onRemoveTracksFromPlaylist(playlist, selectedTracks)
+                    selectedTrackIds = emptySet()
+                }
+            },
             onShare = {
                 onShareTracks(selectedTracks)
                 selectedTrackIds = emptySet()
@@ -1004,10 +1175,71 @@ fun LibraryScreen(
                 selectedTrackIds = emptySet()
             },
             onDelete = {
-                onDeleteTracks(selectedTracks)
-                selectedTrackIds = emptySet()
+                tracksPendingDeleteConfirm = selectedTracks
             },
             onDismiss = { showTrackMenu = false },
+        )
+    }
+
+    if (tracksPendingDeleteConfirm.isNotEmpty()) {
+        val pending = tracksPendingDeleteConfirm
+        val isTrashFlow = pending.all { LibraryMediaActions.checkTrashSupport(it) == TrashSupport.SUPPORTED }
+        val title = if (pending.size == 1) {
+            stringResource(DsR.string.confirm_delete_track_title)
+        } else {
+            stringResource(DsR.string.confirm_delete_tracks_title)
+        }
+        val message = when {
+            pending.size == 1 && isTrashFlow ->
+                stringResource(DsR.string.confirm_delete_track_trash_msg, pending.first().title)
+            pending.size == 1 ->
+                stringResource(DsR.string.confirm_delete_track_permanent_msg, pending.first().title)
+            isTrashFlow ->
+                stringResource(DsR.string.confirm_delete_tracks_trash_msg, pending.size)
+            else ->
+                stringResource(DsR.string.confirm_delete_tracks_permanent_msg, pending.size)
+        }
+        ConfirmDeleteDialog(
+            title = title,
+            message = message,
+            dialogTestTag = "track_delete_confirm_dialog",
+            confirmTestTag = "track_delete_confirm_button",
+            cancelTestTag = "track_delete_cancel_button",
+            onConfirm = {
+                val confirmedTracks = tracksPendingDeleteConfirm
+                tracksPendingDeleteConfirm = emptyList()
+                selectedTrackIds = emptySet()
+                onDeleteTracks(confirmedTracks)
+            },
+            onDismiss = { tracksPendingDeleteConfirm = emptyList() },
+        )
+    }
+
+    if (playlistsPendingDeleteConfirm.isNotEmpty()) {
+        val pendingPlaylists = playlistsPendingDeleteConfirm
+        val title = if (pendingPlaylists.size == 1) {
+            stringResource(DsR.string.confirm_delete_playlist_title)
+        } else {
+            stringResource(DsR.string.confirm_delete_playlists_title)
+        }
+        val message = if (pendingPlaylists.size == 1) {
+            stringResource(DsR.string.confirm_delete_playlist_msg, pendingPlaylists.first().name)
+        } else {
+            stringResource(DsR.string.confirm_delete_playlists_msg, pendingPlaylists.size)
+        }
+        ConfirmDeleteDialog(
+            title = title,
+            message = message,
+            dialogTestTag = "playlist_delete_confirm_dialog",
+            confirmTestTag = "playlist_delete_confirm_button",
+            cancelTestTag = "playlist_delete_cancel_button",
+            onConfirm = {
+                val toDelete = playlistsPendingDeleteConfirm
+                playlistsPendingDeleteConfirm = emptyList()
+                selectedPlaylistIds = emptySet()
+                onDeletePlaylists(toDelete)
+            },
+            onDismiss = { playlistsPendingDeleteConfirm = emptyList() },
         )
     }
 
@@ -1045,11 +1277,14 @@ internal fun TracksListContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    onRemoveTrack: ((MediaTrack) -> Unit)? = null,
+    removeTrackContentDescription: ((MediaTrack) -> String)? = null,
+    removeTrackTestTagPrefix: String? = null,
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     val useAnimateItem = enableItemAnimations && animationsEnabled
     val selectionMode = selectedTrackIds.isNotEmpty()
-    val listState = rememberLazyListState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1082,6 +1317,9 @@ internal fun TracksListContent(
                         selectionMode = selectionMode,
                         onClick = { onTrackClick(index) },
                         onLongClick = { onTrackLongClick(track) },
+                        onRemoveAction = onRemoveTrack?.let { remove -> { remove(track) } },
+                        removeContentDescription = removeTrackContentDescription?.invoke(track),
+                        removeTestTag = removeTrackTestTagPrefix?.let { prefix -> "${prefix}_${track.id}" },
                     )
                     if (index < tracks.lastIndex) {
                         DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -1109,6 +1347,8 @@ private fun FoldersContent(
     onTrackClick: (Int) -> Unit,
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    detailListState: LazyListState = rememberLazyListState(),
 ) {
     if (selectedFolder != null) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1118,7 +1358,10 @@ private fun FoldersContent(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onCloseFolder) {
+                IconButton(
+                    onClick = onCloseFolder,
+                    modifier = Modifier.testTag("folder_detail_back_button"),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(DsR.string.lib_cd_back_folders),
@@ -1141,6 +1384,7 @@ private fun FoldersContent(
                 onTrackClick = onTrackClick,
                 selectedTrackIds = selectedTrackIds,
                 onTrackLongClick = onTrackLongClick,
+                listState = detailListState,
             )
         }
         return
@@ -1155,11 +1399,12 @@ private fun FoldersContent(
         return
     }
 
-    val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("folders_lazy_column"),
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
             itemsIndexed(
@@ -1171,7 +1416,8 @@ private fun FoldersContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenFolder(folder) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("folder_row_${folder.path}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -1209,12 +1455,70 @@ private fun FoldersContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistsContent(
     playlists: List<Playlist>,
+    selectedPlaylist: Playlist? = null,
+    playlistTracks: List<MediaTrack> = emptyList(),
+    activeTrackId: Long? = null,
+    isPlaying: Boolean = false,
+    onOpenPlaylist: (Playlist) -> Unit = {},
+    onPlaylistLongClick: (Playlist) -> Unit = {},
+    onClosePlaylist: () -> Unit = {},
+    onPlayAll: (List<MediaTrack>) -> Unit = {},
+    onShufflePlay: (List<MediaTrack>) -> Unit = {},
+    onTrackClick: (Int) -> Unit = {},
+    selectedTrackIds: Set<Long> = emptySet(),
+    onTrackLongClick: (MediaTrack) -> Unit = {},
+    selectedPlaylistIds: Set<Long> = emptySet(),
     onCreatePlaylistClick: () -> Unit,
-    onDeletePlaylist: (Playlist) -> Unit,
+    onRemoveTrackFromPlaylist: (MediaTrack) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    detailListState: LazyListState = rememberLazyListState(),
 ) {
+    if (selectedPlaylist != null) {
+        val context = LocalContext.current
+        val totalDurationMs = remember(playlistTracks) { playlistTracks.sumOf { it.durationMs } }
+        val coverArtUri = remember(playlistTracks) { playlistTracks.firstOrNull { !it.albumArtUri.isNullOrBlank() }?.albumArtUri }
+        CollectionDetailContent(
+            title = selectedPlaylist.name,
+            subtitle = null,
+            trackCount = playlistTracks.size,
+            totalDurationMs = totalDurationMs,
+            artworkUri = coverArtUri,
+            backContentDescription = stringResource(DsR.string.lib_cd_back_playlists),
+            tracks = playlistTracks,
+            activeTrackId = activeTrackId,
+            isPlaying = isPlaying,
+            onBack = onClosePlaylist,
+            onPlayAll = { onPlayAll(playlistTracks) },
+            onShufflePlay = { onShufflePlay(playlistTracks) },
+            onTrackClick = onTrackClick,
+            selectedTrackIds = selectedTrackIds,
+            onTrackLongClick = onTrackLongClick,
+            listState = detailListState,
+            onRemoveTrack = onRemoveTrackFromPlaylist,
+            removeTrackContentDescription = { track ->
+                context.getString(DsR.string.lib_cd_remove_from_playlist, track.title)
+            },
+            removeTrackTestTagPrefix = "playlist_remove_track",
+            emptyContent = {
+                CenteredStateCard(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    title = stringResource(DsR.string.lib_playlist_empty_title),
+                    subtitle = stringResource(DsR.string.lib_playlist_empty_subtitle),
+                    testTag = "playlist_detail_empty",
+                )
+            },
+            testTagPrefix = "playlist_detail",
+        )
+        return
+    }
+
+    val haptic = LocalHapticFeedback.current
+    val selectionMode = selectedPlaylistIds.isNotEmpty()
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1249,11 +1553,12 @@ private fun PlaylistsContent(
                 onActionClick = onCreatePlaylistClick,
             )
         } else {
-            val listState = rememberLazyListState()
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("playlists_lazy_column"),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
                     itemsIndexed(
@@ -1261,23 +1566,75 @@ private fun PlaylistsContent(
                         key = { _, playlist -> playlist.id },
                         contentType = { _, _ -> "playlist" },
                     ) { index, playlist ->
-                        Row(
-                            modifier = Modifier
+                        val isSelected = playlist.id in selectedPlaylistIds
+                        val cardModifier = if (isSelected) {
+                            Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), MaterialTheme.shapes.medium)
+                                .combinedClickable(
+                                    onClick = { onOpenPlaylist(playlist) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onPlaylistLongClick(playlist)
+                                    },
+                                )
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpenPlaylist(playlist) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onPlaylistLongClick(playlist)
+                                    },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        }
+
+                        Row(
+                            modifier = cardModifier.testTag("playlist_row_${playlist.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = playlist.name,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            if (selectionMode) {
+                                Icon(
+                                    imageVector = if (isSelected) {
+                                        Icons.Rounded.CheckCircle
+                                    } else {
+                                        Icons.Rounded.RadioButtonUnchecked
+                                    },
+                                    contentDescription = if (isSelected) {
+                                        stringResource(DsR.string.lib_deselect_all)
+                                    } else {
+                                        stringResource(DsR.string.lib_select_all)
+                                    },
+                                    tint = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .testTag("playlist_select_badge_${playlist.id}"),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = playlist.name,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = playlist.name,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        textDirection = TextDirection.ContentOrRtl,
+                                    ),
                                     color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1288,16 +1645,8 @@ private fun PlaylistsContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { onDeletePlaylist(playlist) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = stringResource(DsR.string.lib_cd_delete_playlist, playlist.name),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
                         }
-                        if (index < playlists.lastIndex) {
+                        if (index < playlists.lastIndex && !isSelected) {
                             DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }

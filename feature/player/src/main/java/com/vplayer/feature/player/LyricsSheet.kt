@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingPillTab
@@ -89,6 +90,7 @@ fun LyricsSheet(
     isLoading: Boolean,
     currentPositionMs: Long,
     errorMessage: String? = null,
+    trackTitle: String? = null,
     onSeekTo: (Long) -> Unit,
     onUploadFile: () -> Unit,
     onSaveLyrics: (String) -> Unit,
@@ -367,52 +369,24 @@ fun LyricsSheet(
     }
 
     if (showDeleteConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = stringResource(DsR.string.lyrics_delete_dialog_title),
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        textDirection = TextDirection.ContentOrRtl,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+        val message = if (!trackTitle.isNullOrBlank()) {
+            stringResource(DsR.string.lyrics_delete_dialog_message_track, trackTitle)
+        } else {
+            stringResource(DsR.string.lyrics_delete_dialog_message)
+        }
+        ConfirmDeleteDialog(
+            title = stringResource(DsR.string.lyrics_delete_dialog_title),
+            message = message,
+            confirmLabel = stringResource(DsR.string.ui_delete),
+            cancelLabel = stringResource(DsR.string.ui_cancel),
+            dialogTestTag = "lyrics_delete_confirm_dialog",
+            confirmTestTag = "lyrics_delete_confirm_button",
+            cancelTestTag = "lyrics_delete_cancel_button",
+            onConfirm = {
+                showDeleteConfirmDialog = false
+                onDeleteLyrics()
             },
-            text = {
-                Text(
-                    text = stringResource(DsR.string.lyrics_delete_dialog_message),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        textDirection = TextDirection.ContentOrRtl,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        onDeleteLyrics()
-                    },
-                    modifier = Modifier.testTag("lyrics_delete_confirm_button"),
-                ) {
-                    Text(
-                        text = stringResource(DsR.string.lyrics_delete_confirm),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteConfirmDialog = false },
-                    modifier = Modifier.testTag("lyrics_delete_cancel_button"),
-                ) {
-                    Text(
-                        text = stringResource(DsR.string.ui_cancel),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
+            onDismiss = { showDeleteConfirmDialog = false },
         )
     }
 }

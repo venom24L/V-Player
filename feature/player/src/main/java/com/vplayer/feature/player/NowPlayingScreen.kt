@@ -277,6 +277,8 @@ fun NowPlayingScreen(
                 translationY = dismissOffsetY.value.coerceAtLeast(0f)
             }
             .background(MaterialTheme.colorScheme.background)
+            // Block unconsumed taps/gestures from falling through to LibraryRoute underneath.
+            .pointerInput(Unit) { detectTapGestures {} }
             .testTag("now_playing_screen"),
     ) {
         NothingDotGridBackground(modifier = Modifier.fillMaxSize())
@@ -755,6 +757,7 @@ fun NowPlayingScreen(
             isLoading = uiState.isLyricsLoading,
             currentPositionMs = playerState.positionMs,
             errorMessage = uiState.lyricsErrorMessage,
+            trackTitle = track?.title,
             onSeekTo = onSeekTo,
             onUploadFile = onPickManualLrc,
             onSaveLyrics = onSaveLyrics,

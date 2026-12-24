@@ -39,6 +39,7 @@ sealed interface IncrementalAudioScanResult {
         val deletedIds: List<Long>,
         val presentTrackIds: Set<Long>,
         val stats: IncrementalSyncStats,
+        val hiddenFileNameBackfills: Map<Long, String> = emptyMap(),
     ) : IncrementalAudioScanResult
 
     data object PermissionDenied : IncrementalAudioScanResult
@@ -116,6 +117,7 @@ class AudioScanner @Inject constructor(
             val newTracks = mutableListOf<TrackEntity>()
             val updatedTracks = mutableListOf<TrackEntity>()
             val fingerprints = mutableListOf<MediaStoreTrackFingerprint>()
+            val hiddenFileNameBackfills = HashMap<Long, String>()
             var metadataReadsCount = 0
 
             val cursor = contentResolver.query(
@@ -192,13 +194,21 @@ class AudioScanner @Inject constructor(
                         fingerprints.add(fingerprint)
 
                         val existing = existingById[id]
+                        val rawDisplayName = sanitizeText(
+                            raw = safeString(c, displayNameIdx),
+                            fallback = "",
+                            maxLength = MAX_TITLE_LENGTH,
+                        )
                         // Skip full tag decoding and Room UPDATE for unchanged files.
                         if (existing != null && !IncrementalLibrarySync.needsFullRead(existing, fingerprint)) {
+                            if (existing.isHidden && existing.fileName.isBlank() && rawDisplayName.isNotBlank()) {
+                                hiddenFileNameBackfills[id] = rawDisplayName
+                            }
                             return@runCatching
                         }
 
                         metadataReadsCount++
-                        val displayName = safeString(c, displayNameIdx).substringBeforeLast('.')
+                        val displayName = rawDisplayName.substringBeforeLast('.')
                         val rawTitle = safeString(c, titleIdx)
                         val rawArtist = safeString(c, artistIdx)
                         val rawAlbum = safeString(c, albumIdx)
@@ -271,6 +281,7 @@ class AudioScanner @Inject constructor(
                             mediaType = MediaType.AUDIO.name,
                             source = MediaTrackSource.MEDIASTORE.name,
                             dateModified = dateModified,
+                            fileName = rawDisplayName,
                         )
                         if (existing == null) {
                             newTracks.add(entity)
@@ -303,6 +314,7 @@ class AudioScanner @Inject constructor(
                 deletedIds = plan.deletedIds,
                 presentTrackIds = presentIds,
                 stats = stats,
+                hiddenFileNameBackfills = hiddenFileNameBackfills,
             )
         } catch (securityException: SecurityException) {
             AppErrorLog.warn("AudioScanner", "SecurityException querying MediaStore", securityException)

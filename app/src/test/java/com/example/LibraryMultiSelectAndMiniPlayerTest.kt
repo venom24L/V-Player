@@ -138,20 +138,14 @@ class LibraryMultiSelectAndMiniPlayerTest {
         composeRule.onNodeWithTag("track_more_1").assertDoesNotExist()
         composeRule.onNodeWithTag("track_more_2").assertDoesNotExist()
 
-        // Long press track 1 -> selects it, shows selection bar, opens actions menu
+        // Long press track 1 -> selects it and shows selection bar WITHOUT opening the actions menu
         composeRule.onNodeWithTag("track_row_1").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("action_share").assertIsDisplayed()
+        composeRule.onNodeWithTag("action_share").assertDoesNotExist()
         composeRule.onNodeWithTag("library_selection_bar").assertIsDisplayed()
         composeRule.onNodeWithTag("track_select_badge_1", useUnmergedTree = true).assertIsDisplayed()
 
-        // Dismiss the menu sheet via scrim tap; selection mode remains active so user can tap track 2
-        composeRule.onNode(isDialog()).performTouchInput {
-            click(Offset(centerX, 16f))
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("library_selection_bar").assertIsDisplayed()
-
+        // Tap track 2 to add it to selection
         composeRule.onNodeWithTag("track_row_2").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("track_select_badge_2", useUnmergedTree = true).assertIsDisplayed()

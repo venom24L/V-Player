@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -9,11 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.LayoutDirection
@@ -243,5 +247,80 @@ class NowPlayingLayoutAndGestureTest {
             kotlin.math.abs(reopenedHeaderTop.value - initialHeaderTop.value) <= 1f,
         )
         assertArtworkStrictlyInsideSlot()
+    }
+
+    @Test
+    fun `tapping left or right of track title never changes track or falls through to library underneath`() {
+        val track = sampleTrack(4L)
+        var underlyingClicks = 0
+        var nextClicks = 0
+        var prevClicks = 0
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Simulate LibraryRoute sitting directly beneath the NowPlayingScreen overlay
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { underlyingClicks++ },
+                    )
+                    NowPlayingScreen(
+                        uiState = PlayerScreenUiState(
+                            playerState = PlayerUiState(
+                                currentTrack = track,
+                                queue = listOf(track),
+                                isPlaying = true,
+                                durationMs = 200_000L,
+                            ),
+                        ),
+                        onDismiss = {},
+                        onSeekTo = {},
+                        onSeekForward15s = {},
+                        onSeekBackward15s = {},
+                        onTogglePlayPause = {},
+                        onSkipNext = { nextClicks++ },
+                        onSkipPrevious = { prevClicks++ },
+                        onToggleShuffle = {},
+                        onCycleRepeat = {},
+                        onSelectSpeed = {},
+                        onToggleHalftone = {},
+                        onToggleFavorite = {},
+                        onShareTrack = {},
+                        onToggleEqEnabled = {},
+                        onSelectEqPreset = {},
+                        onSetEqBandLevel = { _, _ -> },
+                        onSetBassBoost = {},
+                        onStartSleepTimer = {},
+                        onCancelSleepTimer = {},
+                        onPlayQueueIndex = {},
+                        onMoveQueueItem = { _, _ -> },
+                        onRemoveQueueItem = {},
+                    )
+                }
+            }
+        }
+
+        // Tap far left and far right of the track title, plus on the title itself
+        composeRule.onNodeWithTag("np_track_title").performTouchInput {
+            click(Offset(4f, centerY))
+            click(Offset(width - 4f, centerY))
+            click(center)
+        }
+        composeRule.onNodeWithTag("np_time_labels_row").performTouchInput {
+            click(Offset(10f, centerY))
+            click(Offset(width - 10f, centerY))
+        }
+        composeRule.waitForIdle()
+
+        assertTrue("Expected zero underlying clicks, got $underlyingClicks", underlyingClicks == 0)
+        assertTrue("Expected zero skipNext clicks, got $nextClicks", nextClicks == 0)
+        assertTrue("Expected zero skipPrev clicks, got $prevClicks", prevClicks == 0)
+
+        // Verify explicit Next and Previous buttons still work
+        composeRule.onNodeWithTag("np_next_button").performClick()
+        composeRule.onNodeWithTag("np_prev_button").performClick()
+        assertTrue("Expected 1 next click, got $nextClicks", nextClicks == 1)
+        assertTrue("Expected 1 prev click, got $prevClicks", prevClicks == 1)
     }
 }

@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
@@ -84,6 +87,7 @@ fun RecentlyDeletedRoute(
     var pendingRestoreTrack by remember { mutableStateOf<MediaTrack?>(null) }
     var pendingDeleteTrack by remember { mutableStateOf<MediaTrack?>(null) }
     var confirmPermanentTrack by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
+    var pendingInAppConfirmTrack by remember { mutableStateOf<MediaTrack?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshTrashedMetadata()
@@ -122,6 +126,7 @@ fun RecentlyDeletedRoute(
     RecentlyDeletedScreen(
         trashedTracks = trashedTracks,
         snackbarHostState = snackbarHostState,
+        listState = viewModel.recentlyDeletedListState,
         onRestoreTrack = { track ->
             val request = LibraryMediaActions.createTrashRequest(
                 context = context,
@@ -138,24 +143,53 @@ fun RecentlyDeletedRoute(
             }
         },
         onPermanentDeleteTrack = { track ->
-            val support = LibraryMediaActions.checkTrashSupport(track)
-            if (support == TrashSupport.SUPPORTED) {
-                val request = LibraryMediaActions.createDeleteRequest(context, track)
-                if (request != null) {
-                    pendingDeleteTrack = track
-                    permanentDeleteLauncher.launch(request)
-                } else {
-                    scope.launch {
-                        snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
-                    }
-                }
-            } else {
-                confirmPermanentTrack = track to support
-            }
+            pendingInAppConfirmTrack = track
         },
         onDismiss = onDismiss,
         modifier = modifier,
     )
+
+    pendingInAppConfirmTrack?.let { track ->
+        ConfirmDeleteDialog(
+            title = stringResource(DsR.string.confirm_delete_forever_title),
+            message = stringResource(DsR.string.confirm_delete_forever_msg, track.title),
+            dialogTestTag = "trash_permanent_confirm_dialog",
+            onConfirm = {
+                pendingInAppConfirmTrack = null
+                val support = LibraryMediaActions.checkTrashSupport(track)
+                if (support == TrashSupport.SUPPORTED) {
+                    val request = LibraryMediaActions.createDeleteRequest(context, track)
+                    if (request != null) {
+                        pendingDeleteTrack = track
+                        permanentDeleteLauncher.launch(request)
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                        }
+                    }
+                } else {
+                    scope.launch {
+                        val deleted = if (support == TrashSupport.UNSUPPORTED_SAF) {
+                            LibraryMediaActions.deleteSafDocument(context, track)
+                        } else {
+                            LibraryMediaActions.deleteTrackLegacy(context, track)
+                        }
+                        if (deleted) {
+                            viewModel.deleteTrackRecord(track.id)
+                            snackbarHostState.showSnackbar(
+                                context.getString(DsR.string.lib_msg_deleted_permanently),
+                            )
+                        } else {
+                            snackbarHostState.showSnackbar(
+                                context.getString(DsR.string.lib_msg_delete_failed),
+                            )
+                        }
+                    }
+                }
+            },
+            onDismiss = { pendingInAppConfirmTrack = null },
+        )
+    }
 
     confirmPermanentTrack?.let { (track, support) ->
         PermanentDeleteWarningDialog(
@@ -194,6 +228,7 @@ fun RecentlyDeletedScreen(
     onRestoreTrack: (MediaTrack) -> Unit,
     onPermanentDeleteTrack: (MediaTrack) -> Unit,
     onDismiss: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onDismiss)
@@ -256,6 +291,7 @@ fun RecentlyDeletedScreen(
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()

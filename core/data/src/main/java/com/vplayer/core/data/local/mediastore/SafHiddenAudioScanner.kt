@@ -206,6 +206,7 @@ class SafHiddenAudioScanner @Inject constructor(
                         albumArtUri = null,
                         mediaType = MediaType.AUDIO.name,
                         source = MediaTrackSource.SAF_HIDDEN.name,
+                        fileName = displayName.take(MAX_TITLE_LENGTH),
                     )
                 }
             }

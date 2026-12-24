@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -157,6 +158,7 @@ fun TrackActionsBottomSheet(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit = {},
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
     val isSingle = tracks.size == 1
@@ -224,6 +226,17 @@ fun TrackActionsBottomSheet(
                 },
                 testTag = "action_add_playlist",
             )
+            if (onRemoveFromPlaylist != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.RemoveCircleOutline,
+                    label = stringResource(DsR.string.action_remove_from_playlist),
+                    onClick = {
+                        onDismiss()
+                        onRemoveFromPlaylist()
+                    },
+                    testTag = "action_remove_from_playlist",
+                )
+            }
             SheetActionItem(
                 icon = Icons.Rounded.Share,
                 label = stringResource(DsR.string.action_share),

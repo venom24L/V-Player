@@ -24,10 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -58,6 +60,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -517,6 +520,69 @@ fun CrossfadePlayPauseIcon(
                 },
         )
     }
+}
+
+/**
+ * Unified Nothing OS in-app confirmation dialog shown prior to any destructive delete/clear action.
+ * Always displays explicit Cancel and Delete actions, supporting both RTL Arabic and LTR English.
+ */
+@Composable
+fun ConfirmDeleteDialog(
+    title: String,
+    message: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    confirmLabel: String = stringResource(R.string.ui_delete),
+    cancelLabel: String = stringResource(R.string.ui_cancel),
+    dialogTestTag: String = "confirm_delete_dialog",
+    confirmTestTag: String = "confirm_delete_confirm_button",
+    cancelTestTag: String = "confirm_delete_cancel_button",
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag(dialogTestTag),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(cancelTestTag),
+            ) {
+                Text(
+                    text = cancelLabel,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag(confirmTestTag),
+            ) {
+                Text(
+                    text = confirmLabel,
+                    color = VPlayerThemeExtras.colors.accentRed,
+                )
+            }
+        },
+    )
 }
 
 // -----------------------------------------------------------------------------

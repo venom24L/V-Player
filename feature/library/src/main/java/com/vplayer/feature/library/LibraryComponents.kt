@@ -355,6 +355,9 @@ fun LibraryTrackItemRow(
     onLongClick: () -> Unit = {},
     isSelected: Boolean = false,
     selectionMode: Boolean = false,
+    onRemoveAction: (() -> Unit)? = null,
+    removeContentDescription: String? = null,
+    removeTestTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -487,6 +490,18 @@ fun LibraryTrackItemRow(
                     .size(22.dp)
                     .testTag("track_select_badge_${track.id}"),
             )
+        } else if (onRemoveAction != null) {
+            IconButton(
+                onClick = onRemoveAction,
+                modifier = if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = removeContentDescription,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

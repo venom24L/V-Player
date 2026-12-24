@@ -3,6 +3,11 @@ package com.vplayer.feature.library
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
@@ -14,6 +19,7 @@ import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.SortDirection
 import com.vplayer.core.data.model.TrackSortBy
 import com.vplayer.core.data.model.TrackSortOption
@@ -71,8 +77,39 @@ class LibraryViewModel @Inject constructor(
     private val selectedArtistKey = MutableStateFlow<String?>(null)
     private val selectedAlbumKey = MutableStateFlow<String?>(null)
     private val selectedFolder = MutableStateFlow<MediaFolder?>(null)
+    private val selectedPlaylistId = MutableStateFlow<Long?>(null)
     private val isRefreshing = MutableStateFlow(false)
     private val syncError = MutableStateFlow<String?>(null)
+
+    // Persistent scroll states retained in ViewModel across tab switches, detail navigation,
+    // full player presentation, and settings overlay dismissal without reloading lists.
+    val tracksListState = LazyListState()
+    val playlistsListState = LazyListState()
+    val foldersListState = LazyListState()
+    val artistsListState = LazyListState()
+    val albumsListState = LazyListState()
+    var artistDetailListState by mutableStateOf(LazyListState())
+        private set
+    var albumDetailListState by mutableStateOf(LazyListState())
+        private set
+    var folderDetailListState by mutableStateOf(LazyListState())
+        private set
+    var playlistDetailListState by mutableStateOf(LazyListState())
+        private set
+    private var lastArtistDetailKey: String? = null
+    private var lastAlbumDetailKey: String? = null
+    private var lastFolderDetailPath: String? = null
+    private var lastPlaylistDetailId: Long? = null
+
+    val settingsHubScrollState = ScrollState(0)
+    val settingsLanguageListState = LazyListState()
+    val settingsFilesListState = LazyListState()
+    val settingsPlaybackListState = LazyListState()
+    val settingsPlayTimeListState = LazyListState()
+    val settingsErrorLogVerticalScrollState = ScrollState(0)
+    val settingsErrorLogHorizontalScrollState = ScrollState(0)
+    val hiddenFilesListState = LazyListState()
+    val recentlyDeletedListState = LazyListState()
 
     val playerState: StateFlow<PlayerUiState> = playerController.uiState
 
@@ -170,6 +207,14 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    private val activePlaylistTracks = selectedPlaylistId.flatMapLatest { playlistId ->
+        if (playlistId == null) {
+            flowOf(emptyList())
+        } else {
+            mediaLibraryRepository.observePlaylistTracks(playlistId)
+        }
+    }
+
     private val foldersAndPlaylists = combine(
         filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
             mediaLibraryRepository.observeFolders(
@@ -212,13 +257,23 @@ class LibraryViewModel @Inject constructor(
         )
     }
 
+    @Suppress("UNCHECKED_CAST")
     private val selectionFlow = combine(
         selectedArtistKey,
         selectedAlbumKey,
         selectedFolder,
         activeFolderTracks,
-    ) { artistKey, albumKey, folder, folderTracks ->
-        SelectionState(artistKey, albumKey, folder, folderTracks)
+        selectedPlaylistId,
+        activePlaylistTracks,
+    ) { values ->
+        SelectionState(
+            artistKey = values[0] as String?,
+            albumKey = values[1] as String?,
+            folder = values[2] as MediaFolder?,
+            folderTracks = values[3] as List<MediaTrack>,
+            playlistId = values[4] as Long?,
+            playlistTracks = values[5] as List<MediaTrack>,
+        )
     }
 
     private data class SelectionState(
@@ -226,6 +281,8 @@ class LibraryViewModel @Inject constructor(
         val albumKey: String?,
         val folder: MediaFolder?,
         val folderTracks: List<MediaTrack>,
+        val playlistId: Long?,
+        val playlistTracks: List<MediaTrack>,
     )
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -260,6 +317,15 @@ class LibraryViewModel @Inject constructor(
                     collections.albumTracksMap[it.key].orEmpty()
                 }.orEmpty()
 
+                val activePlaylist = selection.playlistId?.let { id ->
+                    playlists.firstOrNull { it.id == id }
+                }
+                val activePlaylistTracks = if (activePlaylist != null) {
+                    selection.playlistTracks
+                } else {
+                    emptyList()
+                }
+
                 LibraryUiState.Content(
                     selectedTab = meta.tab,
                     sortOption = meta.sort,
@@ -275,6 +341,8 @@ class LibraryViewModel @Inject constructor(
                     albumTracks = activeAlbumTracks,
                     selectedFolder = selection.folder,
                     folderTracks = selection.folderTracks,
+                    selectedPlaylist = activePlaylist,
+                    playlistTracks = activePlaylistTracks,
                     isRefreshing = meta.refreshing,
                 )
             }
@@ -449,6 +517,7 @@ class LibraryViewModel @Inject constructor(
         if (tab != LibraryTab.FOLDERS) selectedFolder.value = null
         if (tab != LibraryTab.ARTISTS) selectedArtistKey.value = null
         if (tab != LibraryTab.ALBUMS) selectedAlbumKey.value = null
+        if (tab != LibraryTab.PLAYLISTS) selectedPlaylistId.value = null
         selectedTab.value = tab
         if (!tab.isComingSoon) {
             viewModelScope.launch {
@@ -469,6 +538,10 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun openArtist(artist: MediaArtist) {
+        if (lastArtistDetailKey != artist.key) {
+            lastArtistDetailKey = artist.key
+            artistDetailListState = LazyListState()
+        }
         selectedArtistKey.value = artist.key
     }
 
@@ -477,6 +550,10 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun openAlbum(album: MediaAlbum) {
+        if (lastAlbumDetailKey != album.key) {
+            lastAlbumDetailKey = album.key
+            albumDetailListState = LazyListState()
+        }
         selectedAlbumKey.value = album.key
     }
 
@@ -485,11 +562,27 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun openFolder(folder: MediaFolder) {
+        if (lastFolderDetailPath != folder.path) {
+            lastFolderDetailPath = folder.path
+            folderDetailListState = LazyListState()
+        }
         selectedFolder.value = folder
     }
 
     fun closeFolder() {
         selectedFolder.value = null
+    }
+
+    fun openPlaylist(playlist: Playlist) {
+        if (lastPlaylistDetailId != playlist.id) {
+            lastPlaylistDetailId = playlist.id
+            playlistDetailListState = LazyListState()
+        }
+        selectedPlaylistId.value = playlist.id
+    }
+
+    fun closePlaylist() {
+        selectedPlaylistId.value = null
     }
 
     fun playTrack(tracks: List<MediaTrack>, startIndex: Int) {
@@ -725,9 +818,37 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
+        viewModelScope.launch {
+            mediaLibraryRepository.removeTrackFromPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            trackIds.forEach { trackId ->
+                mediaLibraryRepository.removeTrackFromPlaylist(playlistId, trackId)
+            }
+        }
+    }
+
     fun deletePlaylist(playlistId: Long) {
+        if (selectedPlaylistId.value == playlistId) {
+            selectedPlaylistId.value = null
+        }
         viewModelScope.launch {
             mediaLibraryRepository.deletePlaylist(playlistId)
+        }
+    }
+
+    fun deletePlaylists(playlistIds: List<Long>) {
+        if (playlistIds.isEmpty()) return
+        if (selectedPlaylistId.value in playlistIds) {
+            selectedPlaylistId.value = null
+        }
+        viewModelScope.launch {
+            mediaLibraryRepository.deletePlaylists(playlistIds)
         }
     }
 

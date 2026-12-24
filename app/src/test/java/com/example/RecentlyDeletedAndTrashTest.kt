@@ -143,6 +143,7 @@ class RecentlyDeletedAndTrashTest {
                     VPlayerDatabase.MIGRATION_4_5,
                     VPlayerDatabase.MIGRATION_5_6,
                     VPlayerDatabase.MIGRATION_6_7,
+                    VPlayerDatabase.MIGRATION_7_8,
                 )
                 .allowMainThreadQueries()
                 .build()
