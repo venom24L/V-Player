@@ -33,6 +33,17 @@ object HalftoneArtworkHelper {
     private const val HALFTONE_CELL_PX = 7
     private val artworkCache = LruCache<String, CachedArtworkPair>(8)
 
+    @androidx.annotation.VisibleForTesting
+    fun cacheArtworkForTest(
+        trackId: Long,
+        dateModifiedSec: Long,
+        original: ImageBitmap,
+        halftone: ImageBitmap = original,
+    ) {
+        val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec)
+        artworkCache.put(cacheKey, CachedArtworkPair(original = original, halftone = halftone))
+    }
+
     suspend fun loadOrCreateArtwork(
         context: Context,
         trackId: Long?,

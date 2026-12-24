@@ -71,9 +71,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -109,7 +113,6 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
-import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.DotMatrixFont
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
@@ -814,50 +817,93 @@ private fun DottedArtworkFrame(
     } else {
         MaterialTheme.colorScheme.outline
     }
+    val animationsEnabled = LocalAnimationsEnabled.current
     val innerShape = MaterialTheme.shapes.large
 
     Box(
-        modifier = modifier
-            .drawBehind {
-                val stroke = Stroke(
-                    width = 1.4.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
-                )
-                drawRoundRect(
-                    color = dotOutlineColor,
-                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                    style = stroke,
-                )
-            }
-            .padding(10.dp)
-            .clip(innerShape)
-            .background(MaterialTheme.colorScheme.surface)
-            .testTag("np_album_art"),
+        modifier = modifier.testTag("np_album_art"),
         contentAlignment = Alignment.Center,
     ) {
-        val animationsEnabled = LocalAnimationsEnabled.current
         Crossfade(
             targetState = artwork,
             animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
             label = "np_artwork_crossfade",
             modifier = Modifier.fillMaxSize(),
         ) { currentArtwork ->
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (currentArtwork != null) {
+            if (currentArtwork != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val stroke = Stroke(
+                                width = 1.4.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
+                            )
+                            drawRoundRect(
+                                color = dotOutlineColor,
+                                cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                                style = stroke,
+                            )
+                        }
+                        .padding(10.dp)
+                        .clip(innerShape)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .testTag("np_dotted_artwork_frame"),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Image(
                         bitmap = currentArtwork,
                         contentDescription = contentDescription,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else {
-                    VinylArtworkPlaceholder(
-                        modifier = Modifier.fillMaxSize(),
-                    )
                 }
+            } else {
+                BlendedDefaultNowPlayingArtwork(
+                    contentDescription = contentDescription,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("np_default_artwork"),
+                )
             }
         }
     }
+}
+
+@Composable
+private fun BlendedDefaultNowPlayingArtwork(
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    Image(
+        painter = painterResource(id = R.drawable.np_default_artwork),
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                if (size.minDimension > 0f) {
+                    drawContent()
+                    // Keep alpha strictly 0 before any square side or corner (r = 0.485 * minDim < 0.5 * minDim)
+                    val fadeRadius = (size.minDimension * 0.485f).coerceAtLeast(1f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0.00f to Color.Black,
+                            0.32f to Color.Black.copy(alpha = 0.94f),
+                            0.56f to Color.Black.copy(alpha = 0.62f),
+                            0.76f to Color.Black.copy(alpha = 0.24f),
+                            0.90f to Color.Black.copy(alpha = 0.05f),
+                            1.00f to Color.Transparent,
+                            center = center,
+                            radius = fadeRadius,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
