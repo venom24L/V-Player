@@ -424,14 +424,23 @@
 
     <!-- Local Error Log -->
     <string name="settings_nav_error_log">سجل الأخطاء</string>
-    <string name="settings_error_log_subtitle">يتم حفظ الأخطاء والأعطال محلياً على جهازك فقط لمساعدتك في مشاركتها عند حدوث مشكلة.</string>
+    <string name="settings_error_log_subtitle">يتم حفظ الأخطاء والأعطال وحالات إغلاق النظام في الخلفية محلياً على جهازك لمشاركتها كملف نصي عند الحاجة.</string>
     <string name="settings_error_log_share">مشاركة السجل</string>
     <string name="settings_error_log_clear">مسح السجل</string>
     <string name="settings_error_log_empty">لا توجد أخطاء مسجلة حالياً.</string>
     <string name="settings_error_log_cleared">تم مسح سجل الأخطاء</string>
     <string name="settings_error_log_share_subject">سجل أخطاء V-Player</string>
-    <string name="settings_error_log_share_chooser">مشاركة سجل الأخطاء</string>
+    <string name="settings_error_log_share_chooser">مشاركة ملف السجل (.txt)</string>
     <string name="settings_error_log_share_failed">تعذّر فتح نافذة المشاركة</string>
+    <string name="settings_error_log_export_failed">تعذّر إنشاء ملف السجل</string>
+    <string name="settings_error_log_share_dialog_title">اختر نطاق السجل للمشاركة</string>
+    <string name="settings_error_log_share_dialog_desc">سيتم إنشاء ملف TXT يحتوي على أحداث التطبيق وحالات إغلاق أندرويد في الخلفية ضمن النطاق المحدد.</string>
+    <string name="settings_error_log_range_last_hour">آخر ساعة</string>
+    <string name="settings_error_log_range_today">اليوم</string>
+    <string name="settings_error_log_range_all">السجل كامل</string>
+    <string name="settings_error_log_range_count_fmt">%1$d حدث</string>
+    <string name="settings_error_log_share_confirm">مشاركة TXT</string>
+    <string name="settings_error_log_share_cancel">إلغاء</string>
 
     <!-- Multi-Select, Fast Scroller & Mini Player Time Toggle -->
     <string name="lib_selected_count_fmt">محدد: %1$d</string>

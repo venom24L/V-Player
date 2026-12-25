@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -34,6 +35,7 @@ import com.vplayer.core.data.local.db.PlaylistTrackCrossRef
 import com.vplayer.core.data.local.db.TrackEntity
 import com.vplayer.core.data.local.db.VPlayerDatabase
 import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.logging.LogShareRange
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
@@ -374,6 +376,58 @@ class PlaylistAndConfirmationFlowTest {
         composeRule.onNodeWithTag("error_log_clear_confirm_button").performClick()
         composeRule.waitForIdle()
         assertTrue(AppErrorLog.logText.value.isBlank())
+    }
+
+    @Test
+    fun `error log share opens range picker dialog and exports txt file via FileProvider`() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        AppErrorLog.init(context)
+        AppErrorLog.clear()
+        AppErrorLog.logFatalSync("TestShare", "Exportable crash detail")
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                SettingsScreen(
+                    appPreferences = AppPreferences(isRtl = true, language = AppLanguage.ARABIC),
+                    onSelectLayoutDirection = {},
+                    onSelectLanguage = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_error_log_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("error_log_share_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("error_log_share_range_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("error_log_share_range_last_hour").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("error_log_share_range_today").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("error_log_share_range_today").assertIsSelected()
+        composeRule.onNodeWithTag("error_log_share_range_all").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("error_log_share_range_all").assertIsSelected()
+
+        composeRule.onNodeWithTag("error_log_share_cancel_button").performClick()
+        composeRule.waitForIdle()
+
+        val exportedFile = AppErrorLog.createShareLogFile(context, LogShareRange.LAST_HOUR)
+        assertTrue(exportedFile.exists())
+        assertTrue(exportedFile.name.endsWith(".txt"))
+        val content = exportedFile.readText(Charsets.UTF_8)
+        assertTrue(content.contains("V-Player Diagnostic Log"))
+        assertTrue(content.contains("Range: Last hour"))
+        assertTrue(content.contains("System Process Exits"))
+        assertTrue(content.contains("Exportable crash detail"))
+
+        val uriResult = AppErrorLog.exportShareLogUri(context, LogShareRange.TODAY)
+        assertTrue(uriResult.isSuccess)
+        val uri = uriResult.getOrThrow()
+        assertEquals("content", uri.scheme)
+        assertTrue(uri.authority?.endsWith(".fileprovider") == true)
     }
 
     @Test

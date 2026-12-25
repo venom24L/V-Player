@@ -424,14 +424,23 @@
 
     <!-- Local Error Log -->
     <string name="settings_nav_error_log">Error Log</string>
-    <string name="settings_error_log_subtitle">Errors and crashes are stored locally on your device only so you can share them when troubleshooting.</string>
+    <string name="settings_error_log_subtitle">Errors, crashes, and Android background kills are stored locally on your device so you can export and share them as a TXT file.</string>
     <string name="settings_error_log_share">Share log</string>
     <string name="settings_error_log_clear">Clear log</string>
     <string name="settings_error_log_empty">No errors recorded yet.</string>
     <string name="settings_error_log_cleared">Error log cleared</string>
     <string name="settings_error_log_share_subject">V-Player Error Log</string>
-    <string name="settings_error_log_share_chooser">Share error log</string>
+    <string name="settings_error_log_share_chooser">Share log file (.txt)</string>
     <string name="settings_error_log_share_failed">Could not open share sheet</string>
+    <string name="settings_error_log_export_failed">Could not create log file</string>
+    <string name="settings_error_log_share_dialog_title">Choose log range to share</string>
+    <string name="settings_error_log_share_dialog_desc">Exports a TXT file containing app events and Android background process exits within the selected range.</string>
+    <string name="settings_error_log_range_last_hour">Last hour</string>
+    <string name="settings_error_log_range_today">Today</string>
+    <string name="settings_error_log_range_all">Full log</string>
+    <string name="settings_error_log_range_count_fmt">%1$d entries</string>
+    <string name="settings_error_log_share_confirm">Share TXT</string>
+    <string name="settings_error_log_share_cancel">Cancel</string>
 
     <!-- Multi-Select, Fast Scroller & Mini Player Time Toggle -->
     <string name="lib_selected_count_fmt">Selected: %1$d</string>

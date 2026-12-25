@@ -1,5 +1,9 @@
 package com.vplayer.feature.library
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -66,10 +70,12 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -111,6 +117,7 @@ import androidx.compose.ui.unit.sp
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.logging.LogShareRange
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
@@ -124,7 +131,9 @@ import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Compact internal destinations inside [SettingsScreen].
@@ -990,6 +999,8 @@ private fun SettingsErrorLogPage(
     val scope = rememberCoroutineScope()
     val logText by AppErrorLog.logText.collectAsStateWithLifecycle()
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var showShareRangeDialog by remember { mutableStateOf(false) }
+    var isExporting by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         AppErrorLog.refresh()
@@ -1017,28 +1028,8 @@ private fun SettingsErrorLogPage(
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag("error_log_share_button"),
-                onClick = {
-                    val report = AppErrorLog.buildShareReport(logText)
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, context.getString(DsR.string.settings_error_log_share_subject))
-                        putExtra(Intent.EXTRA_TEXT, report)
-                    }
-                    val chooser = Intent.createChooser(
-                        sendIntent,
-                        context.getString(DsR.string.settings_error_log_share_chooser),
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    val started = runCatching { context.startActivity(chooser) }.isSuccess
-                    if (!started) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                context.getString(DsR.string.settings_error_log_share_failed),
-                            )
-                        }
-                    }
-                },
+                enabled = !isExporting,
+                onClick = { showShareRangeDialog = true },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.onBackground,
                 contentColor = MaterialTheme.colorScheme.background,
@@ -1048,11 +1039,19 @@ private fun SettingsErrorLogPage(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.background,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = stringResource(DsR.string.settings_error_log_share),
@@ -1136,6 +1135,53 @@ private fun SettingsErrorLogPage(
         }
     }
 
+    if (showShareRangeDialog) {
+        LogShareRangeDialog(
+            logText = logText,
+            onDismiss = { showShareRangeDialog = false },
+            onConfirm = { selectedRange ->
+                showShareRangeDialog = false
+                isExporting = true
+                scope.launch {
+                    val uriResult = withContext(Dispatchers.IO) {
+                        AppErrorLog.exportShareLogUri(context, selectedRange)
+                    }
+                    isExporting = false
+                    val uri = uriResult.getOrNull()
+                    if (uri == null) {
+                        snackbarHostState.showSnackbar(
+                            context.getString(DsR.string.settings_error_log_export_failed),
+                        )
+                        return@launch
+                    }
+                    val shareSubject = context.getString(DsR.string.settings_error_log_share_subject)
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, shareSubject)
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newUri(context.contentResolver, shareSubject, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(
+                        sendIntent,
+                        context.getString(DsR.string.settings_error_log_share_chooser),
+                    ).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (context.findActivity() == null) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    val started = runCatching { context.startActivity(chooser) }.isSuccess
+                    if (!started) {
+                        snackbarHostState.showSnackbar(
+                            context.getString(DsR.string.settings_error_log_share_failed),
+                        )
+                    }
+                }
+            },
+        )
+    }
+
     if (showClearConfirmDialog) {
         ConfirmDeleteDialog(
             title = stringResource(DsR.string.confirm_clear_error_log_title),
@@ -1155,6 +1201,155 @@ private fun SettingsErrorLogPage(
             onDismiss = { showClearConfirmDialog = false },
         )
     }
+}
+
+@Composable
+private fun LogShareRangeDialog(
+    logText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (LogShareRange) -> Unit,
+) {
+    var selectedRange by rememberSaveable { mutableStateOf(LogShareRange.LAST_HOUR) }
+    val counts = remember(logText) {
+        val nowMs = System.currentTimeMillis()
+        LogShareRange.entries.associateWith { range ->
+            AppErrorLog.countEntriesInRange(logText, range, nowMs)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("error_log_share_range_dialog"),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(DsR.string.settings_error_log_share_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(DsR.string.settings_error_log_share_dialog_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                LogShareRange.entries.forEach { range ->
+                    val isSelected = selectedRange == range
+                    val labelRes = when (range) {
+                        LogShareRange.LAST_HOUR -> DsR.string.settings_error_log_range_last_hour
+                        LogShareRange.TODAY -> DsR.string.settings_error_log_range_today
+                        LogShareRange.ALL -> DsR.string.settings_error_log_range_all
+                    }
+                    val optionTag = when (range) {
+                        LogShareRange.LAST_HOUR -> "error_log_share_range_last_hour"
+                        LogShareRange.TODAY -> "error_log_share_range_today"
+                        LogShareRange.ALL -> "error_log_share_range_all"
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .semantics {
+                                role = Role.RadioButton
+                                selected = isSelected
+                            }
+                            .testTag(optionTag),
+                        onClick = { selectedRange = range },
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        } else {
+                            Color.Transparent
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        DsR.string.settings_error_log_range_count_fmt,
+                                        counts[range] ?: 0,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("error_log_share_cancel_button"),
+            ) {
+                Text(stringResource(DsR.string.settings_error_log_share_cancel))
+            }
+        },
+        confirmButton = {
+            Surface(
+                onClick = { onConfirm(selectedRange) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("error_log_share_confirm_button"),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.onBackground,
+                contentColor = MaterialTheme.colorScheme.background,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(DsR.string.settings_error_log_share_confirm),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        },
+    )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

@@ -1,7 +1,9 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Build
+import android.os.Process
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -34,7 +36,32 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
             versionCode = versionCode,
         )
         AppErrorLog.installCrashHandler()
+        AppErrorLog.info("AppLifecycle", "Process started (pid=${Process.myPid()})")
         super.onCreate()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val levelLabel = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "BACKGROUND"
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE -> "MODERATE"
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "COMPLETE"
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> "RUNNING_MODERATE"
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> "RUNNING_LOW"
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> "RUNNING_CRITICAL"
+            else -> "LEVEL_$level"
+        }
+        // Only persist meaningful memory-pressure warnings so UI_HIDDEN doesn't flood the log.
+        if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            AppErrorLog.warn("AppMemory", "onTrimMemory($levelLabel)")
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        AppErrorLog.warn("AppMemory", "onLowMemory() received from Android")
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

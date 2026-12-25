@@ -367,11 +367,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        AppErrorLog.info("PlaybackService", "onTaskRemoved: app swiped from recents (activeTrackId=$activeTrackId)")
         flushActivePlaybackState(markWidgetPaused = false)
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        AppErrorLog.info("PlaybackService", "onDestroy: service destroyed (activeTrackId=$activeTrackId)")
         stopAutoSaveLoop()
         flushActivePlaybackState(markWidgetPaused = true)
 
