@@ -136,8 +136,7 @@ class PlaybackService : MediaSessionService() {
     private var autoSaveJob: Job? = null
     private var shuffleJob: Job? = null
     private var autoTransitionGapJob: Job? = null
-    private var isInAutoTransitionGap: Boolean = false
-    private var isSchedulingAutoTransitionGap: Boolean = false
+    private val autoTransitionGapCoordinator = AutoTransitionGapCoordinator()
 
     private var activeTrackId: Long? = null
     private var activeTrackDurationMs: Long = 0L
@@ -582,6 +581,7 @@ class PlaybackService : MediaSessionService() {
                 persistSessionAsync(player, overridePosMs = 0L)
                 sleepTimerManager.onTrackEnded()
                 publishWidgetSnapshotIfChanged(player)
+                cancelAutoTransitionGap()
             } else if (playbackState == Player.STATE_READY) {
                 syncActiveTrackMetadata(player)
                 lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
@@ -591,8 +591,9 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (isInAutoTransitionGap && !isSchedulingAutoTransitionGap) {
-                cancelAutoTransitionGap()
+            if (autoTransitionGapCoordinator.onPlayWhenReadyChanged(playWhenReady, reason)) {
+                autoTransitionGapJob?.cancel()
+                autoTransitionGapJob = null
             }
         }
 
@@ -636,8 +637,11 @@ class PlaybackService : MediaSessionService() {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                     reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
                 ) {
-                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                        cancelAutoTransitionGap()
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        autoTransitionGapCoordinator.onSeekDiscontinuity()
+                    ) {
+                        autoTransitionGapJob?.cancel()
+                        autoTransitionGapJob = null
                     }
                     val seekPos = newPosition.positionMs.coerceAtLeast(0L)
                     lastKnownPositionMs = seekPos
@@ -766,33 +770,29 @@ class PlaybackService : MediaSessionService() {
 
     private fun scheduleAutoTransitionGap(player: Player) {
         cancelAutoTransitionGap()
-        isInAutoTransitionGap = true
-        isSchedulingAutoTransitionGap = true
-        try {
+        val willPause = player.playWhenReady
+        val willSeek = player.currentPosition > 50L
+        autoTransitionGapCoordinator.beginGap(
+            willPause = willPause,
+            willSeek = willSeek,
+        )
+        if (willPause) {
             player.pause()
-            if (player.currentPosition > 0L) {
-                player.seekTo(0L)
-            }
-            lastKnownPositionMs = 0L
-        } finally {
-            isSchedulingAutoTransitionGap = false
         }
+        if (willSeek) {
+            player.seekTo(0L)
+        }
+        lastKnownPositionMs = 0L
         autoTransitionGapJob = serviceScope.launch {
-            try {
-                delay(AUTO_TRANSITION_GAP_MS)
-                if (isActive && isInAutoTransitionGap) {
-                    isInAutoTransitionGap = false
-                    autoTransitionGapJob = null
-                    if (player.mediaItemCount > 0) {
-                        if (player.playbackState == Player.STATE_IDLE) {
-                            player.prepare()
-                        }
-                        player.play()
-                    }
-                }
-            } finally {
-                isInAutoTransitionGap = false
+            delay(AUTO_TRANSITION_GAP_MS)
+            if (isActive && autoTransitionGapCoordinator.completeGap()) {
                 autoTransitionGapJob = null
+                if (player.mediaItemCount > 0) {
+                    if (player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                    }
+                    player.play()
+                }
             }
         }
     }
@@ -800,7 +800,7 @@ class PlaybackService : MediaSessionService() {
     private fun cancelAutoTransitionGap() {
         autoTransitionGapJob?.cancel()
         autoTransitionGapJob = null
-        isInAutoTransitionGap = false
+        autoTransitionGapCoordinator.cancel()
     }
 
     private fun applyTrackRepeatMode(player: Player) {
@@ -1155,6 +1155,7 @@ class PlaybackService : MediaSessionService() {
                 lastPlayedPositionMs = savedPositionMs,
             )
             if (resumeTarget > 0L && player.currentPosition < 2_000L) {
+                autoTransitionGapCoordinator.registerExpectedSeek()
                 player.seekTo(resumeTarget)
                 lastKnownPositionMs = resumeTarget
             }
@@ -1955,7 +1956,7 @@ class PlaybackService : MediaSessionService() {
         )
         if (result.removedIndices.isEmpty()) return
 
-        val wasPlaying = exo.isPlaying || exo.playWhenReady || isInAutoTransitionGap
+        val wasPlaying = exo.isPlaying || exo.playWhenReady || autoTransitionGapCoordinator.isActive
         if (result.removedActive) {
             cancelAutoTransitionGap()
         }

@@ -56,6 +56,7 @@ object IncrementalLibrarySync {
     fun needsFullRead(
         existing: TrackEntity?,
         candidate: MediaStoreTrackFingerprint,
+        forceOpaqueRescan: Boolean = false,
     ): Boolean {
         if (existing == null) return true
         if (existing.dateModified != candidate.dateModified) return true
@@ -67,14 +68,26 @@ object IncrementalLibrarySync {
         if (existing.mimeType != candidate.mimeType) return true
         val artUri = existing.albumArtUri
         if (artUri.isNullOrBlank() || artUri.startsWith(LEGACY_ALBUM_ART_PREFIX)) return true
-        if (needsTagRepair(existing)) return true
+        if (needsTagRepair(existing, forceOpaqueRescan)) return true
         return false
     }
 
-    private fun needsTagRepair(existing: TrackEntity): Boolean {
+    private fun needsTagRepair(
+        existing: TrackEntity,
+        forceOpaqueRescan: Boolean,
+    ): Boolean {
         val cleanFileStem = existing.fileName.substringBeforeLast('.').trim()
         val titleAlreadyFallback = cleanFileStem.isNotEmpty() && existing.title == cleanFileStem
+        if (forceOpaqueRescan && AudioTagEncodingFixer.isLikelyOpaqueTitle(existing.title, existing.fileName)) {
+            return true
+        }
+        if (AudioTagEncodingFixer.containsPercentEncoding(existing.title)) {
+            return true
+        }
         if (!titleAlreadyFallback && AudioTagEncodingFixer.needsRawTagLookup(existing.title)) {
+            return true
+        }
+        if (AudioTagEncodingFixer.isRandomCodeOnly(existing.title) && forceOpaqueRescan) {
             return true
         }
         if (existing.artist.isNotBlank() && AudioTagEncodingFixer.looksLikeMojibake(existing.artist)) {
@@ -89,6 +102,7 @@ object IncrementalLibrarySync {
     fun computePlan(
         existingById: Map<Long, TrackEntity>,
         scannedFingerprints: List<MediaStoreTrackFingerprint>,
+        forceOpaqueRescan: Boolean = false,
     ): IncrementalSyncPlan {
         val newItems = mutableListOf<MediaStoreTrackFingerprint>()
         val changedItems = mutableListOf<MediaStoreTrackFingerprint>()
@@ -100,7 +114,7 @@ object IncrementalLibrarySync {
             val existing = existingById[fp.id]
             when {
                 existing == null -> newItems.add(fp)
-                needsFullRead(existing, fp) -> changedItems.add(fp)
+                needsFullRead(existing, fp, forceOpaqueRescan) -> changedItems.add(fp)
                 else -> unchangedIds.add(fp.id)
             }
         }

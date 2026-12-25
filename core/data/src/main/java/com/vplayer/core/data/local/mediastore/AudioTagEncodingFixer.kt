@@ -1,9 +1,12 @@
 package com.vplayer.core.data.local.mediastore
 
 import android.content.ContentResolver
+import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import java.io.FileInputStream
 import java.io.InputStream
+import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -42,8 +45,17 @@ object AudioTagEncodingFixer {
         '\u2122', '\u0161', '\u203A', '\u0153', '\u017E', '\u0178',
     )
 
-    private const val MAX_ID3V2_READ_BYTES = 4 * 1024 * 1024 // 4 MB cap (APIC frames are skipped without allocating)
+    private const val MAX_ID3V2_READ_BYTES = 16 * 1024 * 1024 // 16 MB cap (APIC frames are skipped without allocating)
     private const val ID3V1_SIZE_BYTES = 128
+
+    private val PERCENT_ENCODING_REGEX = Regex("%[0-9A-Fa-f]{2}")
+    private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    private val HEX_ID_REGEX = Regex("^[0-9a-fA-F]{8,}$")
+    private val PURE_DIGITS_REGEX = Regex("^\\d{6,}$")
+    private val OPAQUE_PREFIX_REGEX = Regex(
+        "^(aud|ptt|vid|audio|doc|img|rec|voice|msg|tmp|file|track|music|song|download|dl|y2mate|yt1s|ytmp3|ssstik|snaptik|savefrom|snapinsta|tikmate|soundcloud)[-_\\s]?[0-9a-zA-Z_-]{2,}$",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * Returns `true` when [raw] is blank, contains Unicode replacement characters (`\uFFFD`),
@@ -128,7 +140,73 @@ object AudioTagEncodingFixer {
      * Returns `true` if MediaStore returned a tag worth double-checking against raw ID3 bytes.
      */
     fun needsRawTagLookup(raw: String?): Boolean =
-        isUnreadableTag(raw) || looksLikeMojibake(raw)
+        isUnreadableTag(raw) || looksLikeMojibake(raw) || containsPercentEncoding(raw)
+
+    /**
+     * Returns `true` if [rawTitle] looks like a generated random ID, download/WhatsApp code,
+     * percent-encoded string, unreadable/mojibake text, or simply matches [fileDisplayName]'s stem.
+     */
+    fun isLikelyOpaqueTitle(rawTitle: String?, fileDisplayName: String? = null): Boolean {
+        if (needsRawTagLookup(rawTitle)) return true
+        val trimmed = rawTitle?.trim().orEmpty()
+        if (trimmed.isEmpty()) return true
+        if (isRandomCodeOnly(trimmed)) return true
+        val stem = fileDisplayName?.substringBeforeLast('.')?.trim().orEmpty()
+        return stem.isNotEmpty() && trimmed.equals(stem, ignoreCase = true)
+    }
+
+    /**
+     * Returns `true` if [raw] looks like an opaque alphanumeric code, hash, UUID, numeric ID,
+     * or recorder/downloader filename rather than a human-readable song title.
+     */
+    fun isRandomCodeOnly(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val hasSpace = trimmed.any { it.isWhitespace() }
+        if (hasSpace) return false
+
+        if (UUID_REGEX.matches(trimmed)) return true
+        if (PURE_DIGITS_REGEX.matches(trimmed)) return true
+        if (OPAQUE_PREFIX_REGEX.matches(trimmed)) return true
+        if (HEX_ID_REGEX.matches(trimmed) &&
+            trimmed.any { it.isDigit() } &&
+            trimmed.any { it.isLetter() }
+        ) {
+            return true
+        }
+        if (trimmed.length >= 10) {
+            val digitCount = trimmed.count { it.isDigit() }
+            val letterCount = trimmed.count { it in 'a'..'z' || it in 'A'..'Z' }
+            val hasUpper = trimmed.any { it in 'A'..'Z' }
+            val hasLower = trimmed.any { it in 'a'..'z' }
+            val hasSeparator = trimmed.any { it == '_' || it == '-' || it == '.' }
+            val allAsciiToken = trimmed.all { it.code < 128 }
+            if (allAsciiToken && digitCount >= 3 && letterCount >= 3) return true
+            if (allAsciiToken && digitCount >= 2 && letterCount >= 4 && ((hasUpper && hasLower) || hasSeparator)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun containsPercentEncoding(raw: String?): Boolean =
+        !raw.isNullOrEmpty() && PERCENT_ENCODING_REGEX.containsMatchIn(raw)
+
+    /**
+     * Decodes URL percent-encoded UTF-8 sequences (e.g. `%D8%B3%D9%87%D8%B1%20%D8%A7%D9%84%D9%84%D9%8A%D8%A7%D9%84%D9%8A`).
+     */
+    fun tryDecodePercentEncoded(raw: String): String {
+        if (!containsPercentEncoding(raw)) return raw
+        val safe = raw.replace("+", "%2B")
+        val decoded = runCatching { URLDecoder.decode(safe, Charsets.UTF_8.name()) }.getOrNull()
+            ?: return raw
+        val cleaned = stripControlChars(decoded).trim()
+        return if (cleaned.isNotEmpty() && !cleaned.contains('\uFFFD') && !isUnreadableTag(cleaned)) {
+            cleaned
+        } else {
+            raw
+        }
+    }
 
     /**
      * Attempts to recover UTF-8 (any script) or Windows-1256 Arabic text from ISO-8859-1 /
@@ -182,12 +260,14 @@ object AudioTagEncodingFixer {
             }
         } ?: return null
 
-        val cleaned = stripControlChars(decoded.trim('\u0000', '\uFEFF', ' ', '\t', '\r', '\n'))
+        val sanitized = decoded.substringBefore('\u0000')
+        val cleaned = stripControlChars(sanitized.trim('\u0000', '\uFEFF', ' ', '\t', '\r', '\n'))
         return cleaned.takeIf { it.isNotBlank() }
     }
 
     /**
-     * Picks the best readable value across MediaStore, raw ID3 tags, and [fallback] (usually filename).
+     * Picks the best readable value across MediaStore, raw ID3/container tags, and [fallback] (usually filename).
+     * Prefers a clean embedded title when [mediaStoreValue] looks like a random code or filename fallback.
      */
     fun resolveCleanTag(
         mediaStoreValue: String?,
@@ -195,31 +275,118 @@ object AudioTagEncodingFixer {
         fallback: String,
         maxLength: Int,
         unknownSentinel: String? = null,
+        fileDisplayName: String? = null,
     ): String {
         val msNormalized = mediaStoreValue?.takeUnless { unknownSentinel != null && it == unknownSentinel }
-        val repairedMs = msNormalized?.let { repairMojibake(it) }?.take(maxLength)?.trim()
-        if (!repairedMs.isNullOrEmpty() && !isUnreadableTag(repairedMs) && !looksLikeMojibake(repairedMs)) {
+        val repairedMs = msNormalized?.let(::normalizeTagCandidate)?.take(maxLength)?.trim()
+        val repairedId3 = rawId3Value?.let(::normalizeTagCandidate)?.take(maxLength)?.trim()
+        val cleanFallback = normalizeTagCandidate(fallback).take(maxLength).trim()
+
+        val msUsable = !repairedMs.isNullOrEmpty() && !isUnreadableTag(repairedMs) && !looksLikeMojibake(repairedMs)
+        val id3Usable = !repairedId3.isNullOrEmpty() && !isUnreadableTag(repairedId3) && !looksLikeMojibake(repairedId3)
+
+        val msOpaque = msUsable && isLikelyOpaqueTitle(repairedMs, fileDisplayName)
+        val id3Opaque = id3Usable && isLikelyOpaqueTitle(repairedId3, fileDisplayName)
+
+        if (msUsable && !msOpaque) {
             return repairedMs
         }
-
-        val repairedId3 = rawId3Value?.let { repairMojibake(it) }?.take(maxLength)?.trim()
-        if (!repairedId3.isNullOrEmpty() && !isUnreadableTag(repairedId3) && !looksLikeMojibake(repairedId3)) {
+        if (id3Usable && (!msUsable || !id3Opaque || isRandomCodeOnly(repairedMs))) {
             return repairedId3
         }
-
-        val cleanFallback = stripControlChars(fallback).take(maxLength).trim()
+        if (msUsable && !isRandomCodeOnly(repairedMs)) {
+            return repairedMs
+        }
+        if (id3Usable) {
+            return repairedId3
+        }
         if (cleanFallback.isNotEmpty() && !isUnreadableTag(cleanFallback)) {
             return cleanFallback
-        }
-
-        if (!repairedId3.isNullOrEmpty() && !isUnreadableTag(repairedId3)) {
-            return repairedId3
         }
         if (!repairedMs.isNullOrEmpty() && !isUnreadableTag(repairedMs)) {
             return repairedMs
         }
-
         return cleanFallback
+    }
+
+    private fun normalizeTagCandidate(raw: String): String {
+        val percentDecoded = tryDecodePercentEncoded(raw)
+        return repairMojibake(percentDecoded)
+    }
+
+    /**
+     * Reads embedded text tags using the fast streaming ID3v2/v1 parser first, and falls back to
+     * Android's [MediaMetadataRetriever] for non-ID3 containers (M4A, MP4, FLAC, OGG, OPUS, WAV, etc.)
+     * or MP3 files whose ID3 parser result is incomplete or still looks opaque.
+     */
+    fun readEmbeddedTags(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        fileDisplayName: String? = null,
+    ): RawId3TextTags? {
+        val id3 = readId3Tags(contentResolver, uri)
+        val id3TitleGood = id3?.title != null &&
+            !isUnreadableTag(id3.title) &&
+            !looksLikeMojibake(id3.title) &&
+            !isLikelyOpaqueTitle(id3.title, fileDisplayName)
+        val id3ArtistGood = id3?.artist != null && !isUnreadableTag(id3.artist) && !looksLikeMojibake(id3.artist)
+        val id3AlbumGood = id3?.album != null && !isUnreadableTag(id3.album) && !looksLikeMojibake(id3.album)
+        if (id3TitleGood && id3ArtistGood && id3AlbumGood) {
+            return id3
+        }
+
+        val mmr = readWithMediaMetadataRetriever(context, uri)
+        if (id3 == null && mmr == null) return null
+
+        val mergedTitle = pickBetterRawTag(id3?.title, mmr?.title, fileDisplayName)
+        val mergedArtist = pickBetterRawTag(id3?.artist, mmr?.artist, null)
+        val mergedAlbum = pickBetterRawTag(id3?.album, mmr?.album, null)
+        return if (mergedTitle != null || mergedArtist != null || mergedAlbum != null) {
+            RawId3TextTags(
+                title = mergedTitle,
+                artist = mergedArtist,
+                album = mergedAlbum,
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun pickBetterRawTag(
+        primary: String?,
+        secondary: String?,
+        fileDisplayName: String?,
+    ): String? {
+        val p = primary?.trim()?.takeIf { it.isNotEmpty() && !isUnreadableTag(it) }
+        val s = secondary?.trim()?.takeIf { it.isNotEmpty() && !isUnreadableTag(it) }
+        if (p == null) return s
+        if (s == null) return p
+        val pBad = looksLikeMojibake(p) || (fileDisplayName != null && isLikelyOpaqueTitle(p, fileDisplayName))
+        val sGood = !looksLikeMojibake(s) && (fileDisplayName == null || !isLikelyOpaqueTitle(s, fileDisplayName))
+        return if (pBad && sGood) s else p
+    }
+
+    private fun readWithMediaMetadataRetriever(context: Context, uri: Uri): RawId3TextTags? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.let(::stripControlChars)?.trim()?.takeIf { it.isNotEmpty() }
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.let(::stripControlChars)?.trim()?.takeIf { it.isNotEmpty() }
+            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                ?.let(::stripControlChars)?.trim()?.takeIf { it.isNotEmpty() }
+            if (title != null || artist != null || album != null) {
+                RawId3TextTags(title = title, artist = artist, album = album)
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     /**
@@ -285,6 +452,7 @@ object AudioTagEncodingFixer {
         if (majorVersion !in 2..4) return null
 
         val flags = header[5].toInt() and 0xFF
+        val hasUnsync = (flags and 0x80) != 0
         val hasExtendedHeader = (flags and 0x40) != 0
         val tagSize = readSyncSafeInt(header, 6)
         if (tagSize <= 0) return null
@@ -314,15 +482,27 @@ object AudioTagEncodingFixer {
 
             val frameId: String
             val frameSize: Int
+            val frameUnsync: Boolean
             if (majorVersion == 2) {
                 frameId = String(frameHeader, 0, 3, Charsets.ISO_8859_1)
                 frameSize = ((frameHeader[3].toInt() and 0xFF) shl 16) or
                     ((frameHeader[4].toInt() and 0xFF) shl 8) or
                     (frameHeader[5].toInt() and 0xFF)
+                frameUnsync = hasUnsync
             } else {
                 frameId = String(frameHeader, 0, 4, Charsets.ISO_8859_1)
+                frameUnsync = hasUnsync || (majorVersion == 4 && (frameHeader[9].toInt() and 0x02) != 0)
                 frameSize = if (majorVersion == 4) {
-                    readSyncSafeInt(frameHeader, 4)
+                    val hasHighBitInSize = (
+                        (frameHeader[4].toInt() or frameHeader[5].toInt() or frameHeader[6].toInt() or frameHeader[7].toInt()) and 0x80
+                        ) != 0
+                    val syncSafe = readSyncSafeInt(frameHeader, 4)
+                    val bigEndian = readBigEndianInt(frameHeader, 4)
+                    when {
+                        hasHighBitInSize && bigEndian in 1..remaining -> bigEndian
+                        syncSafe in 1..remaining -> syncSafe
+                        else -> bigEndian
+                    }
                 } else {
                     readBigEndianInt(frameHeader, 4)
                 }
@@ -335,8 +515,10 @@ object AudioTagEncodingFixer {
             }
 
             if (isTarget && frameSize <= 16_384) {
-                val data = readExact(input, frameSize) ?: break
+                val rawData = readExact(input, frameSize) ?: break
                 remaining -= frameSize
+                val data = if (frameUnsync) deUnsynchronize(rawData) else rawData
+                if (data.isEmpty()) continue
                 val encoding = data[0].toInt() and 0xFF
                 val textBytes = if (data.size > 1) data.copyOfRange(1, data.size) else ByteArray(0)
                 val decoded = decodeId3Bytes(textBytes, encoding)
@@ -357,6 +539,22 @@ object AudioTagEncodingFixer {
         } else {
             null
         }
+    }
+
+    private fun deUnsynchronize(data: ByteArray): ByteArray {
+        val out = ByteArray(data.size)
+        var writeIdx = 0
+        var i = 0
+        while (i < data.size) {
+            val b = data[i]
+            out[writeIdx++] = b
+            if (b == 0xFF.toByte() && i + 1 < data.size && data[i + 1] == 0x00.toByte()) {
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return if (writeIdx == data.size) out else out.copyOf(writeIdx)
     }
 
     /**

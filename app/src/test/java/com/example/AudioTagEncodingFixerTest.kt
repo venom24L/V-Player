@@ -183,6 +183,100 @@ class AudioTagEncodingFixerTest {
         assertEquals(title, parsed?.title)
     }
 
+    @Test
+    fun `opaque title detection flags random codes and filename matches without flagging normal songs`() {
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("AUD-20240501-WA0012"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("a1b2c3d4-e5f6-7890-abcd-ef1234567890"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("8f3a92c1b0d4"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("1709283746123"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("y2mate_ab12cd34"))
+        assertTrue(AudioTagEncodingFixer.isLikelyOpaqueTitle("Hello", "Hello.mp3"))
+
+        assertFalse(AudioTagEncodingFixer.isRandomCodeOnly("Hello"))
+        assertFalse(AudioTagEncodingFixer.isRandomCodeOnly("1989"))
+        assertFalse(AudioTagEncodingFixer.isRandomCodeOnly("808"))
+        assertFalse(AudioTagEncodingFixer.isRandomCodeOnly("Midnight Echo"))
+        assertFalse(AudioTagEncodingFixer.isRandomCodeOnly("Track 1"))
+        assertFalse(AudioTagEncodingFixer.isLikelyOpaqueTitle("سهر الليالي", "AUD-20240501-WA0012.mp3"))
+    }
+
+    @Test
+    fun `resolveCleanTag prefers readable embedded tag over opaque MediaStore code`() {
+        assertEquals(
+            "سهر الليالي",
+            AudioTagEncodingFixer.resolveCleanTag(
+                mediaStoreValue = "AUD-20240501-WA0012",
+                rawId3Value = "سهر الليالي",
+                fallback = "AUD-20240501-WA0012",
+                maxLength = 120,
+                fileDisplayName = "AUD-20240501-WA0012.mp3",
+            ),
+        )
+        assertEquals(
+            "Midnight Echo",
+            AudioTagEncodingFixer.resolveCleanTag(
+                mediaStoreValue = "8f3a92c1b0d4",
+                rawId3Value = "Midnight Echo",
+                fallback = "8f3a92c1b0d4",
+                maxLength = 120,
+                fileDisplayName = "8f3a92c1b0d4.m4a",
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveCleanTag decodes percent-encoded UTF-8 titles and filenames`() {
+        val encoded = "%D8%B3%D9%87%D8%B1%20%D8%A7%D9%84%D9%84%D9%8A%D8%A7%D9%84%D9%8A"
+        assertTrue(AudioTagEncodingFixer.containsPercentEncoding(encoded))
+        assertEquals(
+            "سهر الليالي",
+            AudioTagEncodingFixer.resolveCleanTag(
+                mediaStoreValue = "",
+                rawId3Value = null,
+                fallback = encoded,
+                maxLength = 120,
+            ),
+        )
+    }
+
+    @Test
+    fun `decodeId3Bytes stops at first null separator`() {
+        val bytes = "Real Title\u0000garbage_extra".toByteArray(Charsets.UTF_8)
+        assertEquals(
+            "Real Title",
+            AudioTagEncodingFixer.decodeId3Bytes(bytes, encodingByte = 0x03),
+        )
+    }
+
+    @Test
+    fun `parseId3v2 handles v2_4 non-syncsafe big-endian frame sizes`() {
+        val title = "A".repeat(200)
+        val payload = byteArrayOf(0x03) + title.toByteArray(Charsets.UTF_8)
+        val size = payload.size // 201 = 0x000000C9 (non-syncsafe because bit 7 is set!)
+        val body = ByteArrayOutputStream().apply {
+            write("TIT2".toByteArray(Charsets.ISO_8859_1))
+            write(byteArrayOf(0, 0, ((size ushr 8) and 0xFF).toByte(), (size and 0xFF).toByte()))
+            write(byteArrayOf(0, 0))
+            write(payload)
+        }.toByteArray()
+        val tagSize = body.size
+        val stream = ByteArrayOutputStream().apply {
+            write(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 4, 0, 0))
+            write(
+                byteArrayOf(
+                    ((tagSize ushr 21) and 0x7F).toByte(),
+                    ((tagSize ushr 14) and 0x7F).toByte(),
+                    ((tagSize ushr 7) and 0x7F).toByte(),
+                    (tagSize and 0x7F).toByte(),
+                ),
+            )
+            write(body)
+        }.toByteArray()
+
+        val parsed = AudioTagEncodingFixer.parseId3v2(ByteArrayInputStream(stream))
+        assertEquals(title, parsed?.title)
+    }
+
     private fun buildId3v23Stream(frames: Map<String, ByteArray>): ByteArray {
         val body = ByteArrayOutputStream()
         for ((id, payload) in frames) {

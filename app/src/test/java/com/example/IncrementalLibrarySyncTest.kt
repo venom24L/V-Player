@@ -135,4 +135,16 @@ class IncrementalLibrarySyncTest {
         assertTrue(msg.contains("deleted=4"))
         assertTrue(msg.contains("unchanged=117"))
     }
+
+    @Test
+    fun `forceOpaqueRescan re-reads opaque existing titles once while normal sync skips them`() {
+        val opaque = entity(id = 42L).copy(
+            title = "AUD-20240501-WA0012",
+            fileName = "AUD-20240501-WA0012.mp3",
+        )
+        val fp = fingerprint(id = 42L)
+
+        assertFalse(IncrementalLibrarySync.needsFullRead(opaque, fp, forceOpaqueRescan = false))
+        assertTrue(IncrementalLibrarySync.needsFullRead(opaque, fp, forceOpaqueRescan = true))
+    }
 }

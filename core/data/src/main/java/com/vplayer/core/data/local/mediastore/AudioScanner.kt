@@ -91,6 +91,11 @@ class AudioScanner @Inject constructor(
 
         val startMs = SystemClock.elapsedRealtime()
         val minDurationMs = if (includeShortAudio) 0L else MIN_AUDIO_DURATION_MS
+        val scannerPrefs = runCatching {
+            context.getSharedPreferences(SCANNER_PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+        val forceOpaqueRescan = existingById.isNotEmpty() &&
+            (scannerPrefs?.getInt(KEY_METADATA_SCAN_VERSION, 0) ?: 0) < CURRENT_METADATA_SCAN_VERSION
 
         val collectionUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -210,7 +215,9 @@ class AudioScanner @Inject constructor(
                             maxLength = MAX_TITLE_LENGTH,
                         )
                         // Skip full tag decoding and Room UPDATE for unchanged files.
-                        if (existing != null && !IncrementalLibrarySync.needsFullRead(existing, fingerprint)) {
+                        if (existing != null &&
+                            !IncrementalLibrarySync.needsFullRead(existing, fingerprint, forceOpaqueRescan)
+                        ) {
                             if (existing.isHidden && existing.fileName.isBlank() && rawDisplayName.isNotBlank()) {
                                 hiddenFileNameBackfills[id] = rawDisplayName
                             }
@@ -229,27 +236,39 @@ class AudioScanner @Inject constructor(
                         val albumNeedsLookup = rawAlbum != MediaStore.UNKNOWN_STRING &&
                             rawAlbum.isNotBlank() &&
                             AudioTagEncodingFixer.needsRawTagLookup(rawAlbum)
-                        val titleNeedsLookup = AudioTagEncodingFixer.needsRawTagLookup(rawTitle)
+                        val titleNeedsLookup = AudioTagEncodingFixer.isLikelyOpaqueTitle(
+                            rawTitle = rawTitle,
+                            fileDisplayName = rawDisplayName,
+                        )
 
-                        val rawId3 = if (titleNeedsLookup || artistNeedsLookup || albumNeedsLookup) {
-                            AudioTagEncodingFixer.readId3Tags(contentResolver, contentUriObj)
+                        val rawEmbedded = if (titleNeedsLookup || artistNeedsLookup || albumNeedsLookup) {
+                            AudioTagEncodingFixer.readEmbeddedTags(
+                                context = context,
+                                contentResolver = contentResolver,
+                                uri = contentUriObj,
+                                fileDisplayName = rawDisplayName,
+                            )
                         } else {
                             null
                         }
 
                         val title = AudioTagEncodingFixer.resolveCleanTag(
                             mediaStoreValue = rawTitle,
-                            rawId3Value = rawId3?.title,
+                            rawId3Value = rawEmbedded?.title,
                             fallback = displayName.ifBlank { unknownTitle },
                             maxLength = MAX_TITLE_LENGTH,
+                            fileDisplayName = rawDisplayName,
                         )
 
                         val artist = if (rawArtist == MediaStore.UNKNOWN_STRING) {
-                            unknownArtist
+                            rawEmbedded?.artist?.takeUnless { AudioTagEncodingFixer.isUnreadableTag(it) }
+                                ?.let { AudioTagEncodingFixer.repairMojibake(it).take(MAX_METADATA_LENGTH).trim() }
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: unknownArtist
                         } else {
                             AudioTagEncodingFixer.resolveCleanTag(
                                 mediaStoreValue = rawArtist,
-                                rawId3Value = rawId3?.artist,
+                                rawId3Value = rawEmbedded?.artist,
                                 fallback = unknownArtist,
                                 maxLength = MAX_METADATA_LENGTH,
                                 unknownSentinel = MediaStore.UNKNOWN_STRING,
@@ -257,11 +276,13 @@ class AudioScanner @Inject constructor(
                         }
 
                         val album = if (rawAlbum == MediaStore.UNKNOWN_STRING) {
-                            ""
+                            rawEmbedded?.album?.takeUnless { AudioTagEncodingFixer.isUnreadableTag(it) }
+                                ?.let { AudioTagEncodingFixer.repairMojibake(it).take(MAX_METADATA_LENGTH).trim() }
+                                .orEmpty()
                         } else {
                             AudioTagEncodingFixer.resolveCleanTag(
                                 mediaStoreValue = rawAlbum,
-                                rawId3Value = rawId3?.album,
+                                rawId3Value = rawEmbedded?.album,
                                 fallback = "",
                                 maxLength = MAX_METADATA_LENGTH,
                                 unknownSentinel = MediaStore.UNKNOWN_STRING,
@@ -305,7 +326,11 @@ class AudioScanner @Inject constructor(
             val plan = IncrementalLibrarySync.computePlan(
                 existingById = existingById,
                 scannedFingerprints = fingerprints,
+                forceOpaqueRescan = forceOpaqueRescan,
             )
+            if (forceOpaqueRescan) {
+                scannerPrefs?.edit()?.putInt(KEY_METADATA_SCAN_VERSION, CURRENT_METADATA_SCAN_VERSION)?.apply()
+            }
             val presentIds = fingerprints.mapTo(HashSet(fingerprints.size)) { it.id }
             val durationMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
             val stats = IncrementalSyncStats(
@@ -501,37 +526,51 @@ class AudioScanner @Inject constructor(
                         val albumNeedsLookup = rawAlbum != MediaStore.UNKNOWN_STRING &&
                             rawAlbum.isNotBlank() &&
                             AudioTagEncodingFixer.needsRawTagLookup(rawAlbum)
-                        val titleNeedsLookup = AudioTagEncodingFixer.needsRawTagLookup(rawTitle)
+                        val titleNeedsLookup = AudioTagEncodingFixer.isLikelyOpaqueTitle(
+                            rawTitle = rawTitle,
+                            fileDisplayName = cleanDisplayName,
+                        )
 
-                        val rawId3 = if (titleNeedsLookup || artistNeedsLookup || albumNeedsLookup) {
-                            AudioTagEncodingFixer.readId3Tags(contentResolver, contentUriObj)
+                        val rawEmbedded = if (titleNeedsLookup || artistNeedsLookup || albumNeedsLookup) {
+                            AudioTagEncodingFixer.readEmbeddedTags(
+                                context = context,
+                                contentResolver = contentResolver,
+                                uri = contentUriObj,
+                                fileDisplayName = cleanDisplayName,
+                            )
                         } else {
                             null
                         }
 
                         val title = AudioTagEncodingFixer.resolveCleanTag(
                             mediaStoreValue = rawTitle,
-                            rawId3Value = rawId3?.title,
+                            rawId3Value = rawEmbedded?.title,
                             fallback = baseDisplayName.ifBlank { unknownTitle },
                             maxLength = MAX_TITLE_LENGTH,
+                            fileDisplayName = cleanDisplayName,
                         )
                         val artist = if (rawArtist == MediaStore.UNKNOWN_STRING) {
-                            unknownArtist
+                            rawEmbedded?.artist?.takeUnless { AudioTagEncodingFixer.isUnreadableTag(it) }
+                                ?.let { AudioTagEncodingFixer.repairMojibake(it).take(MAX_METADATA_LENGTH).trim() }
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: unknownArtist
                         } else {
                             AudioTagEncodingFixer.resolveCleanTag(
                                 mediaStoreValue = rawArtist,
-                                rawId3Value = rawId3?.artist,
+                                rawId3Value = rawEmbedded?.artist,
                                 fallback = unknownArtist,
                                 maxLength = MAX_METADATA_LENGTH,
                                 unknownSentinel = MediaStore.UNKNOWN_STRING,
                             )
                         }
                         val album = if (rawAlbum == MediaStore.UNKNOWN_STRING) {
-                            ""
+                            rawEmbedded?.album?.takeUnless { AudioTagEncodingFixer.isUnreadableTag(it) }
+                                ?.let { AudioTagEncodingFixer.repairMojibake(it).take(MAX_METADATA_LENGTH).trim() }
+                                .orEmpty()
                         } else {
                             AudioTagEncodingFixer.resolveCleanTag(
                                 mediaStoreValue = rawAlbum,
-                                rawId3Value = rawId3?.album,
+                                rawId3Value = rawEmbedded?.album,
                                 fallback = "",
                                 maxLength = MAX_METADATA_LENGTH,
                                 unknownSentinel = MediaStore.UNKNOWN_STRING,
@@ -630,6 +669,9 @@ class AudioScanner @Inject constructor(
     companion object {
         const val MIN_AUDIO_DURATION_MS = 15_000L
         const val DEFAULT_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1_000L
+        private const val SCANNER_PREFS_NAME = "vplayer_scanner_prefs"
+        private const val KEY_METADATA_SCAN_VERSION = "metadata_scan_version"
+        private const val CURRENT_METADATA_SCAN_VERSION = 2
         private val TRASHED_PREFIX_REGEX = Regex("^\\.trashed-\\d+-(.+)$")
         private const val MAX_TITLE_LENGTH = 240
         private const val MAX_METADATA_LENGTH = 160
