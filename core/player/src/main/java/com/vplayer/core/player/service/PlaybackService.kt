@@ -135,8 +135,6 @@ class PlaybackService : MediaSessionService() {
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
     private var autoSaveJob: Job? = null
     private var shuffleJob: Job? = null
-    private var autoTransitionGapJob: Job? = null
-    private val autoTransitionGapCoordinator = AutoTransitionGapCoordinator()
 
     private var activeTrackId: Long? = null
     private var activeTrackDurationMs: Long = 0L
@@ -374,7 +372,6 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         stopAutoSaveLoop()
-        cancelAutoTransitionGap()
         flushActivePlaybackState(markWidgetPaused = true)
 
         sleepTimerManager.unbindPlayerCallbacks()
@@ -581,19 +578,11 @@ class PlaybackService : MediaSessionService() {
                 persistSessionAsync(player, overridePosMs = 0L)
                 sleepTimerManager.onTrackEnded()
                 publishWidgetSnapshotIfChanged(player)
-                cancelAutoTransitionGap()
             } else if (playbackState == Player.STATE_READY) {
                 syncActiveTrackMetadata(player)
                 lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
                 persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
                 publishWidgetSnapshotIfChanged(player)
-            }
-        }
-
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (autoTransitionGapCoordinator.onPlayWhenReadyChanged(playWhenReady, reason)) {
-                autoTransitionGapJob?.cancel()
-                autoTransitionGapJob = null
             }
         }
 
@@ -637,12 +626,6 @@ class PlaybackService : MediaSessionService() {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                     reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
                 ) {
-                    if (reason == Player.DISCONTINUITY_REASON_SEEK &&
-                        autoTransitionGapCoordinator.onSeekDiscontinuity()
-                    ) {
-                        autoTransitionGapJob?.cancel()
-                        autoTransitionGapJob = null
-                    }
                     val seekPos = newPosition.positionMs.coerceAtLeast(0L)
                     lastKnownPositionMs = seekPos
                     persistSessionAsync(player, overridePosMs = seekPos)
@@ -664,9 +647,6 @@ class PlaybackService : MediaSessionService() {
 
             val completedNaturally = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-            if (!completedNaturally) {
-                cancelAutoTransitionGap()
-            }
 
             if (previousTrackId != null) {
                 val positionToSave = if (completedNaturally) {
@@ -692,7 +672,6 @@ class PlaybackService : MediaSessionService() {
             // Respect End-of-Track sleep timer before advancing or repeating.
             val blockedBySleepTimer = completedNaturally && sleepTimerManager.onTrackEnded()
             if (blockedBySleepTimer) {
-                cancelAutoTransitionGap()
                 return
             }
 
@@ -755,52 +734,7 @@ class PlaybackService : MediaSessionService() {
             }
             persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
             publishWidgetSnapshotIfChanged(player)
-
-            if (shouldApplyAutoTransitionGap(
-                    reason = reason,
-                    blockedBySleepTimer = false,
-                    playWhenReady = player.playWhenReady,
-                    isMutatingQueueInPlace = isMutatingQueueInPlace,
-                )
-            ) {
-                scheduleAutoTransitionGap(player)
-            }
         }
-    }
-
-    private fun scheduleAutoTransitionGap(player: Player) {
-        cancelAutoTransitionGap()
-        val willPause = player.playWhenReady
-        val willSeek = player.currentPosition > 50L
-        autoTransitionGapCoordinator.beginGap(
-            willPause = willPause,
-            willSeek = willSeek,
-        )
-        if (willPause) {
-            player.pause()
-        }
-        if (willSeek) {
-            player.seekTo(0L)
-        }
-        lastKnownPositionMs = 0L
-        autoTransitionGapJob = serviceScope.launch {
-            delay(AUTO_TRANSITION_GAP_MS)
-            if (isActive && autoTransitionGapCoordinator.completeGap()) {
-                autoTransitionGapJob = null
-                if (player.mediaItemCount > 0) {
-                    if (player.playbackState == Player.STATE_IDLE) {
-                        player.prepare()
-                    }
-                    player.play()
-                }
-            }
-        }
-    }
-
-    private fun cancelAutoTransitionGap() {
-        autoTransitionGapJob?.cancel()
-        autoTransitionGapJob = null
-        autoTransitionGapCoordinator.cancel()
     }
 
     private fun applyTrackRepeatMode(player: Player) {
@@ -1155,7 +1089,6 @@ class PlaybackService : MediaSessionService() {
                 lastPlayedPositionMs = savedPositionMs,
             )
             if (resumeTarget > 0L && player.currentPosition < 2_000L) {
-                autoTransitionGapCoordinator.registerExpectedSeek()
                 player.seekTo(resumeTarget)
                 lastKnownPositionMs = resumeTarget
             }
@@ -1469,7 +1402,6 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_HEADSETHOOK,
                 -> {
-                    cancelAutoTransitionGap()
                     if (player.mediaItemCount == 0) {
                         handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
                     } else if (player.isPlaying) {
@@ -1487,7 +1419,6 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    cancelAutoTransitionGap()
                     if (player.mediaItemCount == 0) {
                         handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
                     } else {
@@ -1505,7 +1436,6 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_STOP,
                 -> {
-                    cancelAutoTransitionGap()
                     player.pause()
                     true
                 }
@@ -1956,10 +1886,7 @@ class PlaybackService : MediaSessionService() {
         )
         if (result.removedIndices.isEmpty()) return
 
-        val wasPlaying = exo.isPlaying || exo.playWhenReady || autoTransitionGapCoordinator.isActive
-        if (result.removedActive) {
-            cancelAutoTransitionGap()
-        }
+        val wasPlaying = exo.isPlaying || exo.playWhenReady
 
         shuffleJob?.cancel()
         isMutatingQueueInPlace = true
@@ -2084,7 +2011,6 @@ class PlaybackService : MediaSessionService() {
         overrideRepeatMode: RepeatModeState? = null,
         ensurePlay: Boolean = true,
     ) {
-        cancelAutoTransitionGap()
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
             AppErrorLog.warn("PlaybackService.skipNext", "Ignored: ExoPlayer mediaItemCount == 0")
@@ -2113,7 +2039,6 @@ class PlaybackService : MediaSessionService() {
         forcePreviousTrack: Boolean = true,
         ensurePlay: Boolean = true,
     ) {
-        cancelAutoTransitionGap()
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
             AppErrorLog.warn("PlaybackService.skipPrevious", "Ignored: ExoPlayer mediaItemCount == 0")
@@ -2199,7 +2124,6 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val AUTO_SAVE_INTERVAL_MS: Long = 3_000L
-        const val AUTO_TRANSITION_GAP_MS: Long = 400L
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
         const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_DATE_MODIFIED_SEC: String = "com.vplayer.extra.DATE_MODIFIED_SEC"
@@ -2232,20 +2156,6 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_REMOVE_TRACKS_BY_ID: String = "com.vplayer.command.REMOVE_TRACKS_BY_ID"
         const val COMMAND_MOVE_QUEUE_ITEM: String = "com.vplayer.command.MOVE_QUEUE_ITEM"
         const val EXTRA_OPEN_PLAYER: String = "com.vplayer.extra.OPEN_PLAYER"
-
-        internal fun shouldApplyAutoTransitionGap(
-            reason: Int,
-            blockedBySleepTimer: Boolean,
-            playWhenReady: Boolean,
-            isMutatingQueueInPlace: Boolean,
-            gapMs: Long = AUTO_TRANSITION_GAP_MS,
-        ): Boolean {
-            if (gapMs <= 0L || blockedBySleepTimer || !playWhenReady || isMutatingQueueInPlace) {
-                return false
-            }
-            return reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-        }
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
         private const val SESSION_ACTIVITY_REQUEST_CODE: Int = 9_402
