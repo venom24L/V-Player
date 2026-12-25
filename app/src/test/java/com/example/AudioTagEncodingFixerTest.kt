@@ -186,6 +186,10 @@ class AudioTagEncodingFixerTest {
     @Test
     fun `opaque title detection flags random codes and filename matches without flagging normal songs`() {
         assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("AUD-20240501-WA0012"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("AUD-20240501-WA0012 (1)"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("1709283746123 (2)"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("8f3a92c1b0d4 - Copy"))
+        assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("a3f9c2"))
         assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("a1b2c3d4-e5f6-7890-abcd-ef1234567890"))
         assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("8f3a92c1b0d4"))
         assertTrue(AudioTagEncodingFixer.isRandomCodeOnly("1709283746123"))

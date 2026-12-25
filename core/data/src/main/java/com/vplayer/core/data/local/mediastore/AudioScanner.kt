@@ -478,13 +478,55 @@ class AudioScanner @Inject constructor(
                         }
 
                         if (existing != null) {
-                            trashedTracks.add(
+                            val existingNeedsTagFix = AudioTagEncodingFixer.isLikelyOpaqueTitle(
+                                rawTitle = existing.title,
+                                fileDisplayName = existing.fileName,
+                            )
+                            val updatedExisting = if (existingNeedsTagFix) {
+                                val contentUriObj = ContentUris.withAppendedId(collectionUri, id)
+                                val cleanDisplayName = existing.fileName.ifBlank {
+                                    stripTrashedPrefix(
+                                        sanitizeText(safeString(c, displayNameIdx), fallback = "", maxLength = MAX_TITLE_LENGTH),
+                                    )
+                                }
+                                val rawEmbedded = AudioTagEncodingFixer.readEmbeddedTags(
+                                    context = context,
+                                    contentResolver = contentResolver,
+                                    uri = contentUriObj,
+                                    fileDisplayName = cleanDisplayName,
+                                )
+                                val nextTitle = AudioTagEncodingFixer.resolveCleanTag(
+                                    mediaStoreValue = existing.title,
+                                    rawId3Value = rawEmbedded?.title,
+                                    fallback = cleanDisplayName.substringBeforeLast('.').ifBlank { existing.title },
+                                    maxLength = MAX_TITLE_LENGTH,
+                                    fileDisplayName = cleanDisplayName,
+                                )
+                                val nextArtist = rawEmbedded?.artist?.takeUnless { AudioTagEncodingFixer.isUnreadableTag(it) }
+                                    ?.let { AudioTagEncodingFixer.repairMojibake(it).take(MAX_METADATA_LENGTH).trim() }
+                                    ?.takeIf { it.isNotEmpty() && existing.artist == unknownArtist }
+                                    ?: existing.artist
+                                val nextAlbum = rawEmbedded?.album?.takeUnless { AudioTagEncodingFixer.isUnreadableTag(it) }
+                                    ?.let { AudioTagEncodingFixer.repairMojibake(it).take(MAX_METADATA_LENGTH).trim() }
+                                    ?.takeIf { it.isNotEmpty() && existing.album.isBlank() }
+                                    ?: existing.album
+                                existing.copy(
+                                    title = nextTitle,
+                                    artist = nextArtist,
+                                    album = nextAlbum,
+                                    fileName = cleanDisplayName,
+                                    isTrashed = true,
+                                    trashedAtMs = resolvedTrashedAtMs,
+                                    trashExpiresAtMs = resolvedExpiresMs,
+                                )
+                            } else {
                                 existing.copy(
                                     isTrashed = true,
                                     trashedAtMs = resolvedTrashedAtMs,
                                     trashExpiresAtMs = resolvedExpiresMs,
-                                ),
-                            )
+                                )
+                            }
+                            trashedTracks.add(updatedExisting)
                             return@runCatching
                         }
 
@@ -671,7 +713,7 @@ class AudioScanner @Inject constructor(
         const val DEFAULT_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1_000L
         private const val SCANNER_PREFS_NAME = "vplayer_scanner_prefs"
         private const val KEY_METADATA_SCAN_VERSION = "metadata_scan_version"
-        private const val CURRENT_METADATA_SCAN_VERSION = 2
+        private const val CURRENT_METADATA_SCAN_VERSION = 3
         private val TRASHED_PREFIX_REGEX = Regex("^\\.trashed-\\d+-(.+)$")
         private const val MAX_TITLE_LENGTH = 240
         private const val MAX_METADATA_LENGTH = 160

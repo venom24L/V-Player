@@ -50,8 +50,9 @@ object AudioTagEncodingFixer {
 
     private val PERCENT_ENCODING_REGEX = Regex("%[0-9A-Fa-f]{2}")
     private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-    private val HEX_ID_REGEX = Regex("^[0-9a-fA-F]{8,}$")
+    private val HEX_ID_REGEX = Regex("^[0-9a-fA-F]{6,}$")
     private val PURE_DIGITS_REGEX = Regex("^\\d{6,}$")
+    private val DUPLICATE_SUFFIX_REGEX = Regex("(\\s*\\(\\d+\\)|\\s*-\\s*copy(\\s*\\d+)?|\\s+copy(\\s*\\d+)?)$", RegexOption.IGNORE_CASE)
     private val OPAQUE_PREFIX_REGEX = Regex(
         "^(aud|ptt|vid|audio|doc|img|rec|voice|msg|tmp|file|track|music|song|download|dl|y2mate|yt1s|ytmp3|ssstik|snaptik|savefrom|snapinsta|tikmate|soundcloud)[-_\\s]?[0-9a-zA-Z_-]{2,}$",
         RegexOption.IGNORE_CASE,
@@ -160,17 +161,18 @@ object AudioTagEncodingFixer {
      * or recorder/downloader filename rather than a human-readable song title.
      */
     fun isRandomCodeOnly(raw: String?): Boolean {
-        val trimmed = raw?.trim().orEmpty()
+        val original = raw?.trim().orEmpty()
+        if (original.isEmpty()) return false
+        val trimmed = original.replace(DUPLICATE_SUFFIX_REGEX, "").trim()
         if (trimmed.isEmpty()) return false
-        val hasSpace = trimmed.any { it.isWhitespace() }
-        if (hasSpace) return false
+        if (trimmed.any { it.isWhitespace() }) return false
 
         if (UUID_REGEX.matches(trimmed)) return true
         if (PURE_DIGITS_REGEX.matches(trimmed)) return true
         if (OPAQUE_PREFIX_REGEX.matches(trimmed)) return true
         if (HEX_ID_REGEX.matches(trimmed) &&
-            trimmed.any { it.isDigit() } &&
-            trimmed.any { it.isLetter() }
+            trimmed.count { it.isDigit() } >= 2 &&
+            trimmed.count { it.isLetter() } >= 2
         ) {
             return true
         }
@@ -370,7 +372,15 @@ object AudioTagEncodingFixer {
     private fun readWithMediaMetadataRetriever(context: Context, uri: Uri): RawId3TextTags? {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, uri)
+            val attached = runCatching {
+                retriever.setDataSource(context, uri)
+            }.isSuccess || runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    retriever.setDataSource(pfd.fileDescriptor)
+                } != null
+            }.getOrDefault(false)
+            if (!attached) return null
+
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                 ?.let(::stripControlChars)?.trim()?.takeIf { it.isNotEmpty() }
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)

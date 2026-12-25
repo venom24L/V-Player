@@ -140,6 +140,7 @@ class PlaybackService : MediaSessionService() {
     private var activeTrackDurationMs: Long = 0L
     private var lastKnownPositionMs: Long = 0L
     private var countedPlayForTrackId: Long? = null
+    private var consecutivePlaybackErrors: Int = 0
     private var lastPublishedSnapshot: WidgetPlaybackSnapshot? = null
     private val trackRepeatController = TrackRepeatController()
     private var lastShuffleTrackId: Long? = null
@@ -511,12 +512,24 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val currentUri = mediaSession?.player?.currentMediaItem?.localConfiguration?.uri
+            val player = mediaSession?.player
+            val currentUri = player?.currentMediaItem?.localConfiguration?.uri
             AppErrorLog.record(
                 tag = "PlaybackService.onPlayerError",
                 message = "code=${error.errorCodeName}(${error.errorCode}) trackId=$activeTrackId uri=$currentUri msg=${error.message}",
                 throwable = error,
             )
+            if (player != null && player.mediaItemCount > 1 && player.playWhenReady) {
+                val maxAutoSkips = (player.mediaItemCount - 1).coerceAtMost(MAX_CONSECUTIVE_ERROR_SKIPS)
+                if (consecutivePlaybackErrors < maxAutoSkips) {
+                    consecutivePlaybackErrors++
+                    executeOrderAwareSkipNext(
+                        player = player,
+                        overrideRepeatMode = RepeatModeState.ALL,
+                        ensurePlay = true,
+                    )
+                }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -527,6 +540,7 @@ class PlaybackService : MediaSessionService() {
                 isPlaying = isPlaying,
             )
             if (isPlaying) {
+                consecutivePlaybackErrors = 0
                 syncActiveTrackMetadata(player)
                 incrementPlayCountOnceForCurrentTrack()
                 persistSessionAsync(player)
@@ -579,6 +593,7 @@ class PlaybackService : MediaSessionService() {
                 sleepTimerManager.onTrackEnded()
                 publishWidgetSnapshotIfChanged(player)
             } else if (playbackState == Player.STATE_READY) {
+                consecutivePlaybackErrors = 0
                 syncActiveTrackMetadata(player)
                 lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
                 persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
@@ -694,13 +709,6 @@ class PlaybackService : MediaSessionService() {
                         publishRepeatCountToSession()
                     }
                 }
-            }
-
-            if (newTrackId != null &&
-                reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
-                reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-            ) {
-                resolveAndApplyAutoResume(newTrackId)
             }
 
             // Recompute SmartShuffle only for genuinely new playlists or cycle wraps (never in-place edits).
@@ -1071,26 +1079,6 @@ class PlaybackService : MediaSessionService() {
         serviceScope.launch(ioDispatcher) {
             runCatching {
                 mediaLibraryRepository.recordTrackPlayed(trackId, playedAtMs)
-            }
-        }
-    }
-
-    private fun resolveAndApplyAutoResume(trackId: Long) {
-        serviceScope.launch {
-            val savedPositionMs = withContext(ioDispatcher) {
-                runCatching { mediaLibraryRepository.getLastPlayedPosition(trackId) }.getOrDefault(0L)
-            }
-            val player = mediaSession?.player ?: return@launch
-            if (player.currentMediaItem?.mediaId?.toLongOrNull() != trackId) return@launch
-            val durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
-                ?: activeTrackDurationMs
-            val resumeTarget = PlaybackResumePolicy.resolveStartPosition(
-                durationMs = durationMs,
-                lastPlayedPositionMs = savedPositionMs,
-            )
-            if (resumeTarget > 0L && player.currentPosition < 2_000L) {
-                player.seekTo(resumeTarget)
-                lastKnownPositionMs = resumeTarget
             }
         }
     }
@@ -2124,6 +2112,7 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val AUTO_SAVE_INTERVAL_MS: Long = 3_000L
+        private const val MAX_CONSECUTIVE_ERROR_SKIPS: Int = 5
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
         const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_DATE_MODIFIED_SEC: String = "com.vplayer.extra.DATE_MODIFIED_SEC"
