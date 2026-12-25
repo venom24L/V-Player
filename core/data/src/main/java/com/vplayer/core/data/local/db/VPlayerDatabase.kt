@@ -16,14 +16,20 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistTrackCrossRef::class,
         TrackLyricsEntity::class,
         HiddenTrackKeyEntity::class,
+        TrackStatsEntity::class,
+        TrackOverrideEntity::class,
+        BookmarkEntity::class,
     ],
-    version = 8,
+    version = 10,
     exportSchema = false,
 )
 abstract class VPlayerDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun trackLyricsDao(): TrackLyricsDao
+    abstract fun trackStatsDao(): TrackStatsDao
+    abstract fun trackOverrideDao(): TrackOverrideDao
+    abstract fun bookmarkDao(): BookmarkDao
 
     companion object {
         /**
@@ -137,6 +143,105 @@ abstract class VPlayerDatabase : RoomDatabase() {
                     WHERE isHidden = 1
                     """.trimIndent(),
                 )
+            }
+        }
+
+        /**
+         * Creates `track_stats`, `track_overrides`, and `bookmarks` tables without cascading FK
+         * deletes on `tracks.id` so user records survive MediaStore ID re-indexing and can be
+         * re-linked via `fingerprint` (`sizeBytes|durationMs|normalized fileName`).
+         * Seeds `track_stats.hasLyrics = 1` from existing `track_lyrics` rows while keeping
+         * `manualPlayCount = 0` and `lastManualPlayedAt = 0` (legacy `tracks.playCount` included
+         * automatic/shuffle/skip plays).
+         */
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_stats (
+                        trackId INTEGER NOT NULL,
+                        fingerprint TEXT NOT NULL,
+                        manualPlayCount INTEGER NOT NULL DEFAULT 0,
+                        lastManualPlayedAt INTEGER NOT NULL DEFAULT 0,
+                        hasLyrics INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(trackId)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_track_stats_fingerprint ON track_stats(fingerprint)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_track_stats_manualPlayCount_lastManualPlayedAt ON track_stats(manualPlayCount, lastManualPlayedAt)",
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_overrides (
+                        trackId INTEGER NOT NULL,
+                        fingerprint TEXT NOT NULL,
+                        customTitle TEXT,
+                        fontKey TEXT,
+                        coverPath TEXT,
+                        edgeSoftness REAL,
+                        PRIMARY KEY(trackId)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_track_overrides_fingerprint ON track_overrides(fingerprint)",
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS bookmarks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        trackId INTEGER NOT NULL,
+                        fingerprint TEXT NOT NULL,
+                        positionMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_bookmarks_trackId ON bookmarks(trackId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_bookmarks_fingerprint ON bookmarks(fingerprint)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_bookmarks_trackId_positionMs ON bookmarks(trackId, positionMs)",
+                )
+
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO track_stats (trackId, fingerprint, manualPlayCount, lastManualPlayedAt, hasLyrics)
+                    SELECT
+                        l.trackId,
+                        COALESCE(MAX(t.size, 0), 0) || '|' ||
+                        COALESCE(MAX(t.duration, 0), 0) || '|' ||
+                        lower(trim(CASE WHEN COALESCE(t.fileName, '') != '' THEN t.fileName ELSE COALESCE(t.title, '') END)),
+                        0,
+                        0,
+                        1
+                    FROM track_lyrics l
+                    LEFT JOIN tracks t ON t.id = l.trackId
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        /**
+         * Adds incremental lyrics-scan metadata columns (`lyricsScannedDateModified`,
+         * `lyricsDismissed`) to `track_stats` plus indexes for the "Tracks with Lyrics" and
+         * "Recently Played" smart playlists, preserving all existing stats, overrides, bookmarks,
+         * lyrics, playlists, and library records.
+         */
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE track_stats ADD COLUMN lyricsScannedDateModified INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE track_stats ADD COLUMN lyricsDismissed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_track_stats_hasLyrics ON track_stats(hasLyrics)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_track_stats_lastManualPlayedAt ON track_stats(lastManualPlayedAt)")
             }
         }
     }

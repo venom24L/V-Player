@@ -5,6 +5,7 @@ import com.vplayer.core.data.model.MediaAlbum
 import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MostPlayedTrack
 import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.designsystem.R as DsR
@@ -33,6 +34,9 @@ sealed interface LibraryUiState {
         val folders: List<MediaFolder> = emptyList(),
         val playlists: List<Playlist> = emptyList(),
         val favoriteTracks: List<MediaTrack> = emptyList(),
+        val mostPlayedTracks: List<MostPlayedTrack> = emptyList(),
+        val tracksWithLyrics: List<MediaTrack> = emptyList(),
+        val recentlyPlayedTracks: List<MostPlayedTrack> = emptyList(),
         val selectedArtist: MediaArtist? = null,
         val artistTracks: List<MediaTrack> = emptyList(),
         val selectedAlbum: MediaAlbum? = null,
@@ -42,6 +46,10 @@ sealed interface LibraryUiState {
         val selectedPlaylist: Playlist? = null,
         val playlistTracks: List<MediaTrack> = emptyList(),
         val isFavoritesPlaylistSelected: Boolean = false,
+        val isMostPlayedPlaylistSelected: Boolean = false,
+        val isWithLyricsPlaylistSelected: Boolean = false,
+        val isRecentlyPlayedPlaylistSelected: Boolean = false,
+        val isScanningLyrics: Boolean = false,
         val allAudioTracks: List<MediaTrack> = emptyList(),
         val isRefreshing: Boolean = false,
     ) : LibraryUiState

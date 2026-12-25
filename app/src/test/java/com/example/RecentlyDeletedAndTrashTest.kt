@@ -162,6 +162,8 @@ class RecentlyDeletedAndTrashTest {
                     VPlayerDatabase.MIGRATION_5_6,
                     VPlayerDatabase.MIGRATION_6_7,
                     VPlayerDatabase.MIGRATION_7_8,
+                    VPlayerDatabase.MIGRATION_8_9,
+                    VPlayerDatabase.MIGRATION_9_10,
                 )
                 .allowMainThreadQueries()
                 .build()
@@ -589,6 +591,9 @@ class RecentlyDeletedAndTrashTest {
             trackDao = db.trackDao(),
             playlistDao = db.playlistDao(),
             trackLyricsDao = db.trackLyricsDao(),
+            trackStatsDao = db.trackStatsDao(),
+            trackOverrideDao = db.trackOverrideDao(),
+            bookmarkDao = db.bookmarkDao(),
             audioScanner = scanner,
             safHiddenAudioScanner = safScanner,
             contentResolver = context.contentResolver,

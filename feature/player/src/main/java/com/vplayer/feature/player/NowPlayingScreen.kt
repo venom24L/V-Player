@@ -37,6 +37,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -112,18 +115,21 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.CrossfadePlayPauseIcon
 import com.vplayer.core.designsystem.components.DottedDivider
+import com.vplayer.core.designsystem.components.EditTrackInfoDialog
 import com.vplayer.core.designsystem.components.GlyphProgressBar
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
+import com.vplayer.core.designsystem.components.softEdgeMask
 import com.vplayer.core.designsystem.theme.DotMatrixFont
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.pressScale
+import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import com.vplayer.core.player.model.EqualizerPreset
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
@@ -161,6 +167,20 @@ fun NowPlayingScreen(
     onSelectSpeed: (Float) -> Unit,
     onToggleHalftone: () -> Unit,
     onToggleFavorite: (MediaTrack) -> Unit,
+    onToggleBookmark: () -> Unit = {},
+    onSaveTrackInfo: (MediaTrack, String?, String?, Boolean) -> Unit = { _, _, _, _ -> },
+    onSaveTrackAppearance: ((
+        track: MediaTrack,
+        customTitle: String?,
+        fontKey: String?,
+        applyToFile: Boolean,
+        pickedCoverUri: String?,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+    ) -> Unit)? = null,
+    onResetTrackInfo: (MediaTrack) -> Unit = {},
+    fileEditMessageResId: Int? = null,
+    onClearFileEditMessage: () -> Unit = {},
     onShareTrack: (MediaTrack) -> Unit,
     onToggleEqEnabled: (Boolean) -> Unit,
     onSelectEqPreset: (EqualizerPreset) -> Unit,
@@ -198,18 +218,28 @@ fun NowPlayingScreen(
 
     var showQuickMenu by remember { mutableStateOf(false) }
     var showFileInfoDialog by remember { mutableStateOf(false) }
+    var showEditInfoDialog by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf<ActivePlayerSheet?>(null) }
     var showTotalDuration by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Load and cache embedded cover ONCE per (trackId, dateModifiedSec); always display original colors.
-    var artworkPair by remember(track?.id, track?.dateModifiedSec) { mutableStateOf<CachedArtworkPair?>(null) }
-    LaunchedEffect(track?.id, track?.dateModifiedSec, track?.contentUri) {
+    LaunchedEffect(fileEditMessageResId) {
+        val resId = fileEditMessageResId ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(context.getString(resId))
+        onClearFileEditMessage()
+    }
+
+    // Load and cache embedded or custom cover ONCE off main thread; always display original colors.
+    var artworkPair by remember(track?.id, track?.dateModifiedSec, track?.coverPath) {
+        mutableStateOf<CachedArtworkPair?>(null)
+    }
+    LaunchedEffect(track?.id, track?.dateModifiedSec, track?.contentUri, track?.coverPath) {
         artworkPair = HalftoneArtworkHelper.loadOrCreateArtwork(
             context = context,
             trackId = track?.id,
             dateModifiedSec = track?.dateModifiedSec ?: 0L,
             contentUri = track?.contentUri,
+            coverPath = track?.coverPath,
         )
     }
     val displayedArtwork: ImageBitmap? = artworkPair?.original
@@ -419,6 +449,25 @@ fun NowPlayingScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
+                                        text = stringResource(DsR.string.action_edit_info),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = stringResource(DsR.string.action_edit_info),
+                                    )
+                                },
+                                onClick = {
+                                    showQuickMenu = false
+                                    showEditInfoDialog = true
+                                },
+                                modifier = Modifier.testTag("np_menu_edit_info_item"),
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
                                         text = stringResource(DsR.string.action_file_info),
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -451,9 +500,15 @@ fun NowPlayingScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 val artSide = minOf(maxWidth * 0.88f, maxHeight).coerceAtLeast(0.dp)
+                val activeEdgeSoftness = if (!track?.coverPath.isNullOrBlank()) {
+                    (track?.edgeSoftness ?: 0f).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 DottedArtworkFrame(
                     artwork = displayedArtwork,
                     isPlaying = playerState.isPlaying,
+                    edgeSoftness = activeEdgeSoftness,
                     contentDescription = track?.title ?: stringResource(DsR.string.np_cd_album_art),
                     modifier = Modifier.size(artSide),
                 )
@@ -461,17 +516,18 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Track title in large Dot-Matrix font with smooth Marquee (disabled when ANIMATOR_DURATION_SCALE = 0)
+            // Track title in selected custom font or default Dot-Matrix font with smooth Marquee
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
+            val resolvedTitleFont = resolveTrackTitleFontFamily(track?.fontKey, DotMatrixFont)
             Crossfade(
-                targetState = track?.id to displayTitle,
+                targetState = Triple(track?.id, displayTitle, track?.fontKey),
                 animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
                 label = "np_title_crossfade",
-            ) { (_, titleText) ->
+            ) { (_, titleText, fontKey) ->
                 Text(
                     text = titleText,
                     style = MaterialTheme.typography.displaySmall.copy(
-                        fontFamily = DotMatrixFont,
+                        fontFamily = resolveTrackTitleFontFamily(fontKey, resolvedTitleFont),
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onBackground,
@@ -645,10 +701,10 @@ fun NowPlayingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Compact dynamic -Ns / +Ns controls for stories & podcasts
+                    // Compact dynamic -Ns / Bookmark / +Ns controls for stories & podcasts
                     val seekSeconds = playerState.seekIntervalSeconds.coerceIn(1, 600)
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SmallSeekPill(
@@ -656,6 +712,28 @@ fun NowPlayingScreen(
                             contentDescription = stringResource(DsR.string.player_cd_seek_back_fmt, seekSeconds),
                             onClick = onSeekBackward15s,
                             testTag = "np_seek_back_15",
+                        )
+                        ManualBookmarkPill(
+                            savedPositionMs = uiState.savedBookmarkPositionMs,
+                            enabled = track != null,
+                            onClick = {
+                                if (track == null) return@ManualBookmarkPill
+                                val wasSaved = uiState.savedBookmarkPositionMs != null
+                                val posToAnnounce = playerState.positionMs.coerceAtLeast(0L)
+                                onToggleBookmark()
+                                val feedbackMsg = if (wasSaved) {
+                                    context.getString(DsR.string.np_bookmark_cleared)
+                                } else {
+                                    context.getString(
+                                        DsR.string.np_bookmark_saved_fmt,
+                                        formatDurationMs(posToAnnounce),
+                                    )
+                                }
+                                dismissScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(feedbackMsg)
+                                }
+                            },
                         )
                         SmallSeekPill(
                             label = stringResource(DsR.string.player_seek_forward_label_fmt, seekSeconds),
@@ -860,12 +938,49 @@ fun NowPlayingScreen(
             onDismiss = { showFileInfoDialog = false },
         )
     }
+
+    if (showEditInfoDialog && track != null) {
+        EditTrackInfoDialog(
+            currentDisplayTitle = track.title,
+            originalTitle = track.originalTitle.ifBlank { track.title },
+            currentFontKey = track.fontKey,
+            currentCoverPath = track.coverPath,
+            currentEdgeSoftness = track.edgeSoftness,
+            onSaveWithCover = { customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
+                val handler = onSaveTrackAppearance
+                if (handler != null) {
+                    handler(
+                        track,
+                        customTitle,
+                        fontKey,
+                        applyToFile,
+                        pickedCoverUri,
+                        removeCover,
+                        edgeSoftness,
+                    )
+                } else {
+                    onSaveTrackInfo(track, customTitle, fontKey, applyToFile)
+                }
+                if (!applyToFile) {
+                    val msg = context.getString(DsR.string.edit_info_saved)
+                    dismissScope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onReset = {
+                onResetTrackInfo(track)
+                val msg = context.getString(DsR.string.edit_info_reset_done)
+                dismissScope.launch { snackbarHostState.showSnackbar(msg) }
+            },
+            onDismiss = { showEditInfoDialog = false },
+        )
+    }
 }
 
 @Composable
 private fun DottedArtworkFrame(
     artwork: ImageBitmap?,
     isPlaying: Boolean,
+    edgeSoftness: Float = 0f,
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
@@ -876,6 +991,8 @@ private fun DottedArtworkFrame(
     }
     val animationsEnabled = LocalAnimationsEnabled.current
     val innerShape = MaterialTheme.shapes.large
+    val clampedSoftness = edgeSoftness.coerceIn(0f, 1f)
+    val frameAlpha = (1f - clampedSoftness * 1.4f).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier.testTag("np_album_art"),
@@ -892,19 +1009,28 @@ private fun DottedArtworkFrame(
                     modifier = Modifier
                         .fillMaxSize()
                         .drawBehind {
-                            val stroke = Stroke(
-                                width = 1.4.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
-                            )
-                            drawRoundRect(
-                                color = dotOutlineColor,
-                                cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                                style = stroke,
-                            )
+                            if (frameAlpha > 0.01f) {
+                                val stroke = Stroke(
+                                    width = 1.4.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
+                                )
+                                drawRoundRect(
+                                    color = dotOutlineColor.copy(alpha = dotOutlineColor.alpha * frameAlpha),
+                                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                                    style = stroke,
+                                )
+                            }
                         }
-                        .padding(10.dp)
-                        .clip(innerShape)
-                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(10.dp * frameAlpha)
+                        .then(
+                            if (clampedSoftness <= 0.01f) {
+                                Modifier
+                                    .clip(innerShape)
+                                    .background(MaterialTheme.colorScheme.surface)
+                            } else {
+                                Modifier
+                            },
+                        )
                         .testTag("np_dotted_artwork_frame"),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -912,7 +1038,9 @@ private fun DottedArtworkFrame(
                         bitmap = currentArtwork,
                         contentDescription = contentDescription,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .softEdgeMask(clampedSoftness),
                     )
                 }
             } else {
@@ -1074,6 +1202,78 @@ private fun SmallSeekPill(
                 style = VPlayerThemeExtras.textStyles.duration,
                 color = MaterialTheme.colorScheme.onBackground,
             )
+        }
+    }
+}
+
+@Composable
+private fun ManualBookmarkPill(
+    savedPositionMs: Long?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val isSaved = savedPositionMs != null
+    val formattedSaved = savedPositionMs?.let(::formatDurationMs).orEmpty()
+    val cdText = if (isSaved) {
+        stringResource(DsR.string.np_cd_bookmark_clear, formattedSaved)
+    } else {
+        stringResource(DsR.string.np_cd_bookmark_save)
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val containerColor = if (isSaved) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (isSaved) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val contentTint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+        isSaved -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onBackground
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
+            .pressScale(interactionSource = interactionSource)
+            .semantics { this.contentDescription = cdText }
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick,
+            )
+            .testTag("np_bookmark_button"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = if (isSaved) 14.dp else 12.dp, vertical = 10.dp),
+        ) {
+            Icon(
+                imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = Modifier.size(18.dp),
+            )
+            if (isSaved) {
+                Text(
+                    text = formattedSaved,
+                    style = VPlayerThemeExtras.textStyles.duration,
+                    color = contentTint,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

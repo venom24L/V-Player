@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -173,6 +174,7 @@ fun TrackActionsBottomSheet(
     onToggleFavorite: (() -> Unit)? = null,
     isAllFavorite: Boolean = false,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onEditInfo: (() -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
     val isSingle = tracks.size == 1
@@ -275,6 +277,17 @@ fun TrackActionsBottomSheet(
                 testTag = "action_share",
             )
             if (isSingle) {
+                if (onEditInfo != null) {
+                    SheetActionItem(
+                        icon = Icons.Rounded.Edit,
+                        label = stringResource(DsR.string.action_edit_info),
+                        onClick = {
+                            onDismiss()
+                            onEditInfo()
+                        },
+                        testTag = "action_edit_info",
+                    )
+                }
                 SheetActionItem(
                     icon = Icons.Rounded.Info,
                     label = stringResource(DsR.string.action_file_info),

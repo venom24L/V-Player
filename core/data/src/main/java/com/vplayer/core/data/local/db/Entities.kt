@@ -299,6 +299,37 @@ fun TrackEntity.toDomain(): MediaTrack {
         trashExpiresAtMs = trashExpiresAtMs,
         lastPlayedAtMs = lastPlayedAtMs,
         skipCount = skipCount,
+        originalTitle = title,
+    )
+}
+
+fun TrackEntity.toDomainWithOverride(override: TrackOverrideEntity?): MediaTrack {
+    val base = toDomain()
+    if (override == null) return base
+    val resolvedCustomTitle = override.customTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedFontKey = override.fontKey?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedCoverPath = override.coverPath?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedEdgeSoftness = override.edgeSoftness?.coerceIn(0f, 1f)
+    if (
+        resolvedCustomTitle == null &&
+        resolvedFontKey == null &&
+        resolvedCoverPath == null &&
+        resolvedEdgeSoftness == null
+    ) {
+        return base
+    }
+    val resolvedArtUri = if (resolvedCoverPath != null) {
+        android.net.Uri.fromFile(java.io.File(resolvedCoverPath)).toString()
+    } else {
+        base.albumArtUri
+    }
+    return base.copy(
+        title = resolvedCustomTitle ?: base.title,
+        originalTitle = base.title,
+        fontKey = resolvedFontKey,
+        albumArtUri = resolvedArtUri,
+        coverPath = resolvedCoverPath,
+        edgeSoftness = resolvedEdgeSoftness,
     )
 }
 
@@ -317,3 +348,150 @@ fun PlaylistWithTracks.toDomain(): Playlist = Playlist(
     createdAtMs = playlist.createdAtMs,
     trackCount = tracks.count { !it.isTrashed },
 )
+
+/**
+ * Deterministic fingerprint (`sizeBytes|durationMs|normalized fileName`) used to re-link
+ * [TrackStatsEntity], [TrackOverrideEntity], and [BookmarkEntity] rows if MediaStore assigns
+ * a new `_ID` after re-indexing.
+ */
+object TrackFingerprint {
+    fun build(
+        sizeBytes: Long,
+        durationMs: Long,
+        fileName: String,
+        fallbackTitle: String = "",
+    ): String {
+        val chosenName = fileName.ifBlank { fallbackTitle }.trim().lowercase(Locale.ROOT)
+        return "${sizeBytes.coerceAtLeast(0L)}|${durationMs.coerceAtLeast(0L)}|$chosenName"
+    }
+
+    fun fromTrack(track: TrackEntity): String = build(
+        sizeBytes = track.size,
+        durationMs = track.duration,
+        fileName = track.fileName,
+        fallbackTitle = track.title,
+    )
+
+    fun fromDomain(track: MediaTrack, fileName: String = ""): String = build(
+        sizeBytes = track.sizeBytes,
+        durationMs = track.durationMs,
+        fileName = fileName,
+        fallbackTitle = track.title,
+    )
+}
+
+/**
+ * Per-track manual play statistics and lyrics presence flag.
+ * Intentionally has NO cascading foreign key on `tracks.id` so stats survive MediaStore ID changes
+ * and can be re-linked via [fingerprint]. Never pruned beyond Top 100 on disk — limits apply only
+ * in queries.
+ */
+@Entity(
+    tableName = "track_stats",
+    indices = [
+        Index(value = ["fingerprint"]),
+        Index(value = ["manualPlayCount", "lastManualPlayedAt"]),
+        Index(value = ["hasLyrics"]),
+        Index(value = ["lastManualPlayedAt"]),
+    ],
+)
+data class TrackStatsEntity(
+    @PrimaryKey val trackId: Long,
+    val fingerprint: String,
+    @ColumnInfo(defaultValue = "0") val manualPlayCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val lastManualPlayedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val hasLyrics: Boolean = false,
+    @ColumnInfo(defaultValue = "-1") val lyricsScannedDateModified: Long = -1L,
+    @ColumnInfo(defaultValue = "0") val lyricsDismissed: Boolean = false,
+)
+
+/**
+ * Per-track user overrides (custom title, font, cover image path, edge softness).
+ * Intentionally has NO cascading foreign key on `tracks.id` so overrides survive re-indexing
+ * and can be re-linked via [fingerprint].
+ */
+@Entity(
+    tableName = "track_overrides",
+    indices = [
+        Index(value = ["fingerprint"]),
+    ],
+)
+data class TrackOverrideEntity(
+    @PrimaryKey val trackId: Long,
+    val fingerprint: String,
+    val customTitle: String? = null,
+    val fontKey: String? = null,
+    val coverPath: String? = null,
+    val edgeSoftness: Float? = null,
+)
+
+/**
+ * Per-track position bookmarks.
+ * Intentionally has NO cascading foreign key on `tracks.id` so bookmarks survive re-indexing
+ * and can be re-linked via [fingerprint].
+ */
+@Entity(
+    tableName = "bookmarks",
+    indices = [
+        Index(value = ["trackId"]),
+        Index(value = ["fingerprint"]),
+        Index(value = ["trackId", "positionMs"], unique = true),
+    ],
+)
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val trackId: Long,
+    val fingerprint: String,
+    val positionMs: Long,
+)
+
+fun TrackStatsEntity.toDomain(): com.vplayer.core.data.model.TrackStats =
+    com.vplayer.core.data.model.TrackStats(
+        trackId = trackId,
+        fingerprint = fingerprint,
+        manualPlayCount = manualPlayCount,
+        lastManualPlayedAt = lastManualPlayedAt,
+        hasLyrics = hasLyrics,
+    )
+
+fun TrackOverrideEntity.toDomain(): com.vplayer.core.data.model.TrackOverride =
+    com.vplayer.core.data.model.TrackOverride(
+        trackId = trackId,
+        fingerprint = fingerprint,
+        customTitle = customTitle,
+        fontKey = fontKey,
+        coverPath = coverPath,
+        edgeSoftness = edgeSoftness,
+    )
+
+fun BookmarkEntity.toDomain(): com.vplayer.core.data.model.TrackBookmark =
+    com.vplayer.core.data.model.TrackBookmark(
+        id = id,
+        trackId = trackId,
+        fingerprint = fingerprint,
+        positionMs = positionMs,
+    )
+
+/**
+ * SQL join projection pairing a [TrackEntity] with its `track_stats` manual play count
+ * and timestamp for reactive "Most Played" smart playlist queries.
+ */
+data class MostPlayedTrackRow(
+    @Embedded val track: TrackEntity,
+    val manualPlayCount: Int,
+    val lastManualPlayedAt: Long,
+)
+
+fun MostPlayedTrackRow.toDomain(): com.vplayer.core.data.model.MostPlayedTrack =
+    com.vplayer.core.data.model.MostPlayedTrack(
+        track = track.toDomain(),
+        manualPlayCount = manualPlayCount,
+        lastManualPlayedAt = lastManualPlayedAt,
+    )
+
+fun MostPlayedTrackRow.toDomainWithOverride(override: TrackOverrideEntity?): com.vplayer.core.data.model.MostPlayedTrack =
+    com.vplayer.core.data.model.MostPlayedTrack(
+        track = track.toDomainWithOverride(override),
+        manualPlayCount = manualPlayCount,
+        lastManualPlayedAt = lastManualPlayedAt,
+    )

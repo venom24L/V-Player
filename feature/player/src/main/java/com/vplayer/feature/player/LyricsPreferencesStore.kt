@@ -10,7 +10,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.local.lyrics.LyricsSafFolderProvider
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -29,10 +34,10 @@ private val Context.lyricsDataStore: DataStore<Preferences> by preferencesDataSt
 class LyricsPreferencesStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
+) : LyricsSafFolderProvider {
     private val safFoldersKey = stringSetPreferencesKey("saf_lyrics_folder_uris")
 
-    suspend fun getSafFolderUris(): Set<String> = withContext(ioDispatcher) {
+    override suspend fun getSafFolderUris(): Set<String> = withContext(ioDispatcher) {
         context.lyricsDataStore.data.first()[safFoldersKey].orEmpty()
     }
 
@@ -90,3 +95,14 @@ class LyricsPreferencesStore @Inject constructor(
         }
     }
 }
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class LyricsSafFolderBindingsModule {
+    @Binds
+    @Singleton
+    abstract fun bindLyricsSafFolderProvider(
+        impl: LyricsPreferencesStore,
+    ): LyricsSafFolderProvider
+}
+

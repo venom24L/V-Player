@@ -1,15 +1,22 @@
 package com.vplayer.feature.player
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.player.model.RepeatModeState
 
@@ -26,6 +33,7 @@ fun PlayerRoute(
 ) {
     val context = LocalContext.current
     val uiState = viewModel.uiState.collectAsStateWithLifecycle().value
+    val fileEditMessageResId by viewModel.fileEditMessageResId.collectAsStateWithLifecycle()
 
     BackHandler(onBack = onDismiss)
 
@@ -39,6 +47,56 @@ fun PlayerRoute(
     ) { uri ->
         if (uri != null) {
             viewModel.onLyricsFilePicked(uri)
+        }
+    }
+
+    var pendingWriteTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingWriteTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingWriteFontKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingWriteCoverUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingWriteRemoveCover by rememberSaveable { mutableStateOf(false) }
+    var pendingWriteEdgeSoftness by rememberSaveable { mutableStateOf<Float?>(null) }
+
+    val writeRequestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val vmPending = viewModel.consumePendingFileTitleEdit()
+        val fallbackId = pendingWriteTrackId
+        val fallbackTitle = pendingWriteTitle
+        val fallbackFont = pendingWriteFontKey
+        val fallbackCoverUri = pendingWriteCoverUri
+        val fallbackRemoveCover = pendingWriteRemoveCover
+        val fallbackSoftness = pendingWriteEdgeSoftness
+        pendingWriteTrackId = null
+        pendingWriteTitle = null
+        pendingWriteFontKey = null
+        pendingWriteCoverUri = null
+        pendingWriteRemoveCover = false
+        pendingWriteEdgeSoftness = null
+
+        val targetTrack = vmPending?.track ?: fallbackId?.let { id ->
+            uiState.playerState.currentTrack?.takeIf { it.id == id }
+                ?: uiState.playerState.queue.firstOrNull { it.id == id }
+        }
+        val targetTitle = vmPending?.newTitle ?: fallbackTitle
+        val targetFont = vmPending?.fontKey ?: fallbackFont
+        val targetCoverUri = vmPending?.pickedCoverUri ?: fallbackCoverUri
+        val targetRemoveCover = vmPending?.removeCover ?: fallbackRemoveCover
+        val targetSoftness = vmPending?.edgeSoftness ?: fallbackSoftness
+
+        if (result.resultCode == Activity.RESULT_OK && targetTrack != null && !targetTitle.isNullOrBlank()) {
+            viewModel.applyTrackTitleToFile(
+                track = targetTrack,
+                newTitle = targetTitle,
+                fontKey = targetFont,
+                pickedCoverUri = targetCoverUri,
+                removeCover = targetRemoveCover,
+                edgeSoftness = targetSoftness,
+            )
+        } else if (result.resultCode != Activity.RESULT_OK) {
+            viewModel.notifyFileEditPermissionCancelled()
+        } else {
+            viewModel.notifyFileEditFailed()
         }
     }
 
@@ -57,6 +115,57 @@ fun PlayerRoute(
         onSelectSpeed = viewModel::setPlaybackSpeed,
         onToggleHalftone = viewModel::toggleHalftoneFilter,
         onToggleFavorite = viewModel::toggleFavorite,
+        onToggleBookmark = viewModel::toggleBookmark,
+        onSaveTrackAppearance = { track, customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
+            if (!applyToFile) {
+                viewModel.saveTrackAppearance(
+                    track = track,
+                    customTitle = customTitle,
+                    fontKey = fontKey,
+                    pickedCoverUri = pickedCoverUri,
+                    removeCover = removeCover,
+                    edgeSoftness = edgeSoftness,
+                )
+            } else {
+                val targetTitle = customTitle?.trim().orEmpty()
+                if (targetTitle.isEmpty()) {
+                    viewModel.notifyFileEditEmptyName()
+                } else if (AudioWriteRequestHelper.requiresWriteRequest(track)) {
+                    val pendingIntent = AudioWriteRequestHelper.createWritePendingIntent(context, track)
+                    if (pendingIntent != null) {
+                        pendingWriteTrackId = track.id
+                        pendingWriteTitle = targetTitle
+                        pendingWriteFontKey = fontKey
+                        pendingWriteCoverUri = pickedCoverUri
+                        pendingWriteRemoveCover = removeCover
+                        pendingWriteEdgeSoftness = edgeSoftness
+                        viewModel.setPendingFileTitleEdit(
+                            track = track,
+                            newTitle = targetTitle,
+                            fontKey = fontKey,
+                            pickedCoverUri = pickedCoverUri,
+                            removeCover = removeCover,
+                            edgeSoftness = edgeSoftness,
+                        )
+                        writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+                    } else {
+                        viewModel.notifyFileEditFailed()
+                    }
+                } else {
+                    viewModel.applyTrackTitleToFile(
+                        track = track,
+                        newTitle = targetTitle,
+                        fontKey = fontKey,
+                        pickedCoverUri = pickedCoverUri,
+                        removeCover = removeCover,
+                        edgeSoftness = edgeSoftness,
+                    )
+                }
+            }
+        },
+        onResetTrackInfo = viewModel::resetTrackTitleAndFont,
+        fileEditMessageResId = fileEditMessageResId,
+        onClearFileEditMessage = viewModel::clearFileEditMessage,
         onShareTrack = { track ->
             val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: return@NowPlayingScreen
             val shareIntent = Intent(Intent.ACTION_SEND).apply {

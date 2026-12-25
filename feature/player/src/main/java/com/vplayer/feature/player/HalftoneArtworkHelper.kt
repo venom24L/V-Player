@@ -2,6 +2,7 @@ package com.vplayer.feature.player
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -11,11 +12,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 /**
  * Cached pair of original & Nothing-style grayscale halftone artwork bitmaps.
- * Computed at most once per `(trackId, dateModifiedSec)` off the main thread.
+ * Computed at most once per `(trackId, dateModifiedSec)` or custom `coverPath` off the main thread.
  */
 data class CachedArtworkPair(
     val original: ImageBitmap,
@@ -23,9 +25,9 @@ data class CachedArtworkPair(
 )
 
 /**
- * Lightweight per-track embedded bitmap loader and grayscale halftone processor tuned for 4GB RAM.
- * Never loads shared MediaStore `albumId` artwork URIs. Caches up to 8 processed covers keyed by
- * `(trackId, dateModifiedSec)`.
+ * Lightweight per-track embedded & custom cover bitmap loader and grayscale halftone processor
+ * tuned for 4GB RAM. Never loads shared MediaStore `albumId` artwork URIs.
+ * Caches up to 8 processed covers keyed by unique versioned `coverPath` or `(trackId, dateModifiedSec)`.
  */
 object HalftoneArtworkHelper {
 
@@ -49,7 +51,32 @@ object HalftoneArtworkHelper {
         trackId: Long?,
         dateModifiedSec: Long,
         contentUri: String?,
+        coverPath: String? = null,
     ): CachedArtworkPair? {
+        val normalizedCoverPath = coverPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedCoverPath != null) {
+            val customKey = "custom:$normalizedCoverPath"
+            artworkCache.get(customKey)?.let { return it }
+
+            val customRaw = withContext(Dispatchers.IO) {
+                decodeDownsampledCoverFile(normalizedCoverPath, TARGET_DIMENSION_PX)
+            }
+            if (customRaw != null) {
+                val squared = withContext(Dispatchers.Default) {
+                    cropAndScaleSquare(customRaw, TARGET_DIMENSION_PX)
+                }
+                val halftoneBitmap = withContext(Dispatchers.Default) {
+                    renderGrayscaleHalftone(squared, HALFTONE_CELL_PX)
+                }
+                val pair = CachedArtworkPair(
+                    original = squared.asImageBitmap(),
+                    halftone = halftoneBitmap.asImageBitmap(),
+                )
+                artworkCache.put(customKey, pair)
+                return pair
+            }
+        }
+
         if (trackId == null || trackId <= 0L || contentUri.isNullOrBlank()) return null
         val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec)
         artworkCache.get(cacheKey)?.let { return it }
@@ -90,6 +117,28 @@ object HalftoneArtworkHelper {
             dateModifiedSec = request.dateModifiedSec,
             contentUri = request.contentUri,
         )
+    }
+
+    private fun decodeDownsampledCoverFile(path: String, targetPx: Int): Bitmap? {
+        val file = File(path)
+        if (!file.isFile || !file.canRead()) return null
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        var inSampleSize = 1
+        var longest = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        while ((longest / 2) >= targetPx) {
+            inSampleSize *= 2
+            longest /= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return runCatching {
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        }.getOrNull()
     }
 
     private fun cropAndScaleSquare(raw: Bitmap, targetSizePx: Int): Bitmap {
@@ -148,7 +197,6 @@ object HalftoneArtworkHelper {
                 }
 
                 val avgLum = if (count > 0) lumSum / count else 0f
-                // Mild S-curve contrast boost for authentic Nothing OS monochrome punch
                 val boosted = ((avgLum - 0.12f) / 0.80f).coerceIn(0f, 1f)
                 val radius = maxRadius * (0.18f + boosted * 0.82f)
                 val shade = (55f + boosted * 200f).roundToInt().coerceIn(45, 255)

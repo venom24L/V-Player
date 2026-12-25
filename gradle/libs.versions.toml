@@ -32,6 +32,9 @@ kotlinxCoroutines = "1.10.2"
 # --- Image Loading (Coil 3) ---
 coil3 = "3.7.0"
 
+# --- Audio Tagging (TagLib native wrapper for MP3 / M4A / OPUS) ---
+taglib = "1.0.6"
+
 # --- Home Screen Widgets (Glance — ready for future widget module) ---
 glance = "1.2.0"
 
@@ -105,6 +108,9 @@ kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 
 # Coil 3 (Album Art & Covers)
 coil3-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil3" }
+
+# Audio Tagging
+taglib = { group = "io.github.kyant0", name = "taglib", version.ref = "taglib" }
 
 # Glance (Home Screen Widget — ready for future use)
 androidx-glance = { group = "androidx.glance", name = "glance", version.ref = "glance" }

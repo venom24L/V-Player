@@ -39,12 +39,15 @@ import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
+import com.vplayer.core.data.model.PlaybackSource
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppPreferencesStore
 import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
+import com.vplayer.core.player.engine.AutoTransitionGapCoordinator
 import com.vplayer.core.player.engine.EqualizerManager
+import com.vplayer.core.player.engine.ManualPlayCountTracker
 import com.vplayer.core.player.engine.PlayTimeDelta
 import com.vplayer.core.player.engine.PlayTimeTracker
 import com.vplayer.core.player.engine.PlaybackResumePolicy
@@ -138,11 +141,14 @@ class PlaybackService : MediaSessionService() {
 
     private var activeTrackId: Long? = null
     private var activeTrackDurationMs: Long = 0L
+    private var activeTrackMediaType: MediaType = MediaType.AUDIO
     private var lastKnownPositionMs: Long = 0L
     private var countedPlayForTrackId: Long? = null
     private var consecutivePlaybackErrors: Int = 0
     private var lastPublishedSnapshot: WidgetPlaybackSnapshot? = null
     private val trackRepeatController = TrackRepeatController()
+    private val manualPlayCountTracker = ManualPlayCountTracker()
+    private val autoTransitionGapCoordinator = AutoTransitionGapCoordinator()
     private var lastShuffleTrackId: Long? = null
     private var activeShuffleOrder: IntArray = IntArray(0)
     private var lastQueueSignature: List<Long> = emptyList()
@@ -170,6 +176,7 @@ class PlaybackService : MediaSessionService() {
         val exoPlayer = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setPauseAtEndOfMediaItems(!trackRepeatController.shouldRepeatCurrentTrack)
             .setSeekBackIncrementMs(currentSeekIntervalSeconds * 1_000L)
             .setSeekForwardIncrementMs(currentSeekIntervalSeconds * 1_000L)
             .build()
@@ -197,6 +204,17 @@ class PlaybackService : MediaSessionService() {
                     forcePreviousTrack = true,
                     ensurePlay = true,
                 )
+            },
+            onBeforePause = {
+                cancelAutoTransitionGap(clearBoundary = false)
+            },
+            onInterceptPlay = {
+                handleResumeFromMediaItemEnd(exoPlayer)
+            },
+            onBeforeSeekOrQueueMutation = {
+                if (!autoTransitionGapCoordinator.isExecutingTransition) {
+                    cancelAutoTransitionGap(clearBoundary = true)
+                }
             },
         )
 
@@ -374,6 +392,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         AppErrorLog.info("PlaybackService", "onDestroy: service destroyed (activeTrackId=$activeTrackId)")
+        autoTransitionGapCoordinator.clearAll()
         stopAutoSaveLoop()
         flushActivePlaybackState(markWidgetPaused = true)
 
@@ -411,10 +430,15 @@ class PlaybackService : MediaSessionService() {
         } else {
             rawCurrentPosMs
         }
-        val finalPositionToSave = PlaybackResumePolicy.resolvePositionToPersist(
-            durationMs = finalDurationMs,
-            currentPositionMs = finalCurrentPosMs,
-        )
+        val isVideoTrack = player?.let(::resolveMediaType) == MediaType.VIDEO
+        val finalPositionToSave = if (isVideoTrack) {
+            PlaybackResumePolicy.resolvePositionToPersist(
+                durationMs = finalDurationMs,
+                currentPositionMs = finalCurrentPosMs,
+            )
+        } else {
+            0L
+        }
         val exactSessionPosMs = if (player?.playbackState == Player.STATE_ENDED) 0L else finalCurrentPosMs
         val sessionSnapshot = player?.let { captureSessionSnapshot(it, overridePosMs = exactSessionPosMs) }
 
@@ -479,14 +503,14 @@ class PlaybackService : MediaSessionService() {
         if (::shutdownPersister.isInitialized) {
             shutdownPersister.persistAsync(
                 payload = ShutdownPersistPayload(
-                    trackId = finalTrackId,
+                    trackId = if (isVideoTrack) finalTrackId else null,
                     positionMs = finalPositionToSave,
                     playTimeDelta = finalPlayTimeDelta,
                     pausedWidgetAction = pausedWidgetAction,
                     persistSessionAction = persistSessionAction,
                 ),
                 onPersistPosition = { id, pos ->
-                    if (this::mediaLibraryRepository.isInitialized) {
+                    if (isVideoTrack && this::mediaLibraryRepository.isInitialized) {
                         mediaLibraryRepository.updateLastPlayedPosition(id, pos)
                     }
                 },
@@ -521,6 +545,8 @@ class PlaybackService : MediaSessionService() {
                 message = "code=${error.errorCodeName}(${error.errorCode}) trackId=$activeTrackId uri=$currentUri msg=${error.message}",
                 throwable = error,
             )
+            cancelAutoTransitionGap(clearBoundary = true)
+            manualPlayCountTracker.onCancelledOrSkipped()
             if (player != null && player.mediaItemCount > 1 && player.playWhenReady) {
                 val maxAutoSkips = (player.mediaItemCount - 1).coerceAtMost(MAX_CONSECUTIVE_ERROR_SKIPS)
                 if (consecutivePlaybackErrors < maxAutoSkips) {
@@ -531,6 +557,30 @@ class PlaybackService : MediaSessionService() {
                         ensurePlay = true,
                     )
                 }
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val exo = exoPlayerInstance ?: return
+            if (!playWhenReady &&
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM &&
+                !autoTransitionGapCoordinator.isExecutingTransition &&
+                !isMutatingQueueInPlace
+            ) {
+                handleEndOfMediaItemReached(exo)
+            } else if (playWhenReady &&
+                !autoTransitionGapCoordinator.isExecutingTransition &&
+                autoTransitionGapCoordinator.isGapPending
+            ) {
+                cancelAutoTransitionGap(clearBoundary = true)
+            }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            val exo = exoPlayerInstance ?: return
+            val shouldPauseAtEnd = repeatMode != Player.REPEAT_MODE_ONE
+            if (exo.pauseAtEndOfMediaItems != shouldPauseAtEnd) {
+                exo.pauseAtEndOfMediaItems = shouldPauseAtEnd
             }
         }
 
@@ -545,10 +595,19 @@ class PlaybackService : MediaSessionService() {
                 consecutivePlaybackErrors = 0
                 syncActiveTrackMetadata(player)
                 incrementPlayCountOnceForCurrentTrack()
+                activeTrackId?.let { id ->
+                    manualPlayCountTracker.onPlaybackStarted(id)?.let { event ->
+                        persistManualPlayAsync(event.trackId)
+                    }
+                }
                 persistSessionAsync(player)
                 startAutoSaveLoop()
             } else {
                 stopAutoSaveLoop()
+                if (autoTransitionGapCoordinator.isGapPending) {
+                    flushAndPersistPlayTimeAsync()
+                    return
+                }
                 persistCurrentPositionNow(resetToZeroIfNearEnd = true)
                 persistSessionAsync(player)
                 flushAndPersistPlayTimeAsync()
@@ -582,12 +641,16 @@ class PlaybackService : MediaSessionService() {
                 )
             }
             if (playbackState == Player.STATE_ENDED) {
+                cancelAutoTransitionGap(clearBoundary = true)
                 stopAutoSaveLoop()
                 playTimeTracker.onPlaybackStateChanged(mediaType = null, isPlaying = false)
                 flushAndPersistPlayTimeAsync()
                 val finishedId = activeTrackId
-                if (finishedId != null) {
+                if (finishedId != null && activeTrackMediaType == MediaType.VIDEO) {
                     persistPositionAsync(finishedId, 0L)
+                }
+                manualPlayCountTracker.onTrackEnded(finishedId)?.let { event ->
+                    persistManualPlayAsync(event.trackId)
                 }
                 lastKnownPositionMs = 0L
                 countedPlayForTrackId = null
@@ -633,15 +696,22 @@ class PlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            val isDelayedAuto = autoTransitionGapCoordinator.isExecutingTransition
+            if (!isDelayedAuto &&
+                (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)
+            ) {
+                cancelAutoTransitionGap(clearBoundary = true)
+            }
             val oldTrackId = oldPosition.mediaItem?.mediaId?.toLongOrNull()
-            if (oldTrackId != null && oldTrackId == activeTrackId) {
+            if (oldTrackId != null && oldTrackId == activeTrackId && !isDelayedAuto) {
                 lastKnownPositionMs = oldPosition.positionMs.coerceAtLeast(0L)
             }
             val player = mediaSession?.player
             if (player != null) {
                 playTimeTracker.onSeekOrDiscontinuity(resolveMediaType(player))
-                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
-                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                if ((reason == Player.DISCONTINUITY_REASON_SEEK ||
+                        reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) &&
+                    !isDelayedAuto
                 ) {
                     val seekPos = newPosition.positionMs.coerceAtLeast(0L)
                     lastKnownPositionMs = seekPos
@@ -652,7 +722,18 @@ class PlaybackService : MediaSessionService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val player = mediaSession?.player ?: return
-            val previousTrackId = activeTrackId
+            val isDelayedAuto = autoTransitionGapCoordinator.isExecutingTransition
+            if (!isDelayedAuto &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+            ) {
+                cancelAutoTransitionGap(clearBoundary = true)
+            }
+            val previousTrackId = if (isDelayedAuto) {
+                autoTransitionGapCoordinator.pendingFromTrackId ?: activeTrackId
+            } else {
+                activeTrackId
+            }
             val previousDuration = activeTrackDurationMs
             val previousPosition = lastKnownPositionMs
 
@@ -662,10 +743,12 @@ class PlaybackService : MediaSessionService() {
             )
             flushAndPersistPlayTimeAsync()
 
-            val completedNaturally = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+            val completedNaturally = isDelayedAuto ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
 
-            if (previousTrackId != null) {
+            val previousMediaType = activeTrackMediaType
+            if (!isDelayedAuto && previousTrackId != null && previousMediaType == MediaType.VIDEO) {
                 val positionToSave = if (completedNaturally) {
                     0L
                 } else {
@@ -678,7 +761,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             syncActiveTrackMetadata(player)
-            lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+            lastKnownPositionMs = if (isDelayedAuto) 0L else player.currentPosition.coerceAtLeast(0L)
             countedPlayForTrackId = null
 
             val newTrackId = mediaItem?.mediaId?.toLongOrNull()
@@ -686,42 +769,62 @@ class PlaybackService : MediaSessionService() {
                 previousTrackId != null &&
                 newTrackId != previousTrackId
 
-            // Respect End-of-Track sleep timer before advancing or repeating.
-            val blockedBySleepTimer = completedNaturally && sleepTimerManager.onTrackEnded()
-            if (blockedBySleepTimer) {
-                return
-            }
+            if (isDelayedAuto) {
+                // End accounting (repeat decrement, manual play count, sleep timer, video reset)
+                // already completed cleanly when the previous track finished before the 400ms gap.
+                applyTrackRepeatMode(player)
+                publishRepeatCountToSession()
+            } else {
+                // Respect End-of-Track sleep timer before advancing or repeating.
+                val blockedBySleepTimer = completedNaturally && sleepTimerManager.onTrackEnded()
 
-            // Per-track repeat counter runs strictly inside PlaybackService so it works with screen off.
-            when (reason) {
-                Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
-                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
-                -> {
-                    trackRepeatController.onTrackCompletedNaturally()
-                    applyTrackRepeatMode(player)
-                    publishRepeatCountToSession()
-                }
-
-                Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
-                Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
-                -> {
-                    if (switchedToDifferentTrack) {
-                        trackRepeatController.onManualTrackSelected()
+                // Per-track repeat counter runs strictly inside PlaybackService so it works with screen off.
+                when (reason) {
+                    Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                    -> {
+                        val remainingAfter = trackRepeatController.onTrackCompletedNaturally()
+                        manualPlayCountTracker.onNaturalTransition(
+                            previousTrackId = previousTrackId,
+                            newTrackId = newTrackId,
+                            isRepeatTransition = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
+                            remainingRepeatCountAfter = remainingAfter,
+                            blockedBySleepTimer = blockedBySleepTimer,
+                        )?.let { event ->
+                            persistManualPlayAsync(event.trackId)
+                        }
+                        if (blockedBySleepTimer) {
+                            return
+                        }
                         applyTrackRepeatMode(player)
                         publishRepeatCountToSession()
+                    }
+
+                    Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+                    -> {
+                        if (blockedBySleepTimer) {
+                            return
+                        }
+                        if (switchedToDifferentTrack) {
+                            trackRepeatController.onManualTrackSelected()
+                            applyTrackRepeatMode(player)
+                            publishRepeatCountToSession()
+                        }
                     }
                 }
             }
 
             // Recompute SmartShuffle only for genuinely new playlists or cycle wraps (never in-place edits).
             val exo = exoPlayerInstance
+            val isNaturalAutoAdvance = isDelayedAuto || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
             if (exo != null && exo.shuffleModeEnabled && !isMutatingQueueInPlace) {
                 val queueIds = snapshotMediaIds(exo)
                 val queueChanged = queueIds != lastQueueSignature
-                val wrappedCycle = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                val wrappedCycle = isNaturalAutoAdvance &&
                     previousTrackId != null &&
                     previousTrackId == lastShuffleTrackId
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && queueChanged) {
+                if (!isDelayedAuto && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && queueChanged) {
                     scheduleSmartShuffle(
                         exoPlayer = exo,
                         currentTrackId = newTrackId,
@@ -747,14 +850,152 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun handleEndOfMediaItemReached(exo: ExoPlayer) {
+        val nextIndex = AutoTransitionGapCoordinator.resolveNextWindowIndex(exo)
+            ?: return // No next item (e.g. REPEAT_MODE_OFF at queue end); STATE_ENDED listener handles final stop.
+
+        stopAutoSaveLoop()
+        playTimeTracker.onPlaybackStateChanged(mediaType = null, isPlaying = false)
+        flushAndPersistPlayTimeAsync()
+
+        val finishedTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull()
+        val finishedMediaType = activeTrackMediaType
+        if (finishedTrackId != null && finishedMediaType == MediaType.VIDEO) {
+            persistPositionAsync(finishedTrackId, 0L)
+        }
+        lastKnownPositionMs = 0L
+        countedPlayForTrackId = null
+
+        val blockedBySleepTimer = sleepTimerManager.onTrackEnded()
+        val remainingAfter = trackRepeatController.onTrackCompletedNaturally()
+        val nextTrackId = exo.getMediaItemAt(nextIndex).mediaId.toLongOrNull()
+        manualPlayCountTracker.onNaturalTransition(
+            previousTrackId = finishedTrackId,
+            newTrackId = if (blockedBySleepTimer) null else nextTrackId,
+            isRepeatTransition = false,
+            remainingRepeatCountAfter = remainingAfter,
+            blockedBySleepTimer = blockedBySleepTimer,
+        )?.let { event ->
+            persistManualPlayAsync(event.trackId)
+        }
+        applyTrackRepeatMode(exo)
+        publishRepeatCountToSession()
+
+        if (blockedBySleepTimer) {
+            autoTransitionGapCoordinator.markPausedAtBoundary(finishedTrackId)
+            publishAutoTransitionGapState(false)
+            publishWidgetSnapshotIfChanged(exo)
+            return
+        }
+
+        autoTransitionGapCoordinator.scheduleGap(
+            scope = serviceScope,
+            fromTrackId = finishedTrackId,
+            onStateChanged = ::publishAutoTransitionGapState,
+            onComplete = {
+                val activeExo = exoPlayerInstance ?: return@scheduleGap
+                if (sleepTimerManager.onTrackEnded()) {
+                    autoTransitionGapCoordinator.markPausedAtBoundary(finishedTrackId)
+                    publishAutoTransitionGapState(false)
+                    publishWidgetSnapshotIfChanged(activeExo)
+                    return@scheduleGap
+                }
+                executeDelayedAutoTransition(
+                    exo = activeExo,
+                    finishedTrackId = finishedTrackId,
+                )
+            },
+        )
+    }
+
+    private fun executeDelayedAutoTransition(
+        exo: ExoPlayer,
+        finishedTrackId: Long?,
+    ) {
+        val nextIndex = AutoTransitionGapCoordinator.resolveNextWindowIndex(exo)
+        if (nextIndex == null) {
+            autoTransitionGapCoordinator.clearAll()
+            publishAutoTransitionGapState(false)
+            publishWidgetSnapshotIfChanged(exo)
+            return
+        }
+        val currentIndex = exo.currentMediaItemIndex
+        autoTransitionGapCoordinator.isExecutingTransition = true
+        try {
+            if (nextIndex == currentIndex) {
+                exo.seekTo(nextIndex, 0L)
+                if (exo.playbackState == Player.STATE_IDLE) {
+                    exo.prepare()
+                }
+                if (exo.shuffleModeEnabled &&
+                    !isMutatingQueueInPlace &&
+                    finishedTrackId != null &&
+                    finishedTrackId == lastShuffleTrackId
+                ) {
+                    scheduleSmartShuffle(
+                        exoPlayer = exo,
+                        currentTrackId = finishedTrackId,
+                        lastPlayedInPreviousCycleId = finishedTrackId,
+                    )
+                }
+                lastKnownPositionMs = 0L
+                countedPlayForTrackId = null
+                exo.play()
+                persistSessionAsync(exo, overridePosMs = 0L)
+                publishWidgetSnapshotIfChanged(exo)
+            } else {
+                exo.seekTo(nextIndex, 0L)
+                if (exo.playbackState == Player.STATE_IDLE) {
+                    exo.prepare()
+                }
+                exo.play()
+            }
+        } finally {
+            autoTransitionGapCoordinator.isExecutingTransition = false
+        }
+    }
+
+    private fun handleResumeFromMediaItemEnd(exo: ExoPlayer): Boolean {
+        if (!autoTransitionGapCoordinator.consumeBoundaryOnResume(::publishAutoTransitionGapState)) {
+            return false
+        }
+        val finishedTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull()
+        executeDelayedAutoTransition(exo, finishedTrackId)
+        return true
+    }
+
+    private fun cancelAutoTransitionGap(clearBoundary: Boolean) {
+        autoTransitionGapCoordinator.cancelGap(
+            clearBoundary = clearBoundary,
+            onStateChanged = ::publishAutoTransitionGapState,
+        )
+    }
+
+    private fun publishAutoTransitionGapState(isPending: Boolean) {
+        val session = mediaSession ?: return
+        val currentFlag = session.sessionExtras.getBoolean(EXTRA_AUTO_TRANSITION_GAP_PENDING, false)
+        if (currentFlag == isPending) return
+        val updatedExtras = Bundle(session.sessionExtras).apply {
+            putBoolean(EXTRA_AUTO_TRANSITION_GAP_PENDING, isPending)
+        }
+        session.setSessionExtras(updatedExtras)
+    }
+
     private fun applyTrackRepeatMode(player: Player) {
-        val targetMode = if (trackRepeatController.shouldRepeatCurrentTrack) {
+        val shouldRepeatCurrent = trackRepeatController.shouldRepeatCurrentTrack
+        val targetMode = if (shouldRepeatCurrent) {
             Player.REPEAT_MODE_ONE
         } else {
             Player.REPEAT_MODE_ALL
         }
         if (player.repeatMode != targetMode) {
             player.repeatMode = targetMode
+        }
+        (player as? ExoPlayer ?: exoPlayerInstance)?.let { exo ->
+            val shouldPauseAtEnd = !shouldRepeatCurrent
+            if (exo.pauseAtEndOfMediaItems != shouldPauseAtEnd) {
+                exo.pauseAtEndOfMediaItems = shouldPauseAtEnd
+            }
         }
     }
 
@@ -902,6 +1143,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun syncActiveTrackMetadata(player: Player) {
         activeTrackId = player.currentMediaItem?.mediaId?.toLongOrNull()
+        activeTrackMediaType = resolveMediaType(player) ?: MediaType.AUDIO
         val reportedDuration = player.duration
         activeTrackDurationMs = if (reportedDuration > 0L && reportedDuration != C.TIME_UNSET) {
             reportedDuration
@@ -921,11 +1163,13 @@ class PlaybackService : MediaSessionService() {
                 val currentPos = player.currentPosition.coerceAtLeast(0L)
                 lastKnownPositionMs = currentPos
                 val durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
-                val positionToSave = PlaybackResumePolicy.resolvePositionToPersist(
-                    durationMs = durationMs,
-                    currentPositionMs = currentPos,
-                )
-                persistPositionAsync(trackId, positionToSave)
+                if (resolveMediaType(player) == MediaType.VIDEO) {
+                    val positionToSave = PlaybackResumePolicy.resolvePositionToPersist(
+                        durationMs = durationMs,
+                        currentPositionMs = currentPos,
+                    )
+                    persistPositionAsync(trackId, positionToSave)
+                }
                 if (this@PlaybackService::playbackSessionStore.isInitialized) {
                     serviceScope.launch(ioDispatcher) {
                         runCatching {
@@ -969,10 +1213,11 @@ class PlaybackService : MediaSessionService() {
     private fun persistCurrentPositionNow(resetToZeroIfNearEnd: Boolean) {
         val player = mediaSession?.player ?: return
         val trackId = activeTrackId ?: player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
-        val durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
-            ?: activeTrackDurationMs
         val currentPos = player.currentPosition.coerceAtLeast(0L)
         lastKnownPositionMs = currentPos
+        if (resolveMediaType(player) != MediaType.VIDEO) return
+        val durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: activeTrackDurationMs
         val positionToSave = if (resetToZeroIfNearEnd) {
             PlaybackResumePolicy.resolvePositionToPersist(durationMs, currentPos)
         } else {
@@ -1085,12 +1330,22 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun persistManualPlayAsync(trackId: Long) {
+        val playedAtMs = System.currentTimeMillis()
+        serviceScope.launch(ioDispatcher) {
+            runCatching {
+                mediaLibraryRepository.recordManualPlay(trackId, playedAtMs)
+            }
+        }
+    }
+
     private fun handleWidgetCommand(action: String) {
         val player = mediaSession?.player ?: return
         if (player.mediaItemCount > 0) {
             when (action) {
                 WidgetColdStartResolver.ACTION_PLAY_PAUSE -> {
-                    if (player.isPlaying) {
+                    if (player.isPlaying || autoTransitionGapCoordinator.isGapPending) {
+                        cancelAutoTransitionGap(clearBoundary = false)
                         player.pause()
                     } else {
                         if (player.playbackState == Player.STATE_ENDED) {
@@ -1300,6 +1555,10 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_REMOVE_QUEUE_ITEM, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_REMOVE_TRACKS_BY_ID, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_MOVE_QUEUE_ITEM, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_REGISTER_PLAYBACK_SOURCE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_PREPARE_FILE_REPLACEMENT, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_RELOAD_TRACK_AFTER_FILE_EDIT, Bundle.EMPTY))
                 .build()
             AppErrorLog.info(
                 tag = "PlaybackService.onConnect",
@@ -1394,7 +1653,8 @@ class PlaybackService : MediaSessionService() {
                 -> {
                     if (player.mediaItemCount == 0) {
                         handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
-                    } else if (player.isPlaying) {
+                    } else if (player.isPlaying || autoTransitionGapCoordinator.isGapPending) {
+                        cancelAutoTransitionGap(clearBoundary = false)
                         player.pause()
                     } else {
                         if (player.playbackState == Player.STATE_ENDED) {
@@ -1426,6 +1686,7 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_STOP,
                 -> {
+                    cancelAutoTransitionGap(clearBoundary = false)
                     player.pause()
                     true
                 }
@@ -1535,6 +1796,11 @@ class PlaybackService : MediaSessionService() {
                     COMMAND_SET_REPEAT_COUNT -> {
                         val requested = args.getInt(EXTRA_REPEAT_COUNT, TrackRepeatController.DEFAULT_COUNT)
                         val updated = trackRepeatController.setCount(requested)
+                        manualPlayCountTracker.onUserRepeatCountChanged(
+                            trackId = activeTrackId ?: player.currentMediaItem?.mediaId?.toLongOrNull(),
+                            count = updated,
+                            fromUserUi = true,
+                        )
                         applyTrackRepeatMode(player)
                         publishRepeatCountToSession()
                         val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
@@ -1543,6 +1809,11 @@ class PlaybackService : MediaSessionService() {
 
                     COMMAND_INCREMENT_REPEAT_COUNT -> {
                         val updated = trackRepeatController.increment()
+                        manualPlayCountTracker.onUserRepeatCountChanged(
+                            trackId = activeTrackId ?: player.currentMediaItem?.mediaId?.toLongOrNull(),
+                            count = updated,
+                            fromUserUi = true,
+                        )
                         applyTrackRepeatMode(player)
                         publishRepeatCountToSession()
                         val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
@@ -1551,6 +1822,11 @@ class PlaybackService : MediaSessionService() {
 
                     COMMAND_DECREMENT_REPEAT_COUNT -> {
                         val updated = trackRepeatController.decrement()
+                        manualPlayCountTracker.onUserRepeatCountChanged(
+                            trackId = activeTrackId ?: player.currentMediaItem?.mediaId?.toLongOrNull(),
+                            count = updated,
+                            fromUserUi = true,
+                        )
                         applyTrackRepeatMode(player)
                         publishRepeatCountToSession()
                         val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
@@ -1559,10 +1835,30 @@ class PlaybackService : MediaSessionService() {
 
                     COMMAND_CYCLE_NOTIFICATION_REPEAT -> {
                         val updated = trackRepeatController.cycleNotificationRepeat()
+                        manualPlayCountTracker.onUserRepeatCountChanged(
+                            trackId = activeTrackId ?: player.currentMediaItem?.mediaId?.toLongOrNull(),
+                            count = updated,
+                            fromUserUi = false,
+                        )
                         applyTrackRepeatMode(player)
                         publishRepeatCountToSession()
                         val resultBundle = Bundle().apply { putInt(EXTRA_REPEAT_COUNT, updated) }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                    }
+
+                    COMMAND_REGISTER_PLAYBACK_SOURCE -> {
+                        cancelAutoTransitionGap(clearBoundary = true)
+                        val trackId = args.getLong(EXTRA_TRACK_ID, -1L)
+                        val rawSource = args.getString(EXTRA_PLAYBACK_SOURCE)
+                        val source = runCatching {
+                            if (rawSource != null) PlaybackSource.valueOf(rawSource) else PlaybackSource.UNKNOWN
+                        }.getOrDefault(PlaybackSource.UNKNOWN)
+                        if (trackId >= 0L) {
+                            manualPlayCountTracker.onPlayRequested(trackId, source)
+                        } else {
+                            manualPlayCountTracker.onCancelledOrSkipped()
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
                     COMMAND_TOGGLE_SHUFFLE -> {
@@ -1636,6 +1932,65 @@ class PlaybackService : MediaSessionService() {
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
+                    COMMAND_UPDATE_TRACK_METADATA -> {
+                        val trackId = args.getLong(EXTRA_TRACK_ID, -1L)
+                        val newTitle = args.getString(EXTRA_TRACK_TITLE).orEmpty()
+                        val hasArtUpdate = args.containsKey(EXTRA_ALBUM_ART_URI)
+                        val newArtUri = if (hasArtUpdate) args.getString(EXTRA_ALBUM_ART_URI) else null
+                        val clearCover = args.getBoolean(EXTRA_CLEAR_COVER, false)
+                        val exo = exoPlayerInstance
+                        if (exo != null && trackId >= 0L && newTitle.isNotBlank()) {
+                            applyUpdateTrackTitleCommand(
+                                exo = exo,
+                                trackId = trackId,
+                                newTitle = newTitle,
+                                hasArtUpdate = hasArtUpdate,
+                                newArtUri = newArtUri,
+                                clearCover = clearCover,
+                            )
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
+                    COMMAND_PREPARE_FILE_REPLACEMENT -> {
+                        val trackId = args.getLong(EXTRA_TRACK_ID, -1L)
+                        val exo = exoPlayerInstance
+                        val resultBundle = Bundle()
+                        if (exo != null && trackId >= 0L && exo.currentMediaItem?.mediaId?.toLongOrNull() == trackId) {
+                            val currentPosMs = exo.currentPosition.coerceAtLeast(0L)
+                            val wasPlaying = exo.isPlaying ||
+                                (exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && exo.playbackState != Player.STATE_ENDED)
+                            resultBundle.putLong(EXTRA_POSITION_MS, currentPosMs)
+                            resultBundle.putBoolean(EXTRA_WAS_PLAYING, wasPlaying)
+                            if (exo.playbackState != Player.STATE_IDLE) {
+                                exo.stop()
+                            }
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+                    }
+
+                    COMMAND_RELOAD_TRACK_AFTER_FILE_EDIT -> {
+                        val trackId = args.getLong(EXTRA_TRACK_ID, -1L)
+                        val newTitle = args.getString(EXTRA_TRACK_TITLE).orEmpty()
+                        val newContentUri = args.getString(EXTRA_CONTENT_URI).orEmpty()
+                        val newDateModifiedSec = args.getLong(EXTRA_DATE_MODIFIED_SEC, 0L)
+                        val positionMs = args.getLong(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
+                        val wasPlaying = args.getBoolean(EXTRA_WAS_PLAYING, false)
+                        val exo = exoPlayerInstance
+                        if (exo != null && trackId >= 0L && newTitle.isNotBlank()) {
+                            applyReloadTrackAfterFileEditCommand(
+                                exo = exo,
+                                trackId = trackId,
+                                newTitle = newTitle,
+                                newContentUri = newContentUri,
+                                newDateModifiedSec = newDateModifiedSec,
+                                positionMs = positionMs,
+                                wasPlaying = wasPlaying,
+                            )
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
                     else -> super.onCustomCommand(session, controller, customCommand, args)
                 }
             } catch (t: Throwable) {
@@ -1646,6 +2001,100 @@ class PlaybackService : MediaSessionService() {
                 )
                 Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
             }
+        }
+    }
+
+    private fun applyUpdateTrackTitleCommand(
+        exo: ExoPlayer,
+        trackId: Long,
+        newTitle: String,
+        hasArtUpdate: Boolean = false,
+        newArtUri: String? = null,
+        clearCover: Boolean = false,
+    ) {
+        val targetId = trackId.toString()
+        val count = exo.mediaItemCount
+        for (index in 0 until count) {
+            val item = exo.getMediaItemAt(index)
+            if (item.mediaId == targetId) {
+                val metadataBuilder = item.mediaMetadata.buildUpon()
+                    .setTitle(newTitle)
+                if (hasArtUpdate) {
+                    val resolvedUri = when {
+                        !newArtUri.isNullOrBlank() -> runCatching { Uri.parse(newArtUri) }.getOrNull()
+                        clearCover -> null
+                        else -> item.mediaMetadata.artworkUri
+                    }
+                    metadataBuilder.setArtworkUri(resolvedUri)
+                }
+                val updatedItem = item.buildUpon()
+                    .setMediaMetadata(metadataBuilder.build())
+                    .build()
+                exo.replaceMediaItem(index, updatedItem)
+            }
+        }
+        if (hasArtUpdate) {
+            syncActiveTrackMetadata(exo)
+            publishWidgetSnapshotIfChanged(exo)
+        }
+    }
+
+    private fun applyReloadTrackAfterFileEditCommand(
+        exo: ExoPlayer,
+        trackId: Long,
+        newTitle: String,
+        newContentUri: String,
+        newDateModifiedSec: Long,
+        positionMs: Long,
+        wasPlaying: Boolean,
+    ) {
+        val targetId = trackId.toString()
+        val parsedUri = newContentUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val count = exo.mediaItemCount
+        var activeUpdatedIndex = -1
+        val currentIdx = exo.currentMediaItemIndex
+        for (index in 0 until count) {
+            val item = exo.getMediaItemAt(index)
+            if (item.mediaId == targetId) {
+                val extras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                    if (newContentUri.isNotBlank()) {
+                        putString(EXTRA_CONTENT_URI, newContentUri)
+                    }
+                    if (newDateModifiedSec > 0L) {
+                        putLong(EXTRA_DATE_MODIFIED_SEC, newDateModifiedSec)
+                    }
+                }
+                val updatedMetadata = item.mediaMetadata.buildUpon()
+                    .setTitle(newTitle)
+                    .setExtras(extras)
+                    .build()
+                val builder = item.buildUpon()
+                    .setMediaMetadata(updatedMetadata)
+                if (parsedUri != null && parsedUri != Uri.EMPTY) {
+                    builder.setUri(parsedUri)
+                    builder.setRequestMetadata(
+                        item.requestMetadata.buildUpon()
+                            .setMediaUri(parsedUri)
+                            .build(),
+                    )
+                }
+                exo.replaceMediaItem(index, builder.build())
+                if (index == currentIdx) {
+                    activeUpdatedIndex = index
+                }
+            }
+        }
+        if (activeUpdatedIndex >= 0) {
+            exo.seekTo(activeUpdatedIndex, positionMs)
+            exo.prepare()
+            if (wasPlaying) {
+                exo.play()
+            } else {
+                exo.pause()
+            }
+            syncActiveTrackMetadata(exo)
+            publishWidgetSnapshotIfChanged(exo)
+            persistSessionAsync(exo, overridePosMs = positionMs)
         }
     }
 
@@ -1882,6 +2331,7 @@ class PlaybackService : MediaSessionService() {
         isMutatingQueueInPlace = true
         try {
             if (result.state.items.isEmpty()) {
+                cancelAutoTransitionGap(clearBoundary = true)
                 stopAutoSaveLoop()
                 exo.stop()
                 exo.clearMediaItems()
@@ -2001,6 +2451,7 @@ class PlaybackService : MediaSessionService() {
         overrideRepeatMode: RepeatModeState? = null,
         ensurePlay: Boolean = true,
     ) {
+        cancelAutoTransitionGap(clearBoundary = true)
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
             AppErrorLog.warn("PlaybackService.skipNext", "Ignored: ExoPlayer mediaItemCount == 0")
@@ -2012,6 +2463,7 @@ class PlaybackService : MediaSessionService() {
             ensurePlay = ensurePlay,
             onBeforeSeek = {
                 recordSkipIfEarly(activeTrackId, player.currentPosition)
+                manualPlayCountTracker.onCancelledOrSkipped()
                 resetTrackRepeatAndSync(player)
             },
         )
@@ -2029,6 +2481,7 @@ class PlaybackService : MediaSessionService() {
         forcePreviousTrack: Boolean = true,
         ensurePlay: Boolean = true,
     ) {
+        cancelAutoTransitionGap(clearBoundary = true)
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
             AppErrorLog.warn("PlaybackService.skipPrevious", "Ignored: ExoPlayer mediaItemCount == 0")
@@ -2041,6 +2494,7 @@ class PlaybackService : MediaSessionService() {
             ensurePlay = ensurePlay,
             onBeforeSeek = {
                 recordSkipIfEarly(activeTrackId, player.currentPosition)
+                manualPlayCountTracker.onCancelledOrSkipped()
                 resetTrackRepeatAndSync(player)
             },
         )
@@ -2131,6 +2585,7 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_TRACK_ARTIST: String = "com.vplayer.extra.TRACK_ARTIST"
         const val EXTRA_TRACK_ALBUM: String = "com.vplayer.extra.TRACK_ALBUM"
         const val EXTRA_ALBUM_ART_URI: String = "com.vplayer.extra.ALBUM_ART_URI"
+        const val EXTRA_CLEAR_COVER: String = "com.vplayer.extra.CLEAR_COVER"
         private const val MAX_EXTRAS_SHUFFLE_ORDER_SIZE: Int = 10_000
         const val COMMAND_SKIP_NEXT: String = "com.vplayer.command.SKIP_NEXT"
         const val COMMAND_SKIP_PREVIOUS: String = "com.vplayer.command.SKIP_PREVIOUS"
@@ -2146,7 +2601,15 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_REMOVE_QUEUE_ITEM: String = "com.vplayer.command.REMOVE_QUEUE_ITEM"
         const val COMMAND_REMOVE_TRACKS_BY_ID: String = "com.vplayer.command.REMOVE_TRACKS_BY_ID"
         const val COMMAND_MOVE_QUEUE_ITEM: String = "com.vplayer.command.MOVE_QUEUE_ITEM"
+        const val COMMAND_REGISTER_PLAYBACK_SOURCE: String = "com.vplayer.command.REGISTER_PLAYBACK_SOURCE"
+        const val COMMAND_UPDATE_TRACK_METADATA: String = "com.vplayer.command.UPDATE_TRACK_METADATA"
+        const val COMMAND_PREPARE_FILE_REPLACEMENT: String = "com.vplayer.command.PREPARE_FILE_REPLACEMENT"
+        const val COMMAND_RELOAD_TRACK_AFTER_FILE_EDIT: String = "com.vplayer.command.RELOAD_TRACK_AFTER_FILE_EDIT"
+        const val EXTRA_POSITION_MS: String = "com.vplayer.extra.POSITION_MS"
+        const val EXTRA_WAS_PLAYING: String = "com.vplayer.extra.WAS_PLAYING"
+        const val EXTRA_PLAYBACK_SOURCE: String = "com.vplayer.extra.PLAYBACK_SOURCE"
         const val EXTRA_OPEN_PLAYER: String = "com.vplayer.extra.OPEN_PLAYER"
+        const val EXTRA_AUTO_TRANSITION_GAP_PENDING: String = "com.vplayer.extra.AUTO_TRANSITION_GAP_PENDING"
         private const val PLAYBACK_CHANNEL_ID: String = "vplayer_playback_channel"
         private const val IDLE_NOTIFICATION_ID: Int = 9_401
         private const val SESSION_ACTIVITY_REQUEST_CODE: Int = 9_402
@@ -2201,22 +2664,107 @@ private class SeekIntervalForwardingPlayer(
     private val seekIntervalMsProvider: () -> Long,
     private val onSkipNext: () -> Unit,
     private val onSkipPrevious: () -> Unit,
+    private val onBeforePause: () -> Unit,
+    private val onInterceptPlay: () -> Boolean,
+    private val onBeforeSeekOrQueueMutation: () -> Unit,
 ) : ForwardingPlayer(player) {
 
     override fun getSeekBackIncrement(): Long = seekIntervalMsProvider().coerceAtLeast(1_000L)
 
     override fun getSeekForwardIncrement(): Long = seekIntervalMsProvider().coerceAtLeast(1_000L)
 
+    override fun pause() {
+        onBeforePause()
+        super.pause()
+    }
+
+    override fun stop() {
+        onBeforeSeekOrQueueMutation()
+        super.stop()
+    }
+
+    override fun play() {
+        if (onInterceptPlay()) return
+        super.play()
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (!playWhenReady) {
+            onBeforePause()
+            super.setPlayWhenReady(false)
+        } else {
+            if (onInterceptPlay()) return
+            super.setPlayWhenReady(true)
+        }
+    }
+
+    override fun seekTo(positionMs: Long) {
+        onBeforeSeekOrQueueMutation()
+        super.seekTo(positionMs)
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        onBeforeSeekOrQueueMutation()
+        super.seekTo(mediaItemIndex, positionMs)
+    }
+
+    override fun seekToDefaultPosition() {
+        onBeforeSeekOrQueueMutation()
+        super.seekToDefaultPosition()
+    }
+
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        onBeforeSeekOrQueueMutation()
+        super.seekToDefaultPosition(mediaItemIndex)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem) {
+        onBeforeSeekOrQueueMutation()
+        super.setMediaItem(mediaItem)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+        onBeforeSeekOrQueueMutation()
+        super.setMediaItem(mediaItem, startPositionMs)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+        onBeforeSeekOrQueueMutation()
+        super.setMediaItem(mediaItem, resetPosition)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>) {
+        onBeforeSeekOrQueueMutation()
+        super.setMediaItems(mediaItems)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
+        onBeforeSeekOrQueueMutation()
+        super.setMediaItems(mediaItems, resetPosition)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
+        onBeforeSeekOrQueueMutation()
+        super.setMediaItems(mediaItems, startIndex, startPositionMs)
+    }
+
+    override fun clearMediaItems() {
+        onBeforeSeekOrQueueMutation()
+        super.clearMediaItems()
+    }
+
     override fun seekBack() {
+        onBeforeSeekOrQueueMutation()
         val target = (currentPosition - seekBackIncrement).coerceAtLeast(0L)
-        seekTo(target)
+        super.seekTo(target)
     }
 
     override fun seekForward() {
+        onBeforeSeekOrQueueMutation()
         val maxDuration = duration.takeIf { it > 0L && it != C.TIME_UNSET }
         val raw = currentPosition + seekForwardIncrement
         val target = if (maxDuration != null) raw.coerceIn(0L, maxDuration) else raw.coerceAtLeast(0L)
-        seekTo(target)
+        super.seekTo(target)
     }
 
     override fun seekToNext() = onSkipNext()

@@ -26,7 +26,7 @@ class WidgetColdStartResolverTest {
     )
 
     @Test
-    fun resolvePlan_playPauseResumesLongTrackAfterProcessDeath() {
+    fun resolvePlan_playPauseStartsLongTrackFromZeroWhenAutoResumeDisabled() {
         val queue = listOf(track(1L, 600_000L), track(2L, 600_000L))
         val snapshot = WidgetPlaybackSnapshot(
             trackId = 2L,
@@ -45,7 +45,7 @@ class WidgetColdStartResolverTest {
 
         assertNotNull(plan)
         assertEquals(1, plan!!.targetIndex)
-        assertEquals(120_000L, plan.startPositionMs)
+        assertEquals(0L, plan.startPositionMs)
     }
 
     @Test

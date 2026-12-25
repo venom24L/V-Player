@@ -4,8 +4,10 @@ import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -51,7 +53,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Deselect
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -109,11 +113,13 @@ import com.vplayer.core.data.model.MediaAlbum
 import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MostPlayedTrack
 import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
+import com.vplayer.core.designsystem.components.EditTrackInfoDialog
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingPillTab
@@ -213,6 +219,64 @@ fun LibraryRoute(
         }
     }
 
+    var pendingWriteTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingWriteTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingWriteFontKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingWriteCoverUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingWriteRemoveCover by rememberSaveable { mutableStateOf(false) }
+    var pendingWriteEdgeSoftness by rememberSaveable { mutableStateOf<Float?>(null) }
+
+    val writeRequestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val vmPending = viewModel.consumePendingFileTitleEdit()
+        val fallbackId = pendingWriteTrackId
+        val fallbackTitle = pendingWriteTitle
+        val fallbackFont = pendingWriteFontKey
+        val fallbackCoverUri = pendingWriteCoverUri
+        val fallbackRemoveCover = pendingWriteRemoveCover
+        val fallbackSoftness = pendingWriteEdgeSoftness
+        pendingWriteTrackId = null
+        pendingWriteTitle = null
+        pendingWriteFontKey = null
+        pendingWriteCoverUri = null
+        pendingWriteRemoveCover = false
+        pendingWriteEdgeSoftness = null
+
+        val targetTrack = vmPending?.track ?: fallbackId?.let { id ->
+            val content = uiState as? LibraryUiState.Content
+            val allTracks = (content?.allAudioTracks ?: content?.tracks).orEmpty()
+            allTracks.firstOrNull { it.id == id }
+        }
+        val targetTitle = vmPending?.newTitle ?: fallbackTitle
+        val targetFont = vmPending?.fontKey ?: fallbackFont
+        val targetCoverUri = vmPending?.pickedCoverUri ?: fallbackCoverUri
+        val targetRemoveCover = vmPending?.removeCover ?: fallbackRemoveCover
+        val targetSoftness = vmPending?.edgeSoftness ?: fallbackSoftness
+
+        if (result.resultCode == Activity.RESULT_OK && targetTrack != null && !targetTitle.isNullOrBlank()) {
+            viewModel.applyTrackTitleToFile(
+                track = targetTrack,
+                newTitle = targetTitle,
+                fontKey = targetFont,
+                pickedCoverUri = targetCoverUri,
+                removeCover = targetRemoveCover,
+                edgeSoftness = targetSoftness,
+            )
+        } else if (result.resultCode != Activity.RESULT_OK) {
+            viewModel.notifyFileEditPermissionCancelled()
+        } else {
+            viewModel.notifyFileEditFailed()
+        }
+    }
+
+    val fileEditMessageResId by viewModel.fileEditMessageResId.collectAsStateWithLifecycle()
+    LaunchedEffect(fileEditMessageResId) {
+        val resId = fileEditMessageResId ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(context.getString(resId))
+        viewModel.clearFileEditMessage()
+    }
+
     // Zero-permission system video picker (Play Policy compliant — avoids READ_MEDIA_VIDEO).
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -241,7 +305,11 @@ fun LibraryRoute(
         onSelectSort = viewModel::updateSortOption,
         onPlayTrack = { tracks, index ->
             if (tracks.getOrNull(index) != null) {
-                viewModel.playTrack(tracks, index)
+                viewModel.playTrack(
+                    tracks = tracks,
+                    startIndex = index,
+                    source = viewModel.resolveCurrentPlaybackSource(),
+                )
                 onOpenFullPlayer()
             }
         },
@@ -280,6 +348,12 @@ fun LibraryRoute(
         onClosePlaylist = viewModel::closePlaylist,
         onOpenFavoritesPlaylist = viewModel::openFavoritesPlaylist,
         onCloseFavoritesPlaylist = viewModel::closeFavoritesPlaylist,
+        onOpenMostPlayedPlaylist = viewModel::openMostPlayedPlaylist,
+        onCloseMostPlayedPlaylist = viewModel::closeMostPlayedPlaylist,
+        onOpenWithLyricsPlaylist = viewModel::openWithLyricsPlaylist,
+        onCloseWithLyricsPlaylist = viewModel::closeWithLyricsPlaylist,
+        onOpenRecentlyPlayedPlaylist = viewModel::openRecentlyPlayedPlaylist,
+        onCloseRecentlyPlayedPlaylist = viewModel::closeRecentlyPlayedPlaylist,
         onSetTracksFavorite = { tracks, isFavorite ->
             if (tracks.isNotEmpty()) {
                 viewModel.setTracksFavorite(tracks.map { it.id }, isFavorite)
@@ -319,6 +393,9 @@ fun LibraryRoute(
         folderDetailListState = viewModel.folderDetailListState,
         playlistDetailListState = viewModel.playlistDetailListState,
         favoritesDetailListState = viewModel.favoritesDetailListState,
+        mostPlayedDetailListState = viewModel.mostPlayedDetailListState,
+        withLyricsDetailListState = viewModel.withLyricsDetailListState,
+        recentlyPlayedDetailListState = viewModel.recentlyPlayedDetailListState,
         onCreatePlaylist = { name ->
             viewModel.createPlaylist(name)
             scope.launch {
@@ -515,6 +592,62 @@ fun LibraryRoute(
                 }
             }
         },
+        onSaveTrackAppearance = { track, customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
+            if (!applyToFile) {
+                viewModel.updateTrackAppearance(
+                    track = track,
+                    customTitle = customTitle,
+                    fontKey = fontKey,
+                    pickedCoverUri = pickedCoverUri,
+                    removeCover = removeCover,
+                    edgeSoftness = edgeSoftness,
+                )
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(DsR.string.edit_info_saved))
+                }
+            } else {
+                val targetTitle = customTitle?.trim().orEmpty()
+                if (targetTitle.isEmpty()) {
+                    viewModel.notifyFileEditEmptyName()
+                } else if (AudioWriteRequestHelper.requiresWriteRequest(track)) {
+                    val pendingIntent = AudioWriteRequestHelper.createWritePendingIntent(context, track)
+                    if (pendingIntent != null) {
+                        pendingWriteTrackId = track.id
+                        pendingWriteTitle = targetTitle
+                        pendingWriteFontKey = fontKey
+                        pendingWriteCoverUri = pickedCoverUri
+                        pendingWriteRemoveCover = removeCover
+                        pendingWriteEdgeSoftness = edgeSoftness
+                        viewModel.setPendingFileTitleEdit(
+                            track = track,
+                            newTitle = targetTitle,
+                            fontKey = fontKey,
+                            pickedCoverUri = pickedCoverUri,
+                            removeCover = removeCover,
+                            edgeSoftness = edgeSoftness,
+                        )
+                        writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+                    } else {
+                        viewModel.notifyFileEditFailed()
+                    }
+                } else {
+                    viewModel.applyTrackTitleToFile(
+                        track = track,
+                        newTitle = targetTitle,
+                        fontKey = fontKey,
+                        pickedCoverUri = pickedCoverUri,
+                        removeCover = removeCover,
+                        edgeSoftness = edgeSoftness,
+                    )
+                }
+            }
+        },
+        onResetTrackInfo = { track ->
+            viewModel.resetTrackTitleAndFont(track)
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(DsR.string.edit_info_reset_done))
+            }
+        },
         onTogglePlayPause = viewModel::togglePlayPause,
         onSkipNext = viewModel::skipToNext,
         onOpenFullPlayer = onOpenFullPlayer,
@@ -554,6 +687,12 @@ fun LibraryScreen(
     onClosePlaylist: () -> Unit = {},
     onOpenFavoritesPlaylist: () -> Unit = {},
     onCloseFavoritesPlaylist: () -> Unit = {},
+    onOpenMostPlayedPlaylist: () -> Unit = {},
+    onCloseMostPlayedPlaylist: () -> Unit = {},
+    onOpenWithLyricsPlaylist: () -> Unit = {},
+    onCloseWithLyricsPlaylist: () -> Unit = {},
+    onOpenRecentlyPlayedPlaylist: () -> Unit = {},
+    onCloseRecentlyPlayedPlaylist: () -> Unit = {},
     onSetTracksFavorite: (List<MediaTrack>, Boolean) -> Unit = { _, _ -> },
     onCreatePlaylist: (String) -> Unit,
     onAddTrackToPlaylist: (Playlist, MediaTrack) -> Unit,
@@ -587,6 +726,17 @@ fun LibraryScreen(
         tracks.firstOrNull()?.let(onDeleteTrack)
     },
     onPlayNextTracks: (List<MediaTrack>) -> Unit = {},
+    onSaveTrackInfo: (MediaTrack, String?, String?, Boolean) -> Unit = { _, _, _, _ -> },
+    onSaveTrackAppearance: ((
+        track: MediaTrack,
+        customTitle: String?,
+        fontKey: String?,
+        applyToFile: Boolean,
+        pickedCoverUri: String?,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+    ) -> Unit)? = null,
+    onResetTrackInfo: (MediaTrack) -> Unit = {},
     tracksListState: LazyListState = rememberLazyListState(),
     playlistsListState: LazyListState = rememberLazyListState(),
     foldersListState: LazyListState = rememberLazyListState(),
@@ -597,6 +747,9 @@ fun LibraryScreen(
     folderDetailListState: LazyListState = rememberLazyListState(),
     playlistDetailListState: LazyListState = rememberLazyListState(),
     favoritesDetailListState: LazyListState = rememberLazyListState(),
+    mostPlayedDetailListState: LazyListState = rememberLazyListState(),
+    withLyricsDetailListState: LazyListState = rememberLazyListState(),
+    recentlyPlayedDetailListState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -605,6 +758,7 @@ fun LibraryScreen(
     var selectedPlaylistIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showTrackMenu by remember { mutableStateOf(false) }
     var trackForInfo by remember { mutableStateOf<MediaTrack?>(null) }
+    var trackForEdit by remember { mutableStateOf<MediaTrack?>(null) }
     var tracksForPlaylist by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var playlistForAddingTracks by remember { mutableStateOf<Playlist?>(null) }
     var showAddTracksToFavoritesDialog by remember { mutableStateOf(false) }
@@ -640,8 +794,14 @@ fun LibraryScreen(
         ?: (uiState as? LibraryUiState.NoSearchResults)?.query.orEmpty()
     val playlists = contentState?.playlists.orEmpty()
     val favoriteTracks = contentState?.favoriteTracks.orEmpty()
+    val mostPlayedTracks = contentState?.mostPlayedTracks.orEmpty()
+    val tracksWithLyrics = contentState?.tracksWithLyrics.orEmpty()
+    val recentlyPlayedTracks = contentState?.recentlyPlayedTracks.orEmpty()
     val activePlaylist = contentState?.selectedPlaylist
     val isFavoritesPlaylistSelected = contentState?.isFavoritesPlaylistSelected == true
+    val isMostPlayedPlaylistSelected = contentState?.isMostPlayedPlaylistSelected == true
+    val isWithLyricsPlaylistSelected = contentState?.isWithLyricsPlaylistSelected == true
+    val isRecentlyPlayedPlaylistSelected = contentState?.isRecentlyPlayedPlaylistSelected == true
 
     val currentVisibleTracks = when {
         contentState == null -> emptyList()
@@ -649,6 +809,9 @@ fun LibraryScreen(
         contentState.selectedTab == LibraryTab.ARTISTS && contentState.selectedArtist != null -> contentState.artistTracks
         contentState.selectedTab == LibraryTab.ALBUMS && contentState.selectedAlbum != null -> contentState.albumTracks
         contentState.selectedTab == LibraryTab.FOLDERS && contentState.selectedFolder != null -> contentState.folderTracks
+        contentState.selectedTab == LibraryTab.PLAYLISTS && isMostPlayedPlaylistSelected -> mostPlayedTracks.map { it.track }
+        contentState.selectedTab == LibraryTab.PLAYLISTS && isWithLyricsPlaylistSelected -> tracksWithLyrics
+        contentState.selectedTab == LibraryTab.PLAYLISTS && isRecentlyPlayedPlaylistSelected -> recentlyPlayedTracks.map { it.track }
         contentState.selectedTab == LibraryTab.PLAYLISTS && isFavoritesPlaylistSelected -> favoriteTracks
         contentState.selectedTab == LibraryTab.PLAYLISTS && contentState.selectedPlaylist != null -> contentState.playlistTracks
         else -> emptyList()
@@ -667,10 +830,19 @@ fun LibraryScreen(
         contentState?.selectedFolder?.path,
         contentState?.selectedPlaylist?.id,
         isFavoritesPlaylistSelected,
+        isMostPlayedPlaylistSelected,
+        isWithLyricsPlaylistSelected,
+        isRecentlyPlayedPlaylistSelected,
     ) {
         selectedTrackIds = emptySet()
         showTrackMenu = false
-        if (currentTab != LibraryTab.PLAYLISTS || contentState?.selectedPlaylist != null || isFavoritesPlaylistSelected) {
+        if (currentTab != LibraryTab.PLAYLISTS ||
+            contentState?.selectedPlaylist != null ||
+            isFavoritesPlaylistSelected ||
+            isMostPlayedPlaylistSelected ||
+            isWithLyricsPlaylistSelected ||
+            isRecentlyPlayedPlaylistSelected
+        ) {
             selectedPlaylistIds = emptySet()
         }
         if (currentTab != LibraryTab.PLAYLISTS || contentState?.selectedPlaylist == null) {
@@ -706,6 +878,9 @@ fun LibraryScreen(
             contentState?.selectedAlbum != null ||
             contentState?.selectedPlaylist != null ||
             isFavoritesPlaylistSelected ||
+            isMostPlayedPlaylistSelected ||
+            isWithLyricsPlaylistSelected ||
+            isRecentlyPlayedPlaylistSelected ||
             currentTab != LibraryTab.TRACKS ||
             currentSearch.isNotBlank(),
     ) {
@@ -717,6 +892,9 @@ fun LibraryScreen(
             selectedPlaylistIds.isNotEmpty() -> {
                 selectedPlaylistIds = emptySet()
             }
+            isRecentlyPlayedPlaylistSelected -> onCloseRecentlyPlayedPlaylist()
+            isWithLyricsPlaylistSelected -> onCloseWithLyricsPlaylist()
+            isMostPlayedPlaylistSelected -> onCloseMostPlayedPlaylist()
             isFavoritesPlaylistSelected -> onCloseFavoritesPlaylist()
             contentState?.selectedPlaylist != null -> onClosePlaylist()
             contentState?.selectedArtist != null -> onCloseArtist()
@@ -942,6 +1120,9 @@ fun LibraryScreen(
                     currentTab == LibraryTab.PLAYLISTS &&
                     activePlaylist == null &&
                     !isFavoritesPlaylistSelected &&
+                    !isMostPlayedPlaylistSelected &&
+                    !isWithLyricsPlaylistSelected &&
+                    !isRecentlyPlayedPlaylistSelected &&
                     playlists.isNotEmpty()
                 ) {
                     val allPlaylistsSelected = selectedPlaylists.size == playlists.size
@@ -1197,8 +1378,15 @@ fun LibraryScreen(
                             LibraryTab.PLAYLISTS -> PlaylistsContent(
                                 playlists = uiState.playlists,
                                 favoriteTracks = uiState.favoriteTracks,
+                                mostPlayedTracks = uiState.mostPlayedTracks,
+                                tracksWithLyrics = uiState.tracksWithLyrics,
+                                recentlyPlayedTracks = uiState.recentlyPlayedTracks,
                                 selectedPlaylist = uiState.selectedPlaylist,
                                 isFavoritesPlaylistSelected = uiState.isFavoritesPlaylistSelected,
+                                isMostPlayedPlaylistSelected = uiState.isMostPlayedPlaylistSelected,
+                                isWithLyricsPlaylistSelected = uiState.isWithLyricsPlaylistSelected,
+                                isRecentlyPlayedPlaylistSelected = uiState.isRecentlyPlayedPlaylistSelected,
+                                isScanningLyrics = uiState.isScanningLyrics,
                                 playlistTracks = uiState.playlistTracks,
                                 activeTrackId = playerState.currentTrack?.id,
                                 isPlaying = playerState.isPlaying,
@@ -1223,13 +1411,33 @@ fun LibraryScreen(
                                     }
                                 },
                                 onCloseFavoritesPlaylist = onCloseFavoritesPlaylist,
+                                onOpenMostPlayedPlaylist = {
+                                    if (selectedPlaylistIds.isEmpty()) {
+                                        onOpenMostPlayedPlaylist()
+                                    }
+                                },
+                                onCloseMostPlayedPlaylist = onCloseMostPlayedPlaylist,
+                                onOpenWithLyricsPlaylist = {
+                                    if (selectedPlaylistIds.isEmpty()) {
+                                        onOpenWithLyricsPlaylist()
+                                    }
+                                },
+                                onCloseWithLyricsPlaylist = onCloseWithLyricsPlaylist,
+                                onOpenRecentlyPlayedPlaylist = {
+                                    if (selectedPlaylistIds.isEmpty()) {
+                                        onOpenRecentlyPlayedPlaylist()
+                                    }
+                                },
+                                onCloseRecentlyPlayedPlaylist = onCloseRecentlyPlayedPlaylist,
                                 onPlayAll = onPlayAll,
                                 onShufflePlay = onShufflePlay,
                                 onTrackClick = { idx ->
-                                    val sourceTracks = if (uiState.isFavoritesPlaylistSelected) {
-                                        uiState.favoriteTracks
-                                    } else {
-                                        uiState.playlistTracks
+                                    val sourceTracks = when {
+                                        uiState.isMostPlayedPlaylistSelected -> uiState.mostPlayedTracks.map { it.track }
+                                        uiState.isWithLyricsPlaylistSelected -> uiState.tracksWithLyrics
+                                        uiState.isRecentlyPlayedPlaylistSelected -> uiState.recentlyPlayedTracks.map { it.track }
+                                        uiState.isFavoritesPlaylistSelected -> uiState.favoriteTracks
+                                        else -> uiState.playlistTracks
                                     }
                                     handleTrackClick(sourceTracks, idx)
                                 },
@@ -1275,6 +1483,9 @@ fun LibraryScreen(
                                 listState = playlistsListState,
                                 detailListState = playlistDetailListState,
                                 favoritesDetailListState = favoritesDetailListState,
+                                mostPlayedDetailListState = mostPlayedDetailListState,
+                                withLyricsDetailListState = withLyricsDetailListState,
+                                recentlyPlayedDetailListState = recentlyPlayedDetailListState,
                             )
 
                             LibraryTab.VIDEOS -> VideosComingSoonStateView(
@@ -1331,6 +1542,14 @@ fun LibraryScreen(
                 tracksForPlaylist = selectedTracks
             },
             onRemoveFromPlaylist = removeFromPlaylistAction,
+            onEditInfo = if (selectedTracks.size == 1) {
+                {
+                    trackForEdit = selectedTracks.firstOrNull()
+                    selectedTrackIds = emptySet()
+                }
+            } else {
+                null
+            },
             onShare = {
                 onShareTracks(selectedTracks)
                 selectedTrackIds = emptySet()
@@ -1418,6 +1637,36 @@ fun LibraryScreen(
 
     trackForInfo?.let { track ->
         TrackInfoDialog(track = track, onDismiss = { trackForInfo = null })
+    }
+
+    trackForEdit?.let { track ->
+        EditTrackInfoDialog(
+            currentDisplayTitle = track.title,
+            originalTitle = track.originalTitle.ifBlank { track.title },
+            currentFontKey = track.fontKey,
+            currentCoverPath = track.coverPath,
+            currentEdgeSoftness = track.edgeSoftness,
+            onSaveWithCover = { customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
+                val handler = onSaveTrackAppearance
+                if (handler != null) {
+                    handler(
+                        track,
+                        customTitle,
+                        fontKey,
+                        applyToFile,
+                        pickedCoverUri,
+                        removeCover,
+                        edgeSoftness,
+                    )
+                } else {
+                    onSaveTrackInfo(track, customTitle, fontKey, applyToFile)
+                }
+            },
+            onReset = {
+                onResetTrackInfo(track)
+            },
+            onDismiss = { trackForEdit = null },
+        )
     }
 
     if (tracksForPlaylist.isNotEmpty()) {
@@ -1683,8 +1932,15 @@ private fun FoldersContent(
 private fun PlaylistsContent(
     playlists: List<Playlist>,
     favoriteTracks: List<MediaTrack> = emptyList(),
+    mostPlayedTracks: List<MostPlayedTrack> = emptyList(),
+    tracksWithLyrics: List<MediaTrack> = emptyList(),
+    recentlyPlayedTracks: List<MostPlayedTrack> = emptyList(),
     selectedPlaylist: Playlist? = null,
     isFavoritesPlaylistSelected: Boolean = false,
+    isMostPlayedPlaylistSelected: Boolean = false,
+    isWithLyricsPlaylistSelected: Boolean = false,
+    isRecentlyPlayedPlaylistSelected: Boolean = false,
+    isScanningLyrics: Boolean = false,
     playlistTracks: List<MediaTrack> = emptyList(),
     activeTrackId: Long? = null,
     isPlaying: Boolean = false,
@@ -1693,6 +1949,12 @@ private fun PlaylistsContent(
     onClosePlaylist: () -> Unit = {},
     onOpenFavoritesPlaylist: () -> Unit = {},
     onCloseFavoritesPlaylist: () -> Unit = {},
+    onOpenMostPlayedPlaylist: () -> Unit = {},
+    onCloseMostPlayedPlaylist: () -> Unit = {},
+    onOpenWithLyricsPlaylist: () -> Unit = {},
+    onCloseWithLyricsPlaylist: () -> Unit = {},
+    onOpenRecentlyPlayedPlaylist: () -> Unit = {},
+    onCloseRecentlyPlayedPlaylist: () -> Unit = {},
     onPlayAll: (List<MediaTrack>) -> Unit = {},
     onShufflePlay: (List<MediaTrack>) -> Unit = {},
     onTrackClick: (Int) -> Unit = {},
@@ -1709,7 +1971,53 @@ private fun PlaylistsContent(
     listState: LazyListState = rememberLazyListState(),
     detailListState: LazyListState = rememberLazyListState(),
     favoritesDetailListState: LazyListState = rememberLazyListState(),
+    mostPlayedDetailListState: LazyListState = rememberLazyListState(),
+    withLyricsDetailListState: LazyListState = rememberLazyListState(),
+    recentlyPlayedDetailListState: LazyListState = rememberLazyListState(),
 ) {
+    if (isWithLyricsPlaylistSelected) {
+        WithLyricsDetailContent(
+            tracks = tracksWithLyrics,
+            isScanning = isScanningLyrics,
+            activeTrackId = activeTrackId,
+            isPlaying = isPlaying,
+            onBack = onCloseWithLyricsPlaylist,
+            onPlayAll = onPlayAll,
+            onShufflePlay = onShufflePlay,
+            onTrackClick = onTrackClick,
+            listState = withLyricsDetailListState,
+        )
+        return
+    }
+
+    if (isRecentlyPlayedPlaylistSelected) {
+        RecentlyPlayedDetailContent(
+            items = recentlyPlayedTracks,
+            activeTrackId = activeTrackId,
+            isPlaying = isPlaying,
+            onBack = onCloseRecentlyPlayedPlaylist,
+            onPlayAll = onPlayAll,
+            onShufflePlay = onShufflePlay,
+            onTrackClick = onTrackClick,
+            listState = recentlyPlayedDetailListState,
+        )
+        return
+    }
+
+    if (isMostPlayedPlaylistSelected) {
+        MostPlayedDetailContent(
+            items = mostPlayedTracks,
+            activeTrackId = activeTrackId,
+            isPlaying = isPlaying,
+            onBack = onCloseMostPlayedPlaylist,
+            onPlayAll = onPlayAll,
+            onShufflePlay = onShufflePlay,
+            onTrackClick = onTrackClick,
+            listState = mostPlayedDetailListState,
+        )
+        return
+    }
+
     if (isFavoritesPlaylistSelected) {
         val context = LocalContext.current
         val totalDurationMs = remember(favoriteTracks) { favoriteTracks.sumOf { it.durationMs } }
@@ -1843,42 +2151,93 @@ private fun PlaylistsContent(
         }
         DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        if (playlists.isEmpty() && !hasFavorites) {
-            CenteredStateCard(
-                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                title = stringResource(DsR.string.lib_state_playlists_empty_title),
-                subtitle = stringResource(DsR.string.lib_state_playlists_empty_subtitle),
-                actionLabel = stringResource(DsR.string.lib_state_playlists_empty_action),
-                onActionClick = onCreatePlaylistClick,
-            )
-        } else {
-            val favoriteTotalDurationMs = remember(favoriteTracks) { favoriteTracks.sumOf { it.durationMs } }
-            val totalItemCount = playlists.size + if (hasFavorites) 1 else 0
-            Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("playlists_lazy_column"),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+        val favoriteTotalDurationMs = remember(favoriteTracks) { favoriteTracks.sumOf { it.durationMs } }
+        val totalItemCount = playlists.size + 3 + if (hasFavorites) 1 else 0
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("playlists_lazy_column"),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                // Always show the smart playlist cards so users can open them and inspect either
+                // their live-updating results or their dedicated empty states.
+                item(
+                    key = "most_played_playlist",
+                    contentType = "most_played_playlist",
                 ) {
-                    if (hasFavorites) {
-                        item(
-                            key = "favorites_playlist",
-                            contentType = "favorites_playlist",
-                        ) {
-                            FavoritesPlaylistCard(
-                                trackCount = favoriteTracks.size,
-                                totalDurationMs = favoriteTotalDurationMs,
-                                enabled = !selectionMode,
-                                onClick = onOpenFavoritesPlaylist,
-                            )
-                            if (playlists.isNotEmpty()) {
-                                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                            }
+                    MostPlayedPlaylistCard(
+                        trackCount = mostPlayedTracks.size,
+                        enabled = !selectionMode,
+                        onClick = onOpenMostPlayedPlaylist,
+                    )
+                }
+
+                item(
+                    key = "recently_played_playlist",
+                    contentType = "recently_played_playlist",
+                ) {
+                    SmartPlaylistEntryCard(
+                        icon = Icons.Rounded.History,
+                        title = stringResource(DsR.string.recently_played_playlist_title),
+                        emptySubtitle = stringResource(DsR.string.recently_played_playlist_subtitle),
+                        trackCount = recentlyPlayedTracks.size,
+                        enabled = !selectionMode,
+                        onClick = onOpenRecentlyPlayedPlaylist,
+                        testTag = "recently_played_playlist_card",
+                    )
+                }
+
+                item(
+                    key = "with_lyrics_playlist",
+                    contentType = "with_lyrics_playlist",
+                ) {
+                    SmartPlaylistEntryCard(
+                        icon = Icons.Rounded.Lyrics,
+                        title = stringResource(DsR.string.with_lyrics_playlist_title),
+                        emptySubtitle = stringResource(DsR.string.with_lyrics_playlist_subtitle),
+                        trackCount = tracksWithLyrics.size,
+                        enabled = !selectionMode,
+                        onClick = onOpenWithLyricsPlaylist,
+                        testTag = "with_lyrics_playlist_card",
+                    )
+                    if (hasFavorites || playlists.isNotEmpty()) {
+                        DottedDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    }
+                }
+
+                if (hasFavorites) {
+                    item(
+                        key = "favorites_playlist",
+                        contentType = "favorites_playlist",
+                    ) {
+                        FavoritesPlaylistCard(
+                            trackCount = favoriteTracks.size,
+                            totalDurationMs = favoriteTotalDurationMs,
+                            enabled = !selectionMode,
+                            onClick = onOpenFavoritesPlaylist,
+                        )
+                        if (playlists.isNotEmpty()) {
+                            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                         }
                     }
+                }
 
+                if (playlists.isEmpty() && !hasFavorites) {
+                    item(
+                        key = "playlists_empty_cta",
+                        contentType = "playlists_empty_cta",
+                    ) {
+                        CenteredStateCard(
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            title = stringResource(DsR.string.lib_state_playlists_empty_title),
+                            subtitle = stringResource(DsR.string.lib_state_playlists_empty_subtitle),
+                            actionLabel = stringResource(DsR.string.lib_state_playlists_empty_action),
+                            onActionClick = onCreatePlaylistClick,
+                        )
+                    }
+                } else {
                     itemsIndexed(
                         items = playlists,
                         key = { _, playlist -> playlist.id },
@@ -1969,13 +2328,15 @@ private fun PlaylistsContent(
                         }
                     }
                 }
-                ElevatorFastScroller(
-                    listState = listState,
-                    itemCount = totalItemCount,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                )
+                }
+                if (playlists.isNotEmpty()) {
+                    ElevatorFastScroller(
+                        listState = listState,
+                        itemCount = totalItemCount,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
+                }
             }
-        }
     }
 }
 

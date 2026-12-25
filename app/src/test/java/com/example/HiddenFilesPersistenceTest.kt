@@ -191,7 +191,11 @@ class HiddenFilesPersistenceTest {
         v7Sql.close()
 
         val migrated = Room.databaseBuilder(context, VPlayerDatabase::class.java, dbName)
-            .addMigrations(VPlayerDatabase.MIGRATION_7_8)
+            .addMigrations(
+                VPlayerDatabase.MIGRATION_7_8,
+                VPlayerDatabase.MIGRATION_8_9,
+                VPlayerDatabase.MIGRATION_9_10,
+            )
             .allowMainThreadQueries()
             .build()
         dbToClose = migrated

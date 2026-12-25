@@ -43,6 +43,8 @@
 -keepclassmembers class kotlinx.coroutines.** { *; }
 -dontwarn kotlinx.coroutines.**
 
-# Audio metadata / JAudioTagger or platform codecs if referenced reflectively
+# Audio metadata / TagLib JNI bindings & platform codecs
+-keep class com.kyant.taglib.** { *; }
+-dontwarn com.kyant.taglib.**
 -dontwarn java.awt.**
 -dontwarn javax.swing.**

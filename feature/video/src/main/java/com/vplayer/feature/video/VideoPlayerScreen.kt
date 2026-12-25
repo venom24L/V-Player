@@ -195,7 +195,11 @@ fun VideoPlayerRoute(
                 showResumeBadge = true
             }
 
-            playerController.playTrack(trackToPlay, listOf(trackToPlay))
+            playerController.playTrack(
+                track = trackToPlay,
+                queue = listOf(trackToPlay),
+                source = com.vplayer.core.data.model.PlaybackSource.LIBRARY,
+            )
             playerController.attachVideoPlayerSink { player ->
                 if (!isDisposed) {
                     attachedPlayer = player

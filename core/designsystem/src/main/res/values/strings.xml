@@ -509,4 +509,72 @@
     <string name="trash_restore_selected_fmt">استرجاع (%1$d)</string>
     <string name="hidden_files_unhide_selected_fmt">إرجاع (%1$d)</string>
     <string name="playlist_add_selected_count_fmt">محدد: %1$d / %2$d</string>
+
+    <!-- Smart Playlist: Most Played -->
+    <string name="most_played_playlist_title">الأكثر تشغيلاً</string>
+    <string name="most_played_playlist_subtitle">أعلى 100 مقطع شغّلتها يدوياً</string>
+    <string name="most_played_playlist_badge">ذكية</string>
+    <string name="most_played_rank_badge">#%1$d</string>
+    <string name="most_played_featured_label">الأول في الاستماع</string>
+    <string name="most_played_cd_back">العودة إلى قوائم التشغيل</string>
+    <string name="most_played_empty_title">لا توجد مقاطع مشغّلة يدوياً بعد</string>
+    <string name="most_played_empty_subtitle">شغّل أي مقطع من المكتبة أو البحث أو قوائم التشغيل ليظهر هنا تلقائياً حسب عدد مرات التشغيل.</string>
+
+    <!-- Smart Playlist: Tracks with Lyrics -->
+    <string name="with_lyrics_playlist_title">صوتيات بكلمات</string>
+    <string name="with_lyrics_playlist_subtitle">ملفات LRC أو كلمات مضمنة أو محفوظة</string>
+    <string name="with_lyrics_cd_back">العودة إلى قوائم التشغيل</string>
+    <string name="with_lyrics_scanning">جارٍ فحص الكلمات في الخلفية…</string>
+    <string name="with_lyrics_empty_title">لا توجد صوتيات بكلمات بعد</string>
+    <string name="with_lyrics_empty_subtitle">أضف كلمات يدوياً من شاشة المشغل أو ضع ملف .lrc مطابقاً بجانب المقطع، وسيتم تحديث القائمة تلقائياً.</string>
+
+    <!-- Smart Playlist: Recently Played -->
+    <string name="recently_played_playlist_title">المشغّل مؤخراً</string>
+    <string name="recently_played_playlist_subtitle">آخر 100 مقطع شغّلتها يدوياً</string>
+    <string name="recently_played_cd_back">العودة إلى قوائم التشغيل</string>
+    <string name="recently_played_empty_title">لا توجد مقاطع مشغّلة مؤخراً</string>
+    <string name="recently_played_empty_subtitle">شغّل أي مقطع يدوياً من المكتبة أو البحث أو قوائم التشغيل ليظهر هنا بالأحدث أولاً دون تكرار.</string>
+
+    <!-- Manual Progress Bookmark -->
+    <string name="np_cd_bookmark_save">حفظ الموضع الحالي</string>
+    <string name="np_cd_bookmark_clear">مسح الموضع المحفوظ عند %1$s</string>
+    <string name="np_bookmark_saved_fmt">تم حفظ الموضع عند %1$s</string>
+    <string name="np_bookmark_cleared">تم مسح الموضع المحفوظ</string>
+    <string name="np_bookmark_button_label">حفظ</string>
+
+    <!-- Edit Track Info & Fonts -->
+    <string name="action_edit_info">تعديل المعلومات</string>
+    <string name="edit_info_title">تعديل المعلومات</string>
+    <string name="edit_info_name_label">الاسم المعروض</string>
+    <string name="edit_info_name_hint">اتركه فارغاً لاستخدام الاسم الأصلي</string>
+    <string name="edit_info_original_fmt">الأصلي: %1$s</string>
+    <string name="edit_info_font_label">خط العنوان داخل التطبيق</string>
+    <string name="edit_info_preview_label">معاينة حية</string>
+    <string name="edit_info_reset">إعادة للأصل</string>
+    <string name="edit_info_save">حفظ</string>
+    <string name="edit_info_saved">تم تحديث معلومات المقطع</string>
+    <string name="edit_info_reset_done">تمت إعادة الاسم والخط للأصل</string>
+    <string name="font_option_default">الافتراضي</string>
+    <string name="font_option_space_grotesk">Space Grotesk (لاتيني)</string>
+    <string name="font_option_ibm_plex_arabic">IBM Plex Sans Arabic</string>
+    <string name="font_option_cairo">Cairo (القاهرة)</string>
+    <string name="font_option_tajawal">Tajawal (تجوّل)</string>
+    <string name="edit_info_apply_to_file_title">تطبيق الاسم على الملف نفسه</string>
+    <string name="edit_info_apply_to_file_subtitle">يغيّر اسم الملف مع الحفاظ على الامتداد ويكتب وسم العنوان داخل الملف بعد موافقة النظام.</string>
+    <string name="edit_info_file_updated">تم تعديل اسم الملف ووسم العنوان بنجاح</string>
+    <string name="edit_info_file_permission_denied">تم إلغاء إذن التعديل؛ بقي الملف الأصلي كما هو</string>
+    <string name="edit_info_file_failed">تعذر تعديل الملف؛ بقي الملف الأصلي كما هو</string>
+    <string name="edit_info_file_unsupported_format">صيغة هذا الملف غير مدعومة لتعديل الوسم؛ بقي الملف كما هو</string>
+    <string name="edit_info_file_empty_name_error">أدخل اسماً صالحاً لتطبيقه على الملف</string>
+    <string name="edit_info_cover_section">غلاف مخصص وحواف</string>
+    <string name="edit_info_pick_cover">اختيار غلاف</string>
+    <string name="edit_info_change_cover">تغيير الغلاف</string>
+    <string name="edit_info_remove_cover">إزالة الغلاف</string>
+    <string name="edit_info_edge_softness_label">نعومة الحواف (%1$d%%)</string>
+    <string name="edit_info_edge_sharp">حادة</string>
+    <string name="edit_info_edge_soft">ناعمة</string>
+    <string name="edit_info_preview_dark">الوضع الداكن</string>
+    <string name="edit_info_preview_light">الوضع الفاتح</string>
+    <string name="edit_info_cover_empty">لا يوجد غلاف مخصص؛ اختر صورة من المعرض بدون أذونات تخزين</string>
+    <string name="edit_info_cover_cd">معاينة الغلاف المخصص</string>
 </resources>

@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
+import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -432,6 +434,10 @@ fun LibraryTrackItemRow(
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = resolveTrackTitleFontFamily(
+                            track.fontKey,
+                            MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily,
+                        ),
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = if (isActive || isSelected) {
@@ -599,13 +605,17 @@ fun MiniPlayerBar(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Crossfade(
-                            targetState = track.id to track.title,
+                            targetState = Triple(track.id, track.title, track.fontKey),
                             animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
                             label = "mini_title_crossfade",
-                        ) { (_, title) ->
+                        ) { (_, title, fontKey) ->
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = resolveTrackTitleFontFamily(
+                                        fontKey,
+                                        MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily,
+                                    ),
                                     textDirection = TextDirection.ContentOrRtl,
                                 ),
                                 color = MaterialTheme.colorScheme.onBackground,

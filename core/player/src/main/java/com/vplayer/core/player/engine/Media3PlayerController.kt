@@ -22,6 +22,7 @@ import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
+import com.vplayer.core.data.model.PlaybackSource
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
@@ -45,7 +46,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,7 +57,7 @@ import javax.inject.Singleton
  * - UI position ticks run ONLY when UI is visible AND playback is active.
  * - Handles OFF / ALL / ONE repeat boundary behavior cleanly.
  * - Supports playback speed 0.5x..2.0x with natural pitch (pitch = 1.0f), persisted in DataStore.
- * - Applies [PlaybackResumePolicy] when starting long tracks (> 5 min).
+ * - Audio tracks resume ONLY from an explicit manual bookmark when opened manually.
  */
 @Singleton
 class Media3PlayerController private constructor(
@@ -116,6 +119,9 @@ class Media3PlayerController private constructor(
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     override val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+    private var pendingPlayRequestSeq: Long = 0L
+    private var reloadingTrackId: Long? = null
+    private var isAutoTransitionGapObserved: Boolean = false
 
     init {
         controllerScope.launch {
@@ -205,6 +211,10 @@ class Media3PlayerController private constructor(
 
     private val mediaControllerListener = object : MediaController.Listener {
         override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+            isAutoTransitionGapObserved = extras.getBoolean(
+                PlaybackService.EXTRA_AUTO_TRANSITION_GAP_PENDING,
+                false,
+            )
             syncFromController()
         }
 
@@ -215,6 +225,7 @@ class Media3PlayerController private constructor(
                 mediaController = null
             }
             controllerFuture = null
+            isAutoTransitionGapObserved = false
             stopPositionTicker()
         }
 
@@ -239,7 +250,13 @@ class Media3PlayerController private constructor(
     }
 
     private val playerListener = object : Player.Listener {
-        override fun onPlaybackStateChanged(playbackState: Int) = syncFromController()
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                isAutoTransitionGapObserved = false
+            }
+            syncFromController()
+        }
+
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 val controller = mediaController
@@ -251,21 +268,32 @@ class Media3PlayerController private constructor(
             syncFromController()
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            isAutoTransitionGapObserved = !playWhenReady &&
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+            syncFromController()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                isAutoTransitionGapObserved = false
                 _uiState.update { it.copy(errorMessage = null, errorCode = null) }
             }
             syncFromController()
             updatePositionTicker()
         }
 
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = syncFromController()
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            isAutoTransitionGapObserved = false
+            syncFromController()
+        }
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncFromController()
         override fun onRepeatModeChanged(repeatMode: Int) = syncFromController()
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
             syncFromController()
 
         override fun onPlayerError(error: PlaybackException) {
+            isAutoTransitionGapObserved = false
             AppErrorLog.record(
                 tag = "MediaController.onPlayerError",
                 message = "code=${error.errorCodeName}(${error.errorCode}) trackId=${_uiState.value.currentTrack?.id} uri=${_uiState.value.currentTrack?.contentUri} msg=${error.message}",
@@ -283,21 +311,68 @@ class Media3PlayerController private constructor(
         }
     }
 
-    override fun playTrack(track: MediaTrack, queue: List<MediaTrack>) {
+    override fun playTrack(
+        track: MediaTrack,
+        queue: List<MediaTrack>,
+        source: PlaybackSource,
+    ) {
         val effectiveQueue = if (queue.isEmpty()) listOf(track) else queue
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        val resumeStartPositionMs = if (track.mediaType == MediaType.VIDEO) {
-            PlaybackResumePolicy.resolveVideoStartPosition(
+        val requestSeq = ++pendingPlayRequestSeq
+
+        if (track.mediaType == MediaType.VIDEO) {
+            val videoStartMs = PlaybackResumePolicy.resolveVideoStartPosition(
                 durationMs = track.durationMs,
                 lastPlayedPositionMs = track.lastPlayedPositionMs,
             )
-        } else {
-            PlaybackResumePolicy.resolveStartPosition(
-                durationMs = track.durationMs,
-                lastPlayedPositionMs = track.lastPlayedPositionMs,
+            dispatchPlayTrack(
+                track = track,
+                effectiveQueue = effectiveQueue,
+                startIndex = startIndex,
+                source = source,
+                startPositionMs = videoStartMs,
             )
+            return
         }
 
+        val repo = mediaLibraryRepository
+        if (source.isManualResumeEligible && repo != null) {
+            controllerScope.launch {
+                val savedBookmarkMs = withContext(ioDispatcher) {
+                    runCatching { repo.getBookmarks(track.id).lastOrNull()?.positionMs }.getOrNull()
+                }
+                if (requestSeq != pendingPlayRequestSeq) return@launch
+                val manualStartMs = PlaybackResumePolicy.resolveManualBookmarkStartPosition(
+                    durationMs = track.durationMs,
+                    savedBookmarkPositionMs = savedBookmarkMs,
+                )
+                dispatchPlayTrack(
+                    track = track,
+                    effectiveQueue = effectiveQueue,
+                    startIndex = startIndex,
+                    source = source,
+                    startPositionMs = manualStartMs,
+                )
+            }
+        } else {
+            dispatchPlayTrack(
+                track = track,
+                effectiveQueue = effectiveQueue,
+                startIndex = startIndex,
+                source = source,
+                startPositionMs = 0L,
+            )
+        }
+    }
+
+    private fun dispatchPlayTrack(
+        track: MediaTrack,
+        effectiveQueue: List<MediaTrack>,
+        startIndex: Int,
+        source: PlaybackSource,
+        startPositionMs: Long,
+    ) {
+        val resumeStartPositionMs = startPositionMs.coerceAtLeast(0L)
         val isDifferentTrack = _uiState.value.currentTrack?.id != track.id
         _uiState.update {
             it.copy(
@@ -341,10 +416,11 @@ class Media3PlayerController private constructor(
                 )
             }
             try {
+                sendRegisterPlaybackSource(controller, track.id, source)
                 val items = effectiveQueue.map { it.toMediaItem() }
                 AppErrorLog.info(
                     tag = "MediaController.playTrack",
-                    message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndex, posMs=$resumeStartPositionMs) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
+                    message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndex, posMs=$resumeStartPositionMs, source=$source) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
                 )
                 controller.setMediaItems(items, startIndex, resumeStartPositionMs)
                 controller.prepare()
@@ -366,6 +442,7 @@ class Media3PlayerController private constructor(
                 val windowed = effectiveQueue.subList(from, to)
                 val adjustedStart = (startIndex - from).coerceIn(0, windowed.lastIndex)
                 _uiState.update { it.copy(queue = windowed) }
+                sendRegisterPlaybackSource(controller, track.id, source)
                 controller.setMediaItems(
                     windowed.map { it.toMediaItem() },
                     adjustedStart,
@@ -383,10 +460,13 @@ class Media3PlayerController private constructor(
 
     override fun togglePlayPause() {
         withControllerOnMain("togglePlayPause") { controller ->
-            if (controller.isPlaying) {
+            val gapPending = isAutoTransitionGapActive(controller)
+            if (controller.isPlaying || gapPending) {
+                isAutoTransitionGapObserved = false
                 val posMs = controller.currentPosition.coerceAtLeast(0L)
                 val trackId = _uiState.value.currentTrack?.id
                 controller.pause()
+                syncFromController()
                 if (trackId != null) {
                     controllerScope.launch(ioDispatcher) {
                         runCatching { playbackSessionStore.updatePosition(trackId, posMs) }
@@ -825,7 +905,7 @@ class Media3PlayerController private constructor(
 
         // If nothing is currently loaded, start playing the selected tracks in their chosen order.
         if (activeTrack == null || currentQueue.isEmpty()) {
-            playTrack(track = tracks.first(), queue = tracks)
+            playTrack(track = tracks.first(), queue = tracks, source = PlaybackSource.PLAY_ALL)
             return
         }
 
@@ -880,11 +960,47 @@ class Media3PlayerController private constructor(
         val currentQueue = _uiState.value.queue
         if (index !in currentQueue.indices) return
         val target = currentQueue[index]
+        val requestSeq = ++pendingPlayRequestSeq
+        val repo = mediaLibraryRepository
+        if (target.mediaType == MediaType.AUDIO && repo != null) {
+            controllerScope.launch {
+                val savedBookmarkMs = withContext(ioDispatcher) {
+                    runCatching { repo.getBookmarks(target.id).lastOrNull()?.positionMs }.getOrNull()
+                }
+                if (requestSeq != pendingPlayRequestSeq) return@launch
+                val manualStartMs = PlaybackResumePolicy.resolveManualBookmarkStartPosition(
+                    durationMs = target.durationMs,
+                    savedBookmarkPositionMs = savedBookmarkMs,
+                )
+                dispatchPlayQueueIndex(
+                    index = index,
+                    target = target,
+                    currentQueue = currentQueue,
+                    startPositionMs = manualStartMs,
+                )
+            }
+        } else {
+            dispatchPlayQueueIndex(
+                index = index,
+                target = target,
+                currentQueue = currentQueue,
+                startPositionMs = 0L,
+            )
+        }
+    }
+
+    private fun dispatchPlayQueueIndex(
+        index: Int,
+        target: MediaTrack,
+        currentQueue: List<MediaTrack>,
+        startPositionMs: Long,
+    ) {
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
         val isDifferentTrack = _uiState.value.currentTrack?.id != target.id
         _uiState.update {
             it.copy(
                 currentTrack = target,
-                positionMs = 0L,
+                positionMs = safeStartMs,
                 durationMs = target.durationMs,
                 trackRepeatCount = if (isDifferentTrack) {
                     TrackRepeatController.DEFAULT_COUNT
@@ -899,29 +1015,314 @@ class Media3PlayerController private constructor(
             runCatching {
                 playbackSessionStore.saveSession(
                     track = target,
-                    positionMs = 0L,
+                    positionMs = safeStartMs,
                     queue = currentQueue,
                 )
             }
         }
-        withControllerOnMain("playQueueIndex($index, id=${target.id})") { controller ->
+        withControllerOnMain("playQueueIndex($index, id=${target.id}, posMs=$safeStartMs)") { controller ->
+            sendRegisterPlaybackSource(controller, target.id, PlaybackSource.QUEUE)
             if (controller.mediaItemCount == 0 && currentQueue.isNotEmpty()) {
                 restoreControllerQueueAndSeek(
                     controller = controller,
                     queue = currentQueue,
                     startIndex = index,
-                    startPositionMs = 0L,
+                    startPositionMs = safeStartMs,
                 )
                 controller.prepare()
                 controller.play()
                 syncFromController()
             } else if (index < controller.mediaItemCount) {
-                controller.seekToDefaultPosition(index)
+                if (safeStartMs > 0L) {
+                    controller.seekTo(index, safeStartMs)
+                } else {
+                    controller.seekToDefaultPosition(index)
+                }
                 controller.prepare()
                 controller.play()
                 syncFromController()
             }
         }
+    }
+
+    private fun sendRegisterPlaybackSource(
+        controller: MediaController,
+        trackId: Long,
+        source: PlaybackSource,
+    ) {
+        val command = SessionCommand(PlaybackService.COMMAND_REGISTER_PLAYBACK_SOURCE, Bundle.EMPTY)
+        if (!controller.isSessionCommandAvailable(command)) return
+        val args = Bundle().apply {
+            putLong(PlaybackService.EXTRA_TRACK_ID, trackId)
+            putString(PlaybackService.EXTRA_PLAYBACK_SOURCE, source.name)
+        }
+        sendCustomCommandChecked(controller, command, args)
+    }
+
+    override fun updateTrackMetadata(
+        trackId: Long,
+        displayTitle: String,
+        fontKey: String?,
+    ) {
+        updateTrackAppearance(
+            trackId = trackId,
+            displayTitle = displayTitle,
+            fontKey = fontKey,
+            coverPath = null,
+            edgeSoftness = null,
+            clearCover = false,
+        )
+    }
+
+    override fun updateTrackAppearance(
+        trackId: Long,
+        displayTitle: String,
+        fontKey: String?,
+        coverPath: String?,
+        edgeSoftness: Float?,
+        clearCover: Boolean,
+    ) {
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedTitle = displayTitle.trim()
+        if (normalizedTitle.isEmpty()) return
+        val normalizedCoverPath = coverPath?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedSoftness = if (clearCover) null else edgeSoftness?.coerceIn(0f, 1f)
+        var resolvedNotificationArtUri: String? = null
+
+        fun MediaTrack.withUpdatedAppearance(): MediaTrack {
+            val nextCoverPath = when {
+                clearCover -> null
+                normalizedCoverPath != null -> normalizedCoverPath
+                else -> this.coverPath
+            }
+            val nextArtUri = when {
+                clearCover -> if (mediaType == com.vplayer.core.data.model.MediaType.AUDIO) {
+                    com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.buildUri(
+                        trackId = id,
+                        dateModifiedSec = dateModifiedSec,
+                        contentUri = contentUri,
+                    )
+                } else {
+                    albumArtUri
+                }
+                normalizedCoverPath != null ->
+                    android.net.Uri.fromFile(java.io.File(normalizedCoverPath)).toString()
+                else -> albumArtUri
+            }
+            val nextSoftness = when {
+                clearCover -> null
+                normalizedSoftness != null -> normalizedSoftness
+                else -> this.edgeSoftness
+            }
+            if (resolvedNotificationArtUri == null && (clearCover || normalizedCoverPath != null)) {
+                resolvedNotificationArtUri = nextArtUri
+            }
+            return copy(
+                title = normalizedTitle,
+                originalTitle = originalTitle.ifBlank { title },
+                fontKey = normalizedFontKey,
+                albumArtUri = nextArtUri,
+                coverPath = nextCoverPath,
+                edgeSoftness = nextSoftness,
+            )
+        }
+
+        _uiState.update { state ->
+            val updatedCurrent = state.currentTrack?.let { current ->
+                if (current.id == trackId) current.withUpdatedAppearance() else current
+            }
+            val updatedQueue = if (state.queue.any { it.id == trackId }) {
+                state.queue.map { item ->
+                    if (item.id == trackId) item.withUpdatedAppearance() else item
+                }
+            } else {
+                state.queue
+            }
+            state.copy(currentTrack = updatedCurrent, queue = updatedQueue)
+        }
+
+        val currentSnapshotTrack = _uiState.value.currentTrack
+        if (currentSnapshotTrack?.id == trackId) {
+            val queueSnapshot = _uiState.value.queue
+            val posMs = _uiState.value.positionMs.coerceAtLeast(0L)
+            controllerScope.launch(ioDispatcher) {
+                runCatching {
+                    playbackSessionStore.saveSession(
+                        track = currentSnapshotTrack,
+                        positionMs = posMs,
+                        queue = queueSnapshot,
+                    )
+                }
+            }
+        }
+
+        withControllerOnMain("updateTrackAppearance($trackId)") { controller ->
+            val command = SessionCommand(PlaybackService.COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                val args = Bundle().apply {
+                    putLong(PlaybackService.EXTRA_TRACK_ID, trackId)
+                    putString(PlaybackService.EXTRA_TRACK_TITLE, normalizedTitle)
+                    if (clearCover || normalizedCoverPath != null) {
+                        putString(PlaybackService.EXTRA_ALBUM_ART_URI, resolvedNotificationArtUri.orEmpty())
+                        putBoolean(PlaybackService.EXTRA_CLEAR_COVER, clearCover)
+                    }
+                }
+                sendCustomCommandChecked(controller, command, args)
+            }
+        }
+    }
+
+    override suspend fun pauseAndPrepareForFileEdit(trackId: Long): ActiveTrackPlaybackSnapshot =
+        withContext(Dispatchers.Main.immediate) {
+            val currentState = _uiState.value
+            if (currentState.currentTrack?.id != trackId) {
+                return@withContext ActiveTrackPlaybackSnapshot(isActiveTrack = false)
+            }
+            reloadingTrackId = trackId
+            val controller = mediaController
+            if (controller == null || !controller.isConnected) {
+                return@withContext ActiveTrackPlaybackSnapshot(
+                    isActiveTrack = true,
+                    positionMs = currentState.positionMs.coerceAtLeast(0L),
+                    wasPlaying = false,
+                )
+            }
+            val fallbackPos = controller.currentPosition.coerceAtLeast(0L)
+            val fallbackPlaying = controller.isPlaying ||
+                (controller.playWhenReady && controller.playbackState != Player.STATE_IDLE && controller.playbackState != Player.STATE_ENDED)
+
+            val command = SessionCommand(PlaybackService.COMMAND_PREPARE_FILE_REPLACEMENT, Bundle.EMPTY)
+            if (!controller.isSessionCommandAvailable(command)) {
+                if (controller.isPlaying) {
+                    controller.pause()
+                }
+                return@withContext ActiveTrackPlaybackSnapshot(
+                    isActiveTrack = true,
+                    positionMs = fallbackPos,
+                    wasPlaying = fallbackPlaying,
+                )
+            }
+            val args = Bundle().apply { putLong(PlaybackService.EXTRA_TRACK_ID, trackId) }
+            val result = awaitCustomCommand(controller, command, args)
+            val posMs = result?.extras?.getLong(PlaybackService.EXTRA_POSITION_MS, fallbackPos) ?: fallbackPos
+            val wasPlaying = result?.extras?.getBoolean(PlaybackService.EXTRA_WAS_PLAYING, fallbackPlaying) ?: fallbackPlaying
+            ActiveTrackPlaybackSnapshot(
+                isActiveTrack = true,
+                positionMs = posMs.coerceAtLeast(0L),
+                wasPlaying = wasPlaying,
+            )
+        }
+
+    override suspend fun reloadTrackAfterFileEdit(
+        trackId: Long,
+        displayTitle: String,
+        fontKey: String?,
+        contentUri: String,
+        dateModifiedSec: Long,
+        positionMs: Long,
+        wasPlaying: Boolean,
+    ) {
+        withContext(Dispatchers.Main.immediate) {
+            if (reloadingTrackId == trackId) {
+                reloadingTrackId = null
+            }
+            val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedTitle = displayTitle.trim()
+            val safePosMs = positionMs.coerceAtLeast(0L)
+
+            _uiState.update { state ->
+                val updatedCurrent = state.currentTrack?.let { current ->
+                    if (current.id == trackId) {
+                        current.copy(
+                            title = normalizedTitle.ifBlank { current.title },
+                            originalTitle = normalizedTitle.ifBlank { current.originalTitle.ifBlank { current.title } },
+                            fontKey = normalizedFontKey,
+                            contentUri = contentUri.ifBlank { current.contentUri },
+                            dateModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else current.dateModifiedSec,
+                        )
+                    } else {
+                        current
+                    }
+                }
+                val updatedQueue = if (state.queue.any { it.id == trackId }) {
+                    state.queue.map { item ->
+                        if (item.id == trackId) {
+                            item.copy(
+                                title = normalizedTitle.ifBlank { item.title },
+                                originalTitle = normalizedTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
+                                fontKey = normalizedFontKey,
+                                contentUri = contentUri.ifBlank { item.contentUri },
+                                dateModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else item.dateModifiedSec,
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                } else {
+                    state.queue
+                }
+                val isCurrent = state.currentTrack?.id == trackId
+                state.copy(
+                    currentTrack = updatedCurrent,
+                    queue = updatedQueue,
+                    positionMs = if (isCurrent) safePosMs else state.positionMs,
+                    isPlaying = if (isCurrent) wasPlaying else state.isPlaying,
+                    errorMessage = null,
+                    errorCode = null,
+                )
+            }
+
+            val updatedCurrentTrack = _uiState.value.currentTrack
+            if (updatedCurrentTrack?.id == trackId) {
+                val updatedQueueSnapshot = _uiState.value.queue
+                controllerScope.launch(ioDispatcher) {
+                    runCatching {
+                        playbackSessionStore.saveSession(
+                            track = updatedCurrentTrack,
+                            positionMs = safePosMs,
+                            queue = updatedQueueSnapshot,
+                        )
+                    }
+                }
+            }
+
+            val controller = mediaController
+            if (controller != null && controller.isConnected && normalizedTitle.isNotEmpty()) {
+                val cmd = SessionCommand(PlaybackService.COMMAND_RELOAD_TRACK_AFTER_FILE_EDIT, Bundle.EMPTY)
+                if (controller.isSessionCommandAvailable(cmd)) {
+                    val args = Bundle().apply {
+                        putLong(PlaybackService.EXTRA_TRACK_ID, trackId)
+                        putString(PlaybackService.EXTRA_TRACK_TITLE, normalizedTitle)
+                        putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
+                        putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
+                        putLong(PlaybackService.EXTRA_POSITION_MS, safePosMs)
+                        putBoolean(PlaybackService.EXTRA_WAS_PLAYING, wasPlaying)
+                    }
+                    awaitCustomCommand(controller, cmd, args)
+                    syncFromController()
+                    updatePositionTicker()
+                } else {
+                    updateTrackMetadata(trackId = trackId, displayTitle = normalizedTitle, fontKey = normalizedFontKey)
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitCustomCommand(
+        controller: MediaController,
+        command: SessionCommand,
+        args: Bundle,
+    ): SessionResult? = suspendCancellableCoroutine { continuation ->
+        val future = controller.sendCustomCommand(command, args)
+        future.addListener(
+            {
+                val result = runCatching { future.get() }.getOrNull()
+                if (continuation.isActive) {
+                    continuation.resume(result)
+                }
+            },
+            ContextCompat.getMainExecutor(context),
+        )
     }
 
     override fun removeQueueItem(index: Int) {
@@ -1368,13 +1769,27 @@ class Media3PlayerController private constructor(
             emptyList()
         }
 
+        val isReloadingActive = reloadingTrackId != null && reloadingTrackId == resolvedTrack?.id
+        val isInAutoTransitionGap = !controller.isPlaying &&
+            isAutoTransitionGapActive(controller) &&
+            controller.playbackState != Player.STATE_ENDED &&
+            controller.playbackState != Player.STATE_IDLE &&
+            resolvedTrack?.id == existingState.currentTrack?.id
         _uiState.update { state ->
             state.copy(
                 currentTrack = resolvedTrack,
                 queue = if (state.queue.isEmpty() && currentQueue.isNotEmpty()) currentQueue else state.queue,
-                isPlaying = controller.isPlaying,
-                isBuffering = controller.playbackState == Player.STATE_BUFFERING,
-                positionMs = resolvedPositionMs,
+                isPlaying = when {
+                    isReloadingActive -> state.isPlaying
+                    isInAutoTransitionGap -> true
+                    else -> controller.isPlaying
+                },
+                isBuffering = if (isReloadingActive || isInAutoTransitionGap) {
+                    false
+                } else {
+                    controller.playbackState == Player.STATE_BUFFERING
+                },
+                positionMs = if (isReloadingActive) state.positionMs else resolvedPositionMs,
                 durationMs = durationMs,
                 playbackSpeed = PlaybackTuningMath.normalizePlaybackSpeed(
                     controller.playbackParameters.speed,
@@ -1387,6 +1802,14 @@ class Media3PlayerController private constructor(
                 errorCode = state.errorCode,
             )
         }
+    }
+
+    private fun isAutoTransitionGapActive(controller: MediaController): Boolean {
+        val extrasPending = controller.sessionExtras.getBoolean(
+            PlaybackService.EXTRA_AUTO_TRANSITION_GAP_PENDING,
+            false,
+        )
+        return extrasPending || isAutoTransitionGapObserved
     }
 
     private fun updatePositionTicker() {

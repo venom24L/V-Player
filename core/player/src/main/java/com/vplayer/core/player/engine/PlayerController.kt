@@ -2,6 +2,7 @@ package com.vplayer.core.player.engine
 
 import androidx.media3.common.Player
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.PlaybackSource
 import com.vplayer.core.player.model.PlayerUiState
 import com.vplayer.core.player.model.RepeatModeState
 import kotlinx.coroutines.flow.StateFlow
@@ -13,7 +14,11 @@ import kotlinx.coroutines.flow.StateFlow
 interface PlayerController {
     val uiState: StateFlow<PlayerUiState>
 
-    fun playTrack(track: MediaTrack, queue: List<MediaTrack> = listOf(track))
+    fun playTrack(
+        track: MediaTrack,
+        queue: List<MediaTrack> = listOf(track),
+        source: PlaybackSource = PlaybackSource.UNKNOWN,
+    )
     fun togglePlayPause()
     fun seekTo(positionMs: Long)
     fun seekForward() = seekForward15s()
@@ -57,5 +62,37 @@ interface PlayerController {
 
     fun clearError() {}
 
+    fun updateTrackMetadata(trackId: Long, displayTitle: String, fontKey: String?) {}
+
+    fun updateTrackAppearance(
+        trackId: Long,
+        displayTitle: String,
+        fontKey: String?,
+        coverPath: String?,
+        edgeSoftness: Float?,
+        clearCover: Boolean = false,
+    ) {
+        updateTrackMetadata(trackId = trackId, displayTitle = displayTitle, fontKey = fontKey)
+    }
+
+    suspend fun pauseAndPrepareForFileEdit(trackId: Long): ActiveTrackPlaybackSnapshot =
+        ActiveTrackPlaybackSnapshot(isActiveTrack = false)
+
+    suspend fun reloadTrackAfterFileEdit(
+        trackId: Long,
+        displayTitle: String,
+        fontKey: String?,
+        contentUri: String,
+        dateModifiedSec: Long,
+        positionMs: Long,
+        wasPlaying: Boolean,
+    ) {}
+
     fun release()
 }
+
+data class ActiveTrackPlaybackSnapshot(
+    val isActiveTrack: Boolean,
+    val positionMs: Long = 0L,
+    val wasPlaying: Boolean = false,
+)

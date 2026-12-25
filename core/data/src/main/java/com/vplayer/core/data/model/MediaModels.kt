@@ -72,6 +72,10 @@ data class MediaTrack(
     val trashExpiresAtMs: Long? = null,
     val lastPlayedAtMs: Long = 0L,
     val skipCount: Int = 0,
+    val originalTitle: String = "",
+    val fontKey: String? = null,
+    val coverPath: String? = null,
+    val edgeSoftness: Float? = null,
 )
 
 /**
@@ -112,3 +116,85 @@ sealed interface LibrarySyncResult {
     data object PermissionDenied : LibrarySyncResult
     data class Error(val message: String, val cause: Throwable? = null) : LibrarySyncResult
 }
+
+/**
+ * Explicit origin of a playback request passed from UI/controller layers.
+ * Manual play stats only count [LIBRARY], [SEARCH], and [PLAYLIST] starts (plus completed
+ * user-defined repeats). Never inferred from `onMediaItemTransition`.
+ */
+enum class PlaybackSource(val isManualCountEligible: Boolean) {
+    LIBRARY(true),
+    SEARCH(true),
+    PLAYLIST(true),
+    PLAY_ALL(false),
+    SHUFFLE(false),
+    QUEUE(false),
+    AUTO_NEXT(false),
+    REPEAT_ALL(false),
+    NEXT_BUTTON(false),
+    PREVIOUS_BUTTON(false),
+    NOTIFICATION(false),
+    HEADSET(false),
+    WIDGET(false),
+    RESTORE(false),
+    UNKNOWN(false),
+    ;
+
+    /**
+     * Explicit user taps on a specific track resume from its manually saved bookmark;
+     * automatic/shuffle/repeat/transport transitions always start from zero.
+     */
+    val isManualResumeEligible: Boolean
+        get() = when (this) {
+            LIBRARY,
+            SEARCH,
+            PLAYLIST,
+            QUEUE,
+            -> true
+            else -> false
+        }
+}
+
+/**
+ * Domain model for manual play statistics stored in `track_stats`.
+ */
+data class TrackStats(
+    val trackId: Long,
+    val fingerprint: String,
+    val manualPlayCount: Int = 0,
+    val lastManualPlayedAt: Long = 0L,
+    val hasLyrics: Boolean = false,
+)
+
+/**
+ * Domain model for per-track user visual/title overrides stored in `track_overrides`.
+ */
+data class TrackOverride(
+    val trackId: Long,
+    val fingerprint: String,
+    val customTitle: String? = null,
+    val fontKey: String? = null,
+    val coverPath: String? = null,
+    val edgeSoftness: Float? = null,
+)
+
+/**
+ * Domain model for saved playback position bookmarks stored in `bookmarks`.
+ */
+data class TrackBookmark(
+    val id: Long = 0L,
+    val trackId: Long,
+    val fingerprint: String,
+    val positionMs: Long,
+)
+
+/**
+ * Domain model pairing a visible [MediaTrack] with its manual play statistics for the
+ * "Most Played" smart playlist.
+ */
+data class MostPlayedTrack(
+    val track: MediaTrack,
+    val manualPlayCount: Int,
+    val lastManualPlayedAt: Long,
+)
+

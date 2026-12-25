@@ -8,23 +8,28 @@ import org.junit.Test
 class PlaybackPoliciesTest {
 
     @Test
-    fun `short track at or under 5 minutes always starts from zero`() {
+    fun `audio auto resume is disabled for both short and long tracks`() {
         assertEquals(0L, PlaybackResumePolicy.resolveStartPosition(durationMs = 210_000L, lastPlayedPositionMs = 60_000L))
         assertEquals(0L, PlaybackResumePolicy.resolveStartPosition(durationMs = 300_000L, lastPlayedPositionMs = 120_000L))
+        assertEquals(0L, PlaybackResumePolicy.resolveStartPosition(durationMs = 600_000L, lastPlayedPositionMs = 125_000L))
     }
 
     @Test
-    fun `long track over 5 minutes resumes from saved position`() {
+    fun `manual bookmark resumes exact saved timestamp including inside final 30 seconds`() {
         val tenMinutes = 600_000L
-        assertEquals(125_000L, PlaybackResumePolicy.resolveStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 125_000L))
+        assertEquals(125_000L, PlaybackResumePolicy.resolveManualBookmarkStartPosition(tenMinutes, 125_000L))
+        assertEquals(585_000L, PlaybackResumePolicy.resolveManualBookmarkStartPosition(tenMinutes, 585_000L))
+        assertEquals(0L, PlaybackResumePolicy.resolveManualBookmarkStartPosition(tenMinutes, null))
+        assertEquals(0L, PlaybackResumePolicy.resolveManualBookmarkStartPosition(tenMinutes, 0L))
+        assertEquals(0L, PlaybackResumePolicy.resolveManualBookmarkStartPosition(tenMinutes, 600_000L))
     }
 
     @Test
-    fun `long track within final 30 seconds restarts from zero`() {
+    fun `video resume policy remains active and guards final 30 seconds`() {
         val tenMinutes = 600_000L
-        assertEquals(0L, PlaybackResumePolicy.resolveStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 570_000L))
-        assertEquals(0L, PlaybackResumePolicy.resolveStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 590_000L))
-        assertEquals(569_000L, PlaybackResumePolicy.resolveStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 569_000L))
+        assertEquals(125_000L, PlaybackResumePolicy.resolveVideoStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 125_000L))
+        assertEquals(0L, PlaybackResumePolicy.resolveVideoStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 570_000L))
+        assertEquals(569_000L, PlaybackResumePolicy.resolveVideoStartPosition(durationMs = tenMinutes, lastPlayedPositionMs = 569_000L))
     }
 
     @Test

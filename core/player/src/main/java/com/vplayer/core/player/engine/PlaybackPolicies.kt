@@ -4,20 +4,31 @@ import com.vplayer.core.player.model.RepeatModeState
 
 /**
  * Pure resume policy shared between [Media3PlayerController] and [com.vplayer.core.player.service.PlaybackService].
- * - Tracks longer than 5 minutes resume from lastPlayedPosition automatically.
- * - Tracks shorter than or equal to 5 minutes always start from 0.
- * - If saved position is within the final 30 seconds of the track, restart from 0.
+ * - Audio tracks no longer auto-save or auto-resume from `lastPlayedPosition`.
+ * - Audio tracks resume ONLY from an explicitly saved manual bookmark when opened manually.
+ * - Video resume policy remains separate via [resolveVideoStartPosition].
  */
 object PlaybackResumePolicy {
     const val LONG_TRACK_THRESHOLD_MS: Long = 5L * 60L * 1000L // 5 minutes
     const val END_GUARD_THRESHOLD_MS: Long = 30L * 1000L       // last 30 seconds
 
-    fun resolveStartPosition(durationMs: Long, lastPlayedPositionMs: Long): Long {
-        if (durationMs <= LONG_TRACK_THRESHOLD_MS) return 0L
-        if (lastPlayedPositionMs <= 0L) return 0L
-        if (lastPlayedPositionMs >= durationMs) return 0L
-        val remainingMs = durationMs - lastPlayedPositionMs
-        return if (remainingMs <= END_GUARD_THRESHOLD_MS) 0L else lastPlayedPositionMs
+    /**
+     * Automatic audio resume is disabled in favor of manual bookmarks.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun resolveStartPosition(durationMs: Long, lastPlayedPositionMs: Long): Long = 0L
+
+    /**
+     * Resolves the start position for a manually opened audio track from its saved bookmark.
+     * Preserves the exact saved timestamp (including near the end) and never alters it automatically.
+     */
+    fun resolveManualBookmarkStartPosition(
+        durationMs: Long,
+        savedBookmarkPositionMs: Long?,
+    ): Long {
+        if (savedBookmarkPositionMs == null || savedBookmarkPositionMs <= 0L) return 0L
+        if (durationMs > 0L && savedBookmarkPositionMs >= durationMs) return 0L
+        return savedBookmarkPositionMs
     }
 
     /**

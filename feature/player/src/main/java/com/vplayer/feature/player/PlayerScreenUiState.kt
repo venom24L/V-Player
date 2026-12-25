@@ -18,4 +18,5 @@ data class PlayerScreenUiState(
     val isLyricsLoading: Boolean = false,
     val lyricsErrorMessage: String? = null,
     val isHalftoneEnabled: Boolean = true,
+    val savedBookmarkPositionMs: Long? = null,
 )

@@ -489,7 +489,7 @@ internal fun CollectionDetailContent(
 }
 
 @Composable
-private fun CollectionActionPill(
+internal fun CollectionActionPill(
     label: String,
     painter: Painter,
     isPrimary: Boolean,

@@ -8,19 +8,31 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.local.db.BookmarkDao
+import com.vplayer.core.data.local.db.BookmarkEntity
 import com.vplayer.core.data.local.db.HiddenTrackKey
 import com.vplayer.core.data.local.db.PlaylistDao
 import com.vplayer.core.data.local.db.PlaylistEntity
 import com.vplayer.core.data.local.db.PlaylistTrackCrossRef
 import com.vplayer.core.data.local.db.TrackDao
 import com.vplayer.core.data.local.db.TrackEntity
+import com.vplayer.core.data.local.db.TrackFingerprint
 import com.vplayer.core.data.local.db.TrackLyricsDao
 import com.vplayer.core.data.local.db.TrackLyricsEntity
+import com.vplayer.core.data.local.db.TrackOverrideDao
+import com.vplayer.core.data.local.db.TrackOverrideEntity
+import com.vplayer.core.data.local.db.TrackStatsDao
 import com.vplayer.core.data.local.db.toDomain
+import com.vplayer.core.data.local.db.toDomainWithOverride
+import com.vplayer.core.data.local.mediastore.AudioFileEditFailureKind
+import com.vplayer.core.data.local.mediastore.AudioFileTitleUpdater
+import com.vplayer.core.data.local.mediastore.AudioFileUpdateResult
 import com.vplayer.core.data.local.mediastore.AudioScanner
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.local.mediastore.IncrementalAudioScanResult
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.local.mediastore.SafScanResult
+import com.vplayer.core.data.local.mediastore.TrackCoverStorage
 import com.vplayer.core.data.local.mediastore.TrashedAudioScanResult
 import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaFolder
@@ -33,11 +45,19 @@ import com.vplayer.core.data.model.TrackSortBy
 import com.vplayer.core.data.model.TrackSortOption
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+
+sealed interface TrackCoverAction {
+    data object Keep : TrackCoverAction
+    data class ReplaceWithUri(val uriString: String) : TrackCoverAction
+    data object Remove : TrackCoverAction
+}
 
 /**
  * Abstraction layer shielding UI/ViewModels from MediaStore and Room implementation details.
@@ -154,6 +174,84 @@ interface MediaLibraryRepository {
     suspend fun getTrackLyrics(trackId: Long): String? = null
     suspend fun saveTrackLyrics(trackId: Long, content: String) {}
     suspend fun deleteTrackLyrics(trackId: Long) {}
+
+    // Track stats (manual play counts, last manual played, hasLyrics) — query limit 100, never pruned
+    fun observeTrackStats(trackId: Long): Flow<com.vplayer.core.data.model.TrackStats?> =
+        kotlinx.coroutines.flow.flowOf(null)
+    suspend fun getTrackStats(trackId: Long): com.vplayer.core.data.model.TrackStats? = null
+    fun observeTopTrackStats(limit: Int = 100): Flow<List<com.vplayer.core.data.model.TrackStats>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+    fun observeTopManualPlayedTracks(
+        limit: Int = 100,
+        mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MediaTrack>> = kotlinx.coroutines.flow.flowOf(emptyList())
+    fun observeMostPlayedWithCounts(
+        limit: Int = 100,
+        mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<com.vplayer.core.data.model.MostPlayedTrack>> = kotlinx.coroutines.flow.flowOf(emptyList())
+    fun observeTracksWithLyrics(
+        mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MediaTrack>> = kotlinx.coroutines.flow.flowOf(emptyList())
+    fun observeRecentlyPlayedTracks(
+        limit: Int = 100,
+        mediaType: MediaType = MediaType.AUDIO,
+        includeShortAudio: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<com.vplayer.core.data.model.MostPlayedTrack>> = kotlinx.coroutines.flow.flowOf(emptyList())
+    suspend fun scanLibraryLyrics(
+        safFolderUris: Set<String> = emptySet(),
+    ): com.vplayer.core.data.local.lyrics.LyricsScanSummary =
+        com.vplayer.core.data.local.lyrics.LyricsScanSummary(0, 0, 0, 0)
+    suspend fun markTrackHasLyrics(
+        trackId: Long,
+        hasLyrics: Boolean,
+        lyricsDismissed: Boolean? = null,
+    ) {}
+    suspend fun recordManualPlay(trackId: Long, playedAtMs: Long = System.currentTimeMillis()) {}
+
+    // Track overrides (customTitle, fontKey, coverPath, edgeSoftness)
+    fun observeAllTrackOverrides(): Flow<Map<Long, com.vplayer.core.data.model.TrackOverride>> =
+        kotlinx.coroutines.flow.flowOf(emptyMap())
+    fun observeTrackOverride(trackId: Long): Flow<com.vplayer.core.data.model.TrackOverride?> =
+        kotlinx.coroutines.flow.flowOf(null)
+    suspend fun getTrackOverride(trackId: Long): com.vplayer.core.data.model.TrackOverride? = null
+    suspend fun saveTrackOverride(override: com.vplayer.core.data.model.TrackOverride) {}
+    suspend fun updateTrackTitleAndFont(trackId: Long, customTitle: String?, fontKey: String?) {}
+    suspend fun updateTrackVisualOverride(
+        trackId: Long,
+        customTitle: String?,
+        fontKey: String?,
+        coverAction: TrackCoverAction = TrackCoverAction.Keep,
+        edgeSoftness: Float? = null,
+    ): com.vplayer.core.data.model.TrackOverride? = null
+    suspend fun resetTrackTitleAndFont(trackId: Long) {}
+    suspend fun deleteTrackOverride(trackId: Long) {}
+    suspend fun applyTrackTitleToFile(
+        track: MediaTrack,
+        newTitle: String,
+        fontKey: String?,
+        beforeReplaceOriginal: suspend () -> Unit = {},
+        onRollbackAfterPrepare: suspend () -> Unit = {},
+    ): AudioFileUpdateResult = AudioFileUpdateResult.Failure(
+        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+        message = "File editing not available",
+    )
+
+    // Bookmarks
+    fun observeBookmarks(trackId: Long): Flow<List<com.vplayer.core.data.model.TrackBookmark>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+    suspend fun getBookmarks(trackId: Long): List<com.vplayer.core.data.model.TrackBookmark> = emptyList()
+    suspend fun addBookmark(trackId: Long, positionMs: Long): Long = -1L
+    suspend fun saveTrackBookmark(trackId: Long, positionMs: Long): Long = -1L
+    suspend fun clearTrackBookmarks(trackId: Long) {}
+    suspend fun deleteBookmark(bookmarkId: Long) {}
+    suspend fun deleteBookmarkAt(trackId: Long, positionMs: Long) {}
 }
 
 @Singleton
@@ -162,11 +260,42 @@ class LocalMediaLibraryRepository @Inject constructor(
     private val trackDao: TrackDao,
     private val playlistDao: PlaylistDao,
     private val trackLyricsDao: TrackLyricsDao,
+    private val trackStatsDao: TrackStatsDao,
+    private val trackOverrideDao: TrackOverrideDao,
+    private val bookmarkDao: BookmarkDao,
     private val audioScanner: AudioScanner,
     private val safHiddenAudioScanner: SafHiddenAudioScanner,
     private val contentResolver: ContentResolver,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val audioFileTitleUpdater: AudioFileTitleUpdater?,
 ) : MediaLibraryRepository {
+
+    constructor(
+        context: Context,
+        trackDao: TrackDao,
+        playlistDao: PlaylistDao,
+        trackLyricsDao: TrackLyricsDao,
+        trackStatsDao: TrackStatsDao,
+        trackOverrideDao: TrackOverrideDao,
+        bookmarkDao: BookmarkDao,
+        audioScanner: AudioScanner,
+        safHiddenAudioScanner: SafHiddenAudioScanner,
+        contentResolver: ContentResolver,
+        ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        context = context,
+        trackDao = trackDao,
+        playlistDao = playlistDao,
+        trackLyricsDao = trackLyricsDao,
+        trackStatsDao = trackStatsDao,
+        trackOverrideDao = trackOverrideDao,
+        bookmarkDao = bookmarkDao,
+        audioScanner = audioScanner,
+        safHiddenAudioScanner = safHiddenAudioScanner,
+        contentResolver = contentResolver,
+        ioDispatcher = ioDispatcher,
+        audioFileTitleUpdater = null,
+    )
 
     override fun observeAudioTracks(
         sortOption: TrackSortOption,
@@ -200,7 +329,20 @@ class LocalMediaLibraryRepository @Inject constructor(
             }
         }
         return source
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
+            .let { flow ->
+                if (sortOption.sortBy == TrackSortBy.NAME) {
+                    flow.map { list ->
+                        if (sortOption.direction == SortDirection.ASC) {
+                            list.sortedBy { it.title.lowercase() }
+                        } else {
+                            list.sortedByDescending { it.title.lowercase() }
+                        }
+                    }
+                } else {
+                    flow
+                }
+            }
             .flowOn(ioDispatcher)
     }
 
@@ -225,7 +367,7 @@ class LocalMediaLibraryRepository @Inject constructor(
             includeShort = includeShortAudio,
             includeSystemHidden = includeSystemHidden,
         )
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override fun observeTracksGroupedByFolder(
@@ -234,8 +376,8 @@ class LocalMediaLibraryRepository @Inject constructor(
         includeSystemHidden: Boolean,
     ): Flow<Map<MediaFolder, List<MediaTrack>>> =
         trackDao.observeTracksByNameAsc(mediaType.name, includeShortAudio, includeSystemHidden)
-            .map { entities ->
-                val domainTracks = entities.map { it.toDomain() }
+            .withOverrides()
+            .map { domainTracks ->
                 domainTracks
                     .groupBy { it.folderPath to it.folderName }
                     .entries
@@ -257,7 +399,7 @@ class LocalMediaLibraryRepository @Inject constructor(
         includeSystemHidden: Boolean,
     ): Flow<List<MediaTrack>> =
         trackDao.observeFavoriteTracks(mediaType.name, includeShortAudio, includeSystemHidden)
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override fun observeIsTrackFavorite(trackId: Long): Flow<Boolean> =
@@ -277,7 +419,7 @@ class LocalMediaLibraryRepository @Inject constructor(
             includeShort = includeShortAudio,
             includeSystemHidden = includeSystemHidden,
         )
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override fun observeRecentlyAddedTracks(
@@ -292,7 +434,7 @@ class LocalMediaLibraryRepository @Inject constructor(
             includeShort = includeShortAudio,
             includeSystemHidden = includeSystemHidden,
         )
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override fun searchTracks(
@@ -304,7 +446,8 @@ class LocalMediaLibraryRepository @Inject constructor(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             return trackDao.observeTracksByNameAsc(mediaType.name, includeShortAudio, includeSystemHidden)
-                .map { entities -> entities.map { it.toDomain() } }
+                .withOverrides()
+                .map { list -> list.sortedBy { it.title.lowercase() } }
                 .flowOn(ioDispatcher)
         }
         val escaped = escapeLikeQuery(trimmed)
@@ -314,13 +457,13 @@ class LocalMediaLibraryRepository @Inject constructor(
             includeShort = includeShortAudio,
             includeSystemHidden = includeSystemHidden,
         )
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
     }
 
     override fun observeHiddenTracks(mediaType: MediaType): Flow<List<MediaTrack>> =
         trackDao.observeHiddenTracks(mediaType.name)
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override suspend fun setTrackHidden(trackId: Long, isHidden: Boolean) = withContext(ioDispatcher) {
@@ -335,7 +478,7 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     override fun observeTrashedTracks(mediaType: MediaType): Flow<List<MediaTrack>> =
         trackDao.observeTrashedTracks(mediaType.name)
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override suspend fun markTrackTrashed(
@@ -490,6 +633,8 @@ class LocalMediaLibraryRepository @Inject constructor(
                                 updatedTracks = scanResult.updatedTracks,
                                 deletedIds = safeDeletedIds,
                             )
+                            relinkUserDataForTracks(scanResult.newTracks)
+                            relinkUserDataForTracks(scanResult.updatedTracks)
                         }
                         if (scannedTrashedTracks.isNotEmpty()) {
                             trackDao.reconcileTrashedTracks(scannedTrashedTracks)
@@ -572,6 +717,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                                 scannedTracks = scanResult.tracks,
                                 source = MediaTrackSource.SAF_HIDDEN.name,
                             )
+                            relinkUserDataForTracks(scanResult.tracks)
                             LibrarySyncResult.Success(syncedTrackCount = scanResult.tracks.size)
                         }
                     } catch (throwable: Throwable) {
@@ -771,7 +917,7 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     override fun observePlaylistTracks(playlistId: Long): Flow<List<MediaTrack>> =
         playlistDao.observeTracksInPlaylist(playlistId)
-            .map { entities -> entities.map { it.toDomain() } }
+            .withOverrides()
             .flowOn(ioDispatcher)
 
     override suspend fun deletePlaylist(playlistId: Long) = withContext(ioDispatcher) {
@@ -820,8 +966,9 @@ class LocalMediaLibraryRepository @Inject constructor(
             if (trackIds.isEmpty()) return@withContext emptyList()
             val byId = HashMap<Long, MediaTrack>(trackIds.size)
             trackIds.distinct().chunked(900).forEach { chunk ->
+                val overridesById = trackOverrideDao.getByTrackIds(chunk).associateBy { it.trackId }
                 trackDao.getTracksByIds(chunk).forEach { entity ->
-                    byId[entity.id] = entity.toDomain()
+                    byId[entity.id] = entity.toDomainWithOverride(overridesById[entity.id])
                 }
             }
             trackIds.mapNotNull { byId[it] }
@@ -834,24 +981,420 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     override suspend fun saveTrackLyrics(trackId: Long, content: String) =
         withContext(ioDispatcher) {
+            val cleaned = content.removePrefix("\uFEFF")
             trackLyricsDao.upsertLyrics(
                 TrackLyricsEntity(
                     trackId = trackId,
-                    content = content.removePrefix("\uFEFF"),
+                    content = cleaned,
                     updatedAtMs = System.currentTimeMillis(),
                 ),
+            )
+            val fingerprint = trackDao.getTrackById(trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+            trackStatsDao.setHasLyrics(
+                trackId = trackId,
+                fingerprint = fingerprint,
+                hasLyrics = cleaned.isNotBlank(),
+                lyricsDismissed = if (cleaned.isNotBlank()) false else null,
             )
         }
 
     override suspend fun deleteTrackLyrics(trackId: Long) =
         withContext(ioDispatcher) {
             trackLyricsDao.deleteLyrics(trackId)
+            val fingerprint = trackDao.getTrackById(trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+            trackStatsDao.setHasLyrics(
+                trackId = trackId,
+                fingerprint = fingerprint,
+                hasLyrics = false,
+                lyricsDismissed = true,
+            )
         }
+
+    override fun observeTrackStats(trackId: Long): Flow<com.vplayer.core.data.model.TrackStats?> =
+        trackStatsDao.observeByTrackId(trackId)
+            .map { it?.toDomain() }
+            .flowOn(ioDispatcher)
+
+    override suspend fun getTrackStats(trackId: Long): com.vplayer.core.data.model.TrackStats? =
+        withContext(ioDispatcher) {
+            trackStatsDao.getByTrackId(trackId)?.toDomain()
+        }
+
+    override fun observeTopTrackStats(limit: Int): Flow<List<com.vplayer.core.data.model.TrackStats>> =
+        trackStatsDao.observeTopStats(limit = limit.coerceAtLeast(1))
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(ioDispatcher)
+
+    override fun observeTopManualPlayedTracks(
+        limit: Int,
+        mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<MediaTrack>> =
+        trackStatsDao.observeTopManualPlayedTracks(
+            mediaType = mediaType.name,
+            limit = limit.coerceAtLeast(1),
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
+            .withOverrides()
+            .flowOn(ioDispatcher)
+
+    override fun observeMostPlayedWithCounts(
+        limit: Int,
+        mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<com.vplayer.core.data.model.MostPlayedTrack>> =
+        trackStatsDao.observeTopMostPlayedRows(
+            mediaType = mediaType.name,
+            limit = limit.coerceAtLeast(1),
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
+            .withMostPlayedOverrides()
+            .flowOn(ioDispatcher)
+
+    override fun observeTracksWithLyrics(
+        mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<MediaTrack>> =
+        trackStatsDao.observeTracksWithLyrics(
+            mediaType = mediaType.name,
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
+            .withOverrides()
+            .flowOn(ioDispatcher)
+
+    override fun observeRecentlyPlayedTracks(
+        limit: Int,
+        mediaType: MediaType,
+        includeShortAudio: Boolean,
+        includeSystemHidden: Boolean,
+    ): Flow<List<com.vplayer.core.data.model.MostPlayedTrack>> =
+        trackStatsDao.observeRecentlyPlayedRows(
+            mediaType = mediaType.name,
+            limit = limit.coerceAtLeast(1),
+            includeShort = includeShortAudio,
+            includeSystemHidden = includeSystemHidden,
+        )
+            .withMostPlayedOverrides()
+            .flowOn(ioDispatcher)
+
+    override suspend fun scanLibraryLyrics(
+        safFolderUris: Set<String>,
+    ): com.vplayer.core.data.local.lyrics.LyricsScanSummary =
+        com.vplayer.core.data.local.lyrics.LyricsLibraryScanner(
+            contentResolver = contentResolver,
+            trackDao = trackDao,
+            trackLyricsDao = trackLyricsDao,
+            trackStatsDao = trackStatsDao,
+            ioDispatcher = ioDispatcher,
+        ).scanIncremental(safFolderUris = safFolderUris)
+
+    override suspend fun markTrackHasLyrics(
+        trackId: Long,
+        hasLyrics: Boolean,
+        lyricsDismissed: Boolean?,
+    ) = withContext(ioDispatcher) {
+        val fingerprint = trackDao.getTrackById(trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+        trackStatsDao.setHasLyrics(
+            trackId = trackId,
+            fingerprint = fingerprint,
+            hasLyrics = hasLyrics,
+            lyricsDismissed = lyricsDismissed,
+        )
+    }
+
+    override suspend fun recordManualPlay(trackId: Long, playedAtMs: Long) =
+        withContext(ioDispatcher) {
+            val fingerprint = trackDao.getTrackById(trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+            trackStatsDao.recordManualPlay(
+                trackId = trackId,
+                fingerprint = fingerprint,
+                playedAtMs = playedAtMs,
+            )
+        }
+
+    override fun observeAllTrackOverrides(): Flow<Map<Long, com.vplayer.core.data.model.TrackOverride>> =
+        trackOverrideDao.observeAll()
+            .map { list -> list.associate { it.trackId to it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(ioDispatcher)
+
+    override fun observeTrackOverride(trackId: Long): Flow<com.vplayer.core.data.model.TrackOverride?> =
+        trackOverrideDao.observeByTrackId(trackId)
+            .map { it?.toDomain() }
+            .flowOn(ioDispatcher)
+
+    override suspend fun getTrackOverride(trackId: Long): com.vplayer.core.data.model.TrackOverride? =
+        withContext(ioDispatcher) {
+            trackOverrideDao.getByTrackId(trackId)?.toDomain()
+        }
+
+    override suspend fun saveTrackOverride(override: com.vplayer.core.data.model.TrackOverride) =
+        withContext(ioDispatcher) {
+            val resolvedFingerprint = override.fingerprint.ifBlank {
+                trackDao.getTrackById(override.trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+            }
+            trackOverrideDao.upsert(
+                TrackOverrideEntity(
+                    trackId = override.trackId,
+                    fingerprint = resolvedFingerprint,
+                    customTitle = override.customTitle,
+                    fontKey = override.fontKey,
+                    coverPath = override.coverPath,
+                    edgeSoftness = override.edgeSoftness,
+                ),
+            )
+        }
+
+    override suspend fun updateTrackTitleAndFont(
+        trackId: Long,
+        customTitle: String?,
+        fontKey: String?,
+    ) = withContext(ioDispatcher) {
+        val existing = trackOverrideDao.getByTrackId(trackId)
+        val trackEntity = trackDao.getTrackById(trackId)
+        val originalTitle = trackEntity?.title.orEmpty()
+        val normalizedTitle = customTitle
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && (originalTitle.isEmpty() || it != originalTitle) }
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+        val preservedCoverPath = existing?.coverPath
+        val preservedEdgeSoftness = existing?.edgeSoftness
+
+        if (
+            normalizedTitle == null &&
+            normalizedFontKey == null &&
+            preservedCoverPath.isNullOrBlank() &&
+            preservedEdgeSoftness == null
+        ) {
+            trackOverrideDao.deleteByTrackId(trackId)
+        } else {
+            val resolvedFingerprint = existing?.fingerprint?.ifBlank { null }
+                ?: trackEntity?.let(TrackFingerprint::fromTrack).orEmpty()
+            trackOverrideDao.upsert(
+                TrackOverrideEntity(
+                    trackId = trackId,
+                    fingerprint = resolvedFingerprint,
+                    customTitle = normalizedTitle,
+                    fontKey = normalizedFontKey,
+                    coverPath = preservedCoverPath,
+                    edgeSoftness = preservedEdgeSoftness,
+                ),
+            )
+        }
+    }
+
+    override suspend fun updateTrackVisualOverride(
+        trackId: Long,
+        customTitle: String?,
+        fontKey: String?,
+        coverAction: TrackCoverAction,
+        edgeSoftness: Float?,
+    ): com.vplayer.core.data.model.TrackOverride? = withContext(ioDispatcher) {
+        val existing = trackOverrideDao.getByTrackId(trackId)
+        val trackEntity = trackDao.getTrackById(trackId)
+        val originalTitle = trackEntity?.title.orEmpty()
+        val normalizedTitle = customTitle
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && (originalTitle.isEmpty() || it != originalTitle) }
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+
+        val resolvedCoverPath: String? = when (coverAction) {
+            TrackCoverAction.Keep -> existing?.coverPath?.trim()?.takeIf { it.isNotEmpty() }
+            TrackCoverAction.Remove -> null
+            is TrackCoverAction.ReplaceWithUri -> {
+                val parsedUri = runCatching { Uri.parse(coverAction.uriString) }.getOrNull()
+                val copiedPath = parsedUri?.let {
+                    TrackCoverStorage.copyAndDownscale(
+                        context = context,
+                        trackId = trackId,
+                        sourceUri = it,
+                    )
+                }
+                copiedPath ?: existing?.coverPath?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+
+        val resolvedEdgeSoftness: Float? = if (resolvedCoverPath.isNullOrBlank()) {
+            null
+        } else {
+            (edgeSoftness ?: existing?.edgeSoftness)?.coerceIn(0f, 1f)
+        }
+
+        val savedEntity: TrackOverrideEntity? = if (
+            normalizedTitle == null &&
+            normalizedFontKey == null &&
+            resolvedCoverPath == null &&
+            resolvedEdgeSoftness == null
+        ) {
+            trackOverrideDao.deleteByTrackId(trackId)
+            null
+        } else {
+            val resolvedFingerprint = existing?.fingerprint?.ifBlank { null }
+                ?: trackEntity?.let(TrackFingerprint::fromTrack).orEmpty()
+            val entity = TrackOverrideEntity(
+                trackId = trackId,
+                fingerprint = resolvedFingerprint,
+                customTitle = normalizedTitle,
+                fontKey = normalizedFontKey,
+                coverPath = resolvedCoverPath,
+                edgeSoftness = resolvedEdgeSoftness,
+            )
+            trackOverrideDao.upsert(entity)
+            entity
+        }
+
+        if (coverAction != TrackCoverAction.Keep) {
+            val referenced = trackOverrideDao.getAllCoverPaths().toSet()
+            TrackCoverStorage.deleteUnusedCoverFiles(context = context, referencedPaths = referenced)
+        }
+
+        savedEntity?.toDomain()
+    }
+
+    override suspend fun resetTrackTitleAndFont(trackId: Long) =
+        updateTrackTitleAndFont(trackId = trackId, customTitle = null, fontKey = null)
+
+    override suspend fun deleteTrackOverride(trackId: Long) =
+        withContext(ioDispatcher) {
+            trackOverrideDao.deleteByTrackId(trackId)
+            val referenced = trackOverrideDao.getAllCoverPaths().toSet()
+            TrackCoverStorage.deleteUnusedCoverFiles(context = context, referencedPaths = referenced)
+            Unit
+        }
+
+    override suspend fun applyTrackTitleToFile(
+        track: MediaTrack,
+        newTitle: String,
+        fontKey: String?,
+        beforeReplaceOriginal: suspend () -> Unit,
+        onRollbackAfterPrepare: suspend () -> Unit,
+    ): AudioFileUpdateResult = withContext(ioDispatcher) {
+        val updater = audioFileTitleUpdater
+            ?: return@withContext AudioFileUpdateResult.Failure(
+                kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                message = "AudioFileTitleUpdater unavailable",
+            )
+        val result = updater.updateTitleAndFileName(
+            track = track,
+            requestedTitle = newTitle,
+            beforeReplaceOriginal = beforeReplaceOriginal,
+            onRollbackAfterPrepare = onRollbackAfterPrepare,
+        )
+        if (result is AudioFileUpdateResult.Success) {
+            val newArtUri = if (track.mediaType == MediaType.AUDIO) {
+                EmbeddedTrackArtwork.buildUri(
+                    trackId = track.id,
+                    dateModifiedSec = result.newDateModifiedSec,
+                    contentUri = result.newContentUri,
+                )
+            } else {
+                track.albumArtUri
+            }
+            trackDao.applyTrackFileRenameAndMetadataUpdate(
+                trackId = track.id,
+                newTitle = result.newTitle,
+                newFileName = result.newFileName,
+                newSizeBytes = result.newSizeBytes,
+                newDateModifiedSec = result.newDateModifiedSec,
+                newUri = result.newContentUri,
+                newAlbumArtUri = newArtUri,
+                fontKey = fontKey,
+                durationFallbackMs = track.durationMs,
+            )
+        }
+        result
+    }
+
+    override fun observeBookmarks(trackId: Long): Flow<List<com.vplayer.core.data.model.TrackBookmark>> =
+        bookmarkDao.observeByTrackId(trackId)
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(ioDispatcher)
+
+    override suspend fun getBookmarks(trackId: Long): List<com.vplayer.core.data.model.TrackBookmark> =
+        withContext(ioDispatcher) {
+            bookmarkDao.getByTrackId(trackId).map { it.toDomain() }
+        }
+
+    override suspend fun addBookmark(trackId: Long, positionMs: Long): Long =
+        withContext(ioDispatcher) {
+            val fingerprint = trackDao.getTrackById(trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+            bookmarkDao.insert(
+                BookmarkEntity(
+                    trackId = trackId,
+                    fingerprint = fingerprint,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                ),
+            )
+        }
+
+    override suspend fun saveTrackBookmark(trackId: Long, positionMs: Long): Long =
+        withContext(ioDispatcher) {
+            val fingerprint = trackDao.getTrackById(trackId)?.let(TrackFingerprint::fromTrack).orEmpty()
+            bookmarkDao.replaceTrackBookmark(
+                trackId = trackId,
+                fingerprint = fingerprint,
+                positionMs = positionMs.coerceAtLeast(0L),
+            )
+        }
+
+    override suspend fun clearTrackBookmarks(trackId: Long) =
+        withContext(ioDispatcher) {
+            bookmarkDao.deleteAllByTrackId(trackId)
+        }
+
+    override suspend fun deleteBookmark(bookmarkId: Long) =
+        withContext(ioDispatcher) {
+            bookmarkDao.deleteById(bookmarkId)
+        }
+
+    override suspend fun deleteBookmarkAt(trackId: Long, positionMs: Long) =
+        withContext(ioDispatcher) {
+            bookmarkDao.deleteByTrackAndPosition(trackId, positionMs.coerceAtLeast(0L))
+        }
+
+    private suspend fun relinkUserDataForTracks(tracks: List<TrackEntity>) {
+        for (track in tracks) {
+            val fp = TrackFingerprint.fromTrack(track)
+            if (fp.isBlank()) continue
+            trackStatsDao.relinkOrphanedByFingerprint(track.id, fp)
+            trackOverrideDao.relinkOrphanedByFingerprint(track.id, fp)
+            bookmarkDao.relinkOrphanedByFingerprint(track.id, fp)
+        }
+    }
 
     /**
      * Escapes SQLite LIKE wildcard characters so user input containing '%', '_', or '\'
      * behaves as literal text matching without unexpected broadening or errors.
      */
+    private val allOverrideEntitiesByTrackId: Flow<Map<Long, TrackOverrideEntity>> =
+        trackOverrideDao.observeAll()
+            .map { rows -> rows.associateBy { it.trackId } }
+            .distinctUntilChanged()
+
+    private fun Flow<List<TrackEntity>>.withOverrides(): Flow<List<MediaTrack>> =
+        combine(this, allOverrideEntitiesByTrackId) { entities, overrides ->
+            if (overrides.isEmpty()) {
+                entities.map { it.toDomain() }
+            } else {
+                entities.map { it.toDomainWithOverride(overrides[it.id]) }
+            }
+        }
+
+    private fun Flow<List<com.vplayer.core.data.local.db.MostPlayedTrackRow>>.withMostPlayedOverrides(): Flow<List<com.vplayer.core.data.model.MostPlayedTrack>> =
+        combine(this, allOverrideEntitiesByTrackId) { rows, overrides ->
+            if (overrides.isEmpty()) {
+                rows.map { it.toDomain() }
+            } else {
+                rows.map { it.toDomainWithOverride(overrides[it.track.id]) }
+            }
+        }
+
     private fun escapeLikeQuery(raw: String): String =
         raw
             .replace("\\", "\\\\")

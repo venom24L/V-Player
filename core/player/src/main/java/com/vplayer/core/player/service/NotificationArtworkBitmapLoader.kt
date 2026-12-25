@@ -14,6 +14,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
+import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
@@ -40,6 +41,7 @@ class NotificationArtworkBitmapLoader internal constructor(
     private val managedExecutor: ExecutorService?,
     private val artworkLoader: (EmbeddedTrackArtwork.ArtRequest, Int) -> Bitmap?,
     private val bytesDecoder: (ByteArray, Int) -> Bitmap?,
+    private val fileDecoder: (String, Int) -> Bitmap?,
     private val fallbackBitmapProvider: () -> Bitmap,
     private val removeQueuedTask: (Runnable) -> Unit = {},
 ) : BitmapLoader {
@@ -68,6 +70,7 @@ class NotificationArtworkBitmapLoader internal constructor(
             EmbeddedTrackArtwork.loadBitmap(context, request, targetPx)
         },
         bytesDecoder = ::decodeDownsampledBytes,
+        fileDecoder = ::decodeDownsampledFile,
         fallbackBitmapProvider = {
             DefaultVinylArtwork.getOrCreateNotificationBitmap(
                 context = context,
@@ -113,6 +116,14 @@ class NotificationArtworkBitmapLoader internal constructor(
     }
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        val customFile = parseCustomCoverFile(uri)
+        if (customFile != null) {
+            val cacheKey = "file:${customFile.absolutePath}:${customFile.lastModified()}"
+            return loadLatest(
+                cacheKey = cacheKey,
+                resolve = { fileDecoder(customFile.absolutePath, TARGET_ART_PX) },
+            )
+        }
         val raw = uri.toString()
         val embeddedRequest = EmbeddedTrackArtwork.parseUri(raw)
         if (embeddedRequest == null) {
@@ -126,6 +137,7 @@ class NotificationArtworkBitmapLoader internal constructor(
     }
 
     override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap> {
+        val customFile = parseCustomCoverFile(metadata.artworkUri)
         val artworkData = metadata.artworkData?.takeIf { it.isNotEmpty() }
         val extras = metadata.extras
         val trackId = extras?.getLong(PlaybackService.EXTRA_TRACK_ID, -1L) ?: -1L
@@ -142,19 +154,25 @@ class NotificationArtworkBitmapLoader internal constructor(
                 null
             }
 
-        if (artworkData == null && embeddedRequest == null) {
+        if (customFile == null && artworkData == null && embeddedRequest == null) {
             cancelActiveRequest()
             return Futures.immediateFuture(fallbackBitmapProvider())
         }
 
-        val cacheKey = embeddedRequest?.cacheKey
-            ?: "bytes:${artworkData.contentHashCode()}:${artworkData?.size ?: 0}"
+        val cacheKey = when {
+            customFile != null -> "file:${customFile.absolutePath}:${customFile.lastModified()}"
+            embeddedRequest != null -> embeddedRequest.cacheKey
+            else -> "bytes:${artworkData.contentHashCode()}:${artworkData?.size ?: 0}"
+        }
 
         return loadLatest(
             cacheKey = cacheKey,
             resolve = {
                 var bitmap: Bitmap? = null
-                if (artworkData != null) {
+                if (customFile != null) {
+                    bitmap = fileDecoder(customFile.absolutePath, TARGET_ART_PX)
+                }
+                if (bitmap == null && artworkData != null) {
                     bitmap = bytesDecoder(artworkData, TARGET_ART_PX)
                 }
                 if (bitmap == null && embeddedRequest != null) {
@@ -306,6 +324,7 @@ class NotificationArtworkBitmapLoader internal constructor(
             executor: Executor,
             artworkLoader: (EmbeddedTrackArtwork.ArtRequest, Int) -> Bitmap?,
             bytesDecoder: (ByteArray, Int) -> Bitmap? = ::decodeDownsampledBytes,
+            fileDecoder: (String, Int) -> Bitmap? = ::decodeDownsampledFile,
             fallbackBitmapProvider: () -> Bitmap,
             removeQueuedTask: (Runnable) -> Unit = {},
             managedExecutor: ExecutorService? = null,
@@ -316,6 +335,7 @@ class NotificationArtworkBitmapLoader internal constructor(
             managedExecutor = managedExecutor,
             artworkLoader = artworkLoader,
             bytesDecoder = bytesDecoder,
+            fileDecoder = fileDecoder,
             fallbackBitmapProvider = fallbackBitmapProvider,
             removeQueuedTask = removeQueuedTask,
         )
@@ -336,6 +356,39 @@ class NotificationArtworkBitmapLoader internal constructor(
             ).apply {
                 allowCoreThreadTimeOut(true)
             }
+        }
+
+        private fun parseCustomCoverFile(uri: Uri?): File? {
+            if (uri == null || uri.scheme != "file") return null
+            val path = uri.path?.takeIf { it.isNotBlank() } ?: return null
+            return File(path).takeIf { it.isFile && it.canRead() }
+        }
+
+        /**
+         * Decodes a sharp custom cover file for the system notification at <= [targetPx].
+         * Never applies edge softness or alpha feathering — notification layout stays crisp.
+         */
+        fun decodeDownsampledFile(path: String, targetPx: Int): Bitmap? {
+            val file = File(path)
+            if (!file.isFile || !file.canRead()) return null
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, targetPx)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = runCatching {
+                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            }.getOrNull() ?: return null
+            val maxDim = maxOf(decoded.width, decoded.height)
+            if (maxDim <= targetPx) return decoded
+            val ratio = targetPx.toFloat() / maxDim.toFloat()
+            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) decoded.recycle()
+            return scaled
         }
 
         fun decodeDownsampledBytes(data: ByteArray, targetPx: Int): Bitmap? {

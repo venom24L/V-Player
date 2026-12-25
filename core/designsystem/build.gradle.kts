@@ -31,5 +31,6 @@ dependencies {
   api(libs.androidx.compose.material.icons.core)
   api(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.activity.compose)
   debugImplementation(libs.androidx.compose.ui.tooling)
 }

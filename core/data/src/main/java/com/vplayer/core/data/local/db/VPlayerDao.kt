@@ -311,6 +311,123 @@ interface TrackDao {
         }
     }
 
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :newTitle,
+            fileName = :newFileName,
+            size = :newSizeBytes,
+            dateModified = :newDateModifiedSec,
+            uri = :newUri,
+            albumArtUri = :newAlbumArtUri
+        WHERE id = :trackId
+        """,
+    )
+    suspend fun updateTrackFileIdentity(
+        trackId: Long,
+        newTitle: String,
+        newFileName: String,
+        newSizeBytes: Long,
+        newDateModifiedSec: Long,
+        newUri: String,
+        newAlbumArtUri: String?,
+    )
+
+    @Query("UPDATE track_stats SET fingerprint = :fingerprint WHERE trackId = :trackId")
+    suspend fun updateStatsFingerprintByTrackId(trackId: Long, fingerprint: String)
+
+    @Query("UPDATE bookmarks SET fingerprint = :fingerprint WHERE trackId = :trackId")
+    suspend fun updateBookmarksFingerprintByTrackId(trackId: Long, fingerprint: String)
+
+    @Query("SELECT * FROM track_overrides WHERE trackId = :trackId LIMIT 1")
+    suspend fun getTrackOverrideByTrackId(trackId: Long): TrackOverrideEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackOverrideInternal(entry: TrackOverrideEntity)
+
+    @Query("DELETE FROM track_overrides WHERE trackId = :trackId")
+    suspend fun deleteTrackOverrideByTrackId(trackId: Long)
+
+    /**
+     * Atomically updates track file identity and re-computes `fingerprint` across `track_stats`,
+     * `track_overrides`, and `bookmarks`, strictly preserving play counts, custom covers, edge softness,
+     * bookmarks, lyrics, favorites, and playlist memberships.
+     */
+    @Transaction
+    suspend fun applyTrackFileRenameAndMetadataUpdate(
+        trackId: Long,
+        newTitle: String,
+        newFileName: String,
+        newSizeBytes: Long,
+        newDateModifiedSec: Long,
+        newUri: String,
+        newAlbumArtUri: String?,
+        fontKey: String?,
+        durationFallbackMs: Long = 0L,
+    ): String {
+        val existingTrack = getTrackById(trackId)
+        val durationMs = existingTrack?.duration ?: durationFallbackMs
+        val newFingerprint = TrackFingerprint.build(
+            sizeBytes = newSizeBytes,
+            durationMs = durationMs,
+            fileName = newFileName,
+            fallbackTitle = newTitle,
+        )
+
+        updateTrackFileIdentity(
+            trackId = trackId,
+            newTitle = newTitle,
+            newFileName = newFileName,
+            newSizeBytes = newSizeBytes,
+            newDateModifiedSec = newDateModifiedSec,
+            newUri = newUri,
+            newAlbumArtUri = newAlbumArtUri,
+        )
+
+        updateStatsFingerprintByTrackId(trackId = trackId, fingerprint = newFingerprint)
+        updateBookmarksFingerprintByTrackId(trackId = trackId, fingerprint = newFingerprint)
+
+        val existingOverride = getTrackOverrideByTrackId(trackId)
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+        val preservedCoverPath = existingOverride?.coverPath
+        val preservedEdgeSoftness = existingOverride?.edgeSoftness
+        if (
+            normalizedFontKey == null &&
+            preservedCoverPath.isNullOrBlank() &&
+            preservedEdgeSoftness == null
+        ) {
+            deleteTrackOverrideByTrackId(trackId)
+        } else {
+            upsertTrackOverrideInternal(
+                TrackOverrideEntity(
+                    trackId = trackId,
+                    fingerprint = newFingerprint,
+                    customTitle = null,
+                    fontKey = normalizedFontKey,
+                    coverPath = preservedCoverPath,
+                    edgeSoftness = preservedEdgeSoftness,
+                ),
+            )
+        }
+
+        if (existingTrack != null && existingTrack.isHidden) {
+            val oldKeys = HiddenTrackKey.candidateKeysForTrack(existingTrack)
+            if (oldKeys.isNotEmpty()) {
+                deleteHiddenTrackKeys(oldKeys.toList())
+            }
+            val updatedHiddenTrack = existingTrack.copy(
+                title = newTitle,
+                fileName = newFileName,
+                size = newSizeBytes,
+                dateModified = newDateModifiedSec,
+                uri = newUri,
+            )
+            upsertHiddenTrackKey(HiddenTrackKey.fromTrack(updatedHiddenTrack))
+        }
+
+        return newFingerprint
+    }
+
     // -------------------------------------------------------------------------
     // Recently Deleted (Trash) management — preserves favorites, playlists & counts
     // -------------------------------------------------------------------------
@@ -428,18 +545,20 @@ interface TrackDao {
 
     @Query(
         """
-        SELECT * FROM tracks
-        WHERE mediaType = :mediaType
-          AND isHidden = 0
-          AND isTrashed = 0
-          AND (:includeShort = 1 OR mediaType != 'AUDIO' OR duration >= 15000)
-          AND (:includeSystemHidden = 1 OR source != 'SAF_HIDDEN')
+        SELECT t.* FROM tracks t
+        LEFT JOIN track_overrides o ON t.id = o.trackId
+        WHERE t.mediaType = :mediaType
+          AND t.isHidden = 0
+          AND t.isTrashed = 0
+          AND (:includeShort = 1 OR t.mediaType != 'AUDIO' OR t.duration >= 15000)
+          AND (:includeSystemHidden = 1 OR t.source != 'SAF_HIDDEN')
           AND (
-            title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
-            OR artist LIKE '%' || :escapedQuery || '%' ESCAPE '\'
-            OR folderName LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+            t.title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+            OR COALESCE(o.customTitle, '') LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+            OR t.artist LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+            OR t.folderName LIKE '%' || :escapedQuery || '%' ESCAPE '\'
           )
-        ORDER BY title COLLATE NOCASE ASC
+        ORDER BY COALESCE(NULLIF(o.customTitle, ''), t.title) COLLATE NOCASE ASC
         """,
     )
     fun searchTracks(
@@ -765,4 +884,349 @@ interface TrackLyricsDao {
 
     @Query("DELETE FROM track_lyrics WHERE trackId = :trackId")
     suspend fun deleteLyrics(trackId: Long)
+
+    @Query("SELECT trackId FROM track_lyrics")
+    suspend fun getAllLyricsTrackIds(): List<Long>
 }
+
+/**
+ * Room DAO for `track_stats`: tracks manual play counts, last manual play timestamp, and lyrics presence.
+ * Never deletes rows outside the Top 100 — limits are enforced strictly in SELECT queries.
+ */
+@Dao
+interface TrackStatsDao {
+    @Query("SELECT * FROM track_stats WHERE trackId = :trackId LIMIT 1")
+    suspend fun getByTrackId(trackId: Long): TrackStatsEntity?
+
+    @Query("SELECT * FROM track_stats WHERE trackId = :trackId LIMIT 1")
+    fun observeByTrackId(trackId: Long): Flow<TrackStatsEntity?>
+
+    @Query("SELECT * FROM track_stats ORDER BY manualPlayCount DESC, lastManualPlayedAt DESC")
+    suspend fun getAll(): List<TrackStatsEntity>
+
+    @Query(
+        """
+        SELECT * FROM track_stats
+        WHERE manualPlayCount > 0
+        ORDER BY manualPlayCount DESC, lastManualPlayedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeTopStats(limit: Int = 100): Flow<List<TrackStatsEntity>>
+
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN track_stats s ON t.id = s.trackId
+        WHERE t.mediaType = :mediaType
+          AND s.manualPlayCount > 0
+          AND t.isHidden = 0
+          AND t.isTrashed = 0
+          AND (:includeShort = 1 OR t.mediaType != 'AUDIO' OR t.duration >= 15000)
+          AND (:includeSystemHidden = 1 OR t.source != 'SAF_HIDDEN')
+        ORDER BY s.manualPlayCount DESC, s.lastManualPlayedAt DESC, t.title COLLATE NOCASE ASC
+        LIMIT :limit
+        """,
+    )
+    fun observeTopManualPlayedTracks(
+        mediaType: String,
+        limit: Int = 100,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT t.*, s.manualPlayCount AS manualPlayCount, s.lastManualPlayedAt AS lastManualPlayedAt
+        FROM tracks t
+        INNER JOIN track_stats s ON t.id = s.trackId
+        WHERE t.mediaType = :mediaType
+          AND s.manualPlayCount > 0
+          AND t.isHidden = 0
+          AND t.isTrashed = 0
+          AND (:includeShort = 1 OR t.mediaType != 'AUDIO' OR t.duration >= 15000)
+          AND (:includeSystemHidden = 1 OR t.source != 'SAF_HIDDEN')
+        ORDER BY s.manualPlayCount DESC, s.lastManualPlayedAt DESC, t.title COLLATE NOCASE ASC
+        LIMIT :limit
+        """,
+    )
+    fun observeTopMostPlayedRows(
+        mediaType: String,
+        limit: Int = 100,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MostPlayedTrackRow>>
+
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN track_stats s ON t.id = s.trackId
+        WHERE t.mediaType = :mediaType
+          AND s.hasLyrics = 1
+          AND t.isHidden = 0
+          AND t.isTrashed = 0
+          AND (:includeShort = 1 OR t.mediaType != 'AUDIO' OR t.duration >= 15000)
+          AND (:includeSystemHidden = 1 OR t.source != 'SAF_HIDDEN')
+        ORDER BY t.title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeTracksWithLyrics(
+        mediaType: String,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT t.*, s.manualPlayCount AS manualPlayCount, s.lastManualPlayedAt AS lastManualPlayedAt
+        FROM tracks t
+        INNER JOIN track_stats s ON t.id = s.trackId
+        WHERE t.mediaType = :mediaType
+          AND s.manualPlayCount > 0
+          AND s.lastManualPlayedAt > 0
+          AND t.isHidden = 0
+          AND t.isTrashed = 0
+          AND (:includeShort = 1 OR t.mediaType != 'AUDIO' OR t.duration >= 15000)
+          AND (:includeSystemHidden = 1 OR t.source != 'SAF_HIDDEN')
+        ORDER BY s.lastManualPlayedAt DESC, t.title COLLATE NOCASE ASC
+        LIMIT :limit
+        """,
+    )
+    fun observeRecentlyPlayedRows(
+        mediaType: String,
+        limit: Int = 100,
+        includeShort: Boolean = false,
+        includeSystemHidden: Boolean = false,
+    ): Flow<List<MostPlayedTrackRow>>
+
+    @Query("SELECT * FROM track_stats WHERE fingerprint = :fingerprint AND trackId != :excludeTrackId")
+    suspend fun getByFingerprintExcluding(fingerprint: String, excludeTrackId: Long): List<TrackStatsEntity>
+
+    @Query(
+        """
+        SELECT s.* FROM track_stats s
+        LEFT JOIN tracks t ON t.id = s.trackId
+        WHERE s.fingerprint = :fingerprint
+          AND s.trackId != :excludeTrackId
+          AND t.id IS NULL
+        """,
+    )
+    suspend fun getOrphanedByFingerprint(fingerprint: String, excludeTrackId: Long): List<TrackStatsEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: TrackStatsEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBatch(entities: List<TrackStatsEntity>)
+
+    @Query("DELETE FROM track_stats WHERE trackId IN (:trackIds)")
+    suspend fun deleteByTrackIds(trackIds: List<Long>)
+
+    @Transaction
+    suspend fun recordManualPlay(
+        trackId: Long,
+        fingerprint: String,
+        playedAtMs: Long,
+    ) {
+        val existing = getByTrackId(trackId)
+        val resolvedFingerprint = fingerprint.ifBlank { existing?.fingerprint.orEmpty() }
+        upsert(
+            TrackStatsEntity(
+                trackId = trackId,
+                fingerprint = resolvedFingerprint,
+                manualPlayCount = (existing?.manualPlayCount ?: 0) + 1,
+                lastManualPlayedAt = maxOf(existing?.lastManualPlayedAt ?: 0L, playedAtMs),
+                hasLyrics = existing?.hasLyrics ?: false,
+                lyricsScannedDateModified = existing?.lyricsScannedDateModified ?: -1L,
+                lyricsDismissed = existing?.lyricsDismissed ?: false,
+            ),
+        )
+    }
+
+    @Transaction
+    suspend fun setHasLyrics(
+        trackId: Long,
+        fingerprint: String,
+        hasLyrics: Boolean,
+        lyricsDismissed: Boolean? = null,
+    ) {
+        val existing = getByTrackId(trackId)
+        val resolvedFingerprint = fingerprint.ifBlank { existing?.fingerprint.orEmpty() }
+        upsert(
+            TrackStatsEntity(
+                trackId = trackId,
+                fingerprint = resolvedFingerprint,
+                manualPlayCount = existing?.manualPlayCount ?: 0,
+                lastManualPlayedAt = existing?.lastManualPlayedAt ?: 0L,
+                hasLyrics = hasLyrics,
+                lyricsScannedDateModified = existing?.lyricsScannedDateModified ?: -1L,
+                lyricsDismissed = lyricsDismissed ?: existing?.lyricsDismissed ?: false,
+            ),
+        )
+    }
+
+    @Transaction
+    suspend fun relinkOrphanedByFingerprint(newTrackId: Long, fingerprint: String) {
+        if (fingerprint.isBlank()) return
+        val orphans = getOrphanedByFingerprint(fingerprint, excludeTrackId = newTrackId)
+        if (orphans.isEmpty()) return
+        val current = getByTrackId(newTrackId)
+        val totalCount = (current?.manualPlayCount ?: 0) + orphans.sumOf { it.manualPlayCount }
+        val maxPlayedAt = maxOf(
+            current?.lastManualPlayedAt ?: 0L,
+            orphans.maxOf { it.lastManualPlayedAt },
+        )
+        val anyLyrics = (current?.hasLyrics == true) || orphans.any { it.hasLyrics }
+        val anyDismissed = (current?.lyricsDismissed == true) || orphans.any { it.lyricsDismissed }
+        val maxScanned = maxOf(
+            current?.lyricsScannedDateModified ?: -1L,
+            orphans.maxOf { it.lyricsScannedDateModified },
+        )
+        upsert(
+            TrackStatsEntity(
+                trackId = newTrackId,
+                fingerprint = fingerprint,
+                manualPlayCount = totalCount,
+                lastManualPlayedAt = maxPlayedAt,
+                hasLyrics = anyLyrics,
+                lyricsScannedDateModified = maxScanned,
+                lyricsDismissed = anyDismissed && !anyLyrics,
+            ),
+        )
+        deleteByTrackIds(orphans.map { it.trackId })
+    }
+}
+
+/**
+ * Room DAO for `track_overrides`: custom title, font key, cover path, and edge softness.
+ */
+@Dao
+interface TrackOverrideDao {
+    @Query("SELECT * FROM track_overrides WHERE trackId = :trackId LIMIT 1")
+    suspend fun getByTrackId(trackId: Long): TrackOverrideEntity?
+
+    @Query("SELECT * FROM track_overrides WHERE trackId = :trackId LIMIT 1")
+    fun observeByTrackId(trackId: Long): Flow<TrackOverrideEntity?>
+
+    @Query("SELECT * FROM track_overrides WHERE trackId IN (:trackIds)")
+    suspend fun getByTrackIds(trackIds: List<Long>): List<TrackOverrideEntity>
+
+    @Query("SELECT * FROM track_overrides")
+    fun observeAll(): Flow<List<TrackOverrideEntity>>
+
+    @Query(
+        """
+        SELECT o.* FROM track_overrides o
+        LEFT JOIN tracks t ON t.id = o.trackId
+        WHERE o.fingerprint = :fingerprint
+          AND o.trackId != :excludeTrackId
+          AND t.id IS NULL
+        """,
+    )
+    suspend fun getOrphanedByFingerprint(fingerprint: String, excludeTrackId: Long): List<TrackOverrideEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: TrackOverrideEntity)
+
+    @Query("DELETE FROM track_overrides WHERE trackId = :trackId")
+    suspend fun deleteByTrackId(trackId: Long)
+
+    @Query("SELECT coverPath FROM track_overrides WHERE coverPath IS NOT NULL AND coverPath != ''")
+    suspend fun getAllCoverPaths(): List<String>
+
+    @Query("DELETE FROM track_overrides WHERE trackId IN (:trackIds)")
+    suspend fun deleteByTrackIds(trackIds: List<Long>)
+
+    @Transaction
+    suspend fun relinkOrphanedByFingerprint(newTrackId: Long, fingerprint: String) {
+        if (fingerprint.isBlank()) return
+        val orphans = getOrphanedByFingerprint(fingerprint, excludeTrackId = newTrackId)
+        if (orphans.isEmpty()) return
+        val current = getByTrackId(newTrackId)
+        val merged = TrackOverrideEntity(
+            trackId = newTrackId,
+            fingerprint = fingerprint,
+            customTitle = current?.customTitle ?: orphans.firstNotNullOfOrNull { it.customTitle },
+            fontKey = current?.fontKey ?: orphans.firstNotNullOfOrNull { it.fontKey },
+            coverPath = current?.coverPath ?: orphans.firstNotNullOfOrNull { it.coverPath },
+            edgeSoftness = current?.edgeSoftness ?: orphans.firstNotNullOfOrNull { it.edgeSoftness },
+        )
+        upsert(merged)
+        deleteByTrackIds(orphans.map { it.trackId })
+    }
+}
+
+/**
+ * Room DAO for `bookmarks`: per-track saved playback timestamps.
+ */
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks WHERE trackId = :trackId ORDER BY positionMs ASC")
+    fun observeByTrackId(trackId: Long): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE trackId = :trackId ORDER BY positionMs ASC")
+    suspend fun getByTrackId(trackId: Long): List<BookmarkEntity>
+
+    @Query(
+        """
+        SELECT b.* FROM bookmarks b
+        LEFT JOIN tracks t ON t.id = b.trackId
+        WHERE b.fingerprint = :fingerprint
+          AND b.trackId != :excludeTrackId
+          AND t.id IS NULL
+        """,
+    )
+    suspend fun getOrphanedByFingerprint(fingerprint: String, excludeTrackId: Long): List<BookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM bookmarks WHERE trackId = :trackId AND positionMs = :positionMs")
+    suspend fun deleteByTrackAndPosition(trackId: Long, positionMs: Long)
+
+    @Query("DELETE FROM bookmarks WHERE trackId = :trackId")
+    suspend fun deleteAllByTrackId(trackId: Long)
+
+    @Query("DELETE FROM bookmarks WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Transaction
+    suspend fun replaceTrackBookmark(
+        trackId: Long,
+        fingerprint: String,
+        positionMs: Long,
+    ): Long {
+        deleteAllByTrackId(trackId)
+        return insert(
+            BookmarkEntity(
+                trackId = trackId,
+                fingerprint = fingerprint,
+                positionMs = positionMs.coerceAtLeast(0L),
+            ),
+        )
+    }
+
+    @Transaction
+    suspend fun relinkOrphanedByFingerprint(newTrackId: Long, fingerprint: String) {
+        if (fingerprint.isBlank()) return
+        val orphans = getOrphanedByFingerprint(fingerprint, excludeTrackId = newTrackId)
+        if (orphans.isEmpty()) return
+        val existingPositions = getByTrackId(newTrackId).mapTo(HashSet()) { it.positionMs }
+        for (orphan in orphans) {
+            if (existingPositions.add(orphan.positionMs)) {
+                insert(
+                    BookmarkEntity(
+                        trackId = newTrackId,
+                        fingerprint = fingerprint,
+                        positionMs = orphan.positionMs,
+                    ),
+                )
+            }
+        }
+        deleteByIds(orphans.map { it.id })
+    }
+}
+

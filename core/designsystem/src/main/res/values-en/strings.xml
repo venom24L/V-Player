@@ -509,4 +509,72 @@
     <string name="trash_restore_selected_fmt">Restore (%1$d)</string>
     <string name="hidden_files_unhide_selected_fmt">Restore (%1$d)</string>
     <string name="playlist_add_selected_count_fmt">Selected: %1$d / %2$d</string>
+
+    <!-- Smart Playlist: Most Played -->
+    <string name="most_played_playlist_title">Most Played</string>
+    <string name="most_played_playlist_subtitle">Top 100 tracks you played manually</string>
+    <string name="most_played_playlist_badge">Smart</string>
+    <string name="most_played_rank_badge">#%1$d</string>
+    <string name="most_played_featured_label">#1 Top Track</string>
+    <string name="most_played_cd_back">Back to playlists</string>
+    <string name="most_played_empty_title">No manually played tracks yet</string>
+    <string name="most_played_empty_subtitle">Play any track from your library, search, or a playlist and it will rank here automatically.</string>
+
+    <!-- Smart Playlist: Tracks with Lyrics -->
+    <string name="with_lyrics_playlist_title">With Lyrics</string>
+    <string name="with_lyrics_playlist_subtitle">Matching .lrc, embedded, or saved lyrics</string>
+    <string name="with_lyrics_cd_back">Back to playlists</string>
+    <string name="with_lyrics_scanning">Scanning lyrics in background…</string>
+    <string name="with_lyrics_empty_title">No tracks with lyrics yet</string>
+    <string name="with_lyrics_empty_subtitle">Add lyrics from the player or place a matching .lrc file beside the track and this list will update automatically.</string>
+
+    <!-- Smart Playlist: Recently Played -->
+    <string name="recently_played_playlist_title">Recently Played</string>
+    <string name="recently_played_playlist_subtitle">Last 100 tracks you played manually</string>
+    <string name="recently_played_cd_back">Back to playlists</string>
+    <string name="recently_played_empty_title">No recently played tracks yet</string>
+    <string name="recently_played_empty_subtitle">Manually play any track from your library, search, or a playlist to see it here newest first with no duplicates.</string>
+
+    <!-- Manual Progress Bookmark -->
+    <string name="np_cd_bookmark_save">Save current position</string>
+    <string name="np_cd_bookmark_clear">Clear saved position at %1$s</string>
+    <string name="np_bookmark_saved_fmt">Position saved at %1$s</string>
+    <string name="np_bookmark_cleared">Saved position cleared</string>
+    <string name="np_bookmark_button_label">Save</string>
+
+    <!-- Edit Track Info & Fonts -->
+    <string name="action_edit_info">Edit info</string>
+    <string name="edit_info_title">Edit info</string>
+    <string name="edit_info_name_label">Display name</string>
+    <string name="edit_info_name_hint">Leave blank to use original name</string>
+    <string name="edit_info_original_fmt">Original: %1$s</string>
+    <string name="edit_info_font_label">In-app title font</string>
+    <string name="edit_info_preview_label">Live preview</string>
+    <string name="edit_info_reset">Reset to original</string>
+    <string name="edit_info_save">Save</string>
+    <string name="edit_info_saved">Track info updated</string>
+    <string name="edit_info_reset_done">Restored original name and font</string>
+    <string name="font_option_default">Default</string>
+    <string name="font_option_space_grotesk">Space Grotesk (Latin)</string>
+    <string name="font_option_ibm_plex_arabic">IBM Plex Sans Arabic</string>
+    <string name="font_option_cairo">Cairo (Arabic)</string>
+    <string name="font_option_tajawal">Tajawal (Arabic)</string>
+    <string name="edit_info_apply_to_file_title">Apply name to the file itself</string>
+    <string name="edit_info_apply_to_file_subtitle">Renames the file keeping its extension and writes the Title tag inside the file after system permission.</string>
+    <string name="edit_info_file_updated">File renamed and Title tag updated</string>
+    <string name="edit_info_file_permission_denied">Write permission cancelled; original file was left untouched</string>
+    <string name="edit_info_file_failed">Could not update file; original file was left untouched</string>
+    <string name="edit_info_file_unsupported_format">This audio format is not supported for tag editing; original file was left untouched</string>
+    <string name="edit_info_file_empty_name_error">Enter a valid name to apply to the file</string>
+    <string name="edit_info_cover_section">Custom cover &amp; edges</string>
+    <string name="edit_info_pick_cover">Pick cover</string>
+    <string name="edit_info_change_cover">Change cover</string>
+    <string name="edit_info_remove_cover">Remove cover</string>
+    <string name="edit_info_edge_softness_label">Edge softness (%1$d%%)</string>
+    <string name="edit_info_edge_sharp">Sharp</string>
+    <string name="edit_info_edge_soft">Soft</string>
+    <string name="edit_info_preview_dark">Dark mode</string>
+    <string name="edit_info_preview_light">Light mode</string>
+    <string name="edit_info_cover_empty">No custom cover; pick an image with zero storage permissions</string>
+    <string name="edit_info_cover_cd">Custom cover preview</string>
 </resources>

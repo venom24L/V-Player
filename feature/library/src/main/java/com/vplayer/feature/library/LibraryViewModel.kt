@@ -10,6 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.vplayer.core.data.local.lyrics.LyricsSafFolderProvider
+import com.vplayer.core.data.local.mediastore.AudioFileEditFailureKind
+import com.vplayer.core.data.local.mediastore.AudioFileUpdateResult
 import com.vplayer.core.data.local.mediastore.AudioScanner
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.MediaStoreChangeObserver
@@ -20,12 +23,15 @@ import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MostPlayedTrack
+import com.vplayer.core.data.model.PlaybackSource
 import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.SortDirection
 import com.vplayer.core.data.model.TrackSortBy
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.player.engine.ActiveTrackPlaybackSnapshot
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppPreferencesStore
@@ -33,6 +39,7 @@ import com.vplayer.core.player.engine.PlayerController
 import com.vplayer.core.player.model.PlayerUiState
 import com.vplayer.core.player.widget.PlaybackWidgetUpdater
 import com.vplayer.core.player.widget.WidgetPlaybackStore
+import kotlinx.coroutines.flow.asStateFlow
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,13 +71,28 @@ class LibraryViewModel @Inject constructor(
     private val mediaStoreChangeObserver: MediaStoreChangeObserver,
     private val widgetPlaybackStore: WidgetPlaybackStore,
     private val playbackWidgetUpdater: PlaybackWidgetUpdater,
+    private val lyricsSafFolderProvider: LyricsSafFolderProvider,
 ) : ViewModel() {
 
     private var refreshJob: Job? = null
+    private var lyricsScanJob: Job? = null
+    private var pendingLyricsRescan = false
     private var pendingFollowUpRefresh = false
     private var hasCompletedInitialResume = false
     private val pendingTrashTracksLock = Any()
     private var pendingTrashTracks: List<MediaTrack> = emptyList()
+
+    data class PendingFileTitleEdit(
+        val track: MediaTrack,
+        val newTitle: String,
+        val fontKey: String?,
+        val pickedCoverUri: String? = null,
+        val removeCover: Boolean = false,
+        val edgeSoftness: Float? = null,
+    )
+    private var pendingFileTitleEdit: PendingFileTitleEdit? = null
+    private val _fileEditMessageResId = MutableStateFlow<Int?>(null)
+    val fileEditMessageResId: StateFlow<Int?> = _fileEditMessageResId.asStateFlow()
 
     private val hasPermission = MutableStateFlow(MediaPermissionHelper.hasAudioReadPermission(context))
     private val isLoading = MutableStateFlow(true)
@@ -82,6 +104,10 @@ class LibraryViewModel @Inject constructor(
     private val selectedFolder = MutableStateFlow<MediaFolder?>(null)
     private val selectedPlaylistId = MutableStateFlow<Long?>(null)
     private val isFavoritesPlaylistSelected = MutableStateFlow(false)
+    private val isMostPlayedPlaylistSelected = MutableStateFlow(false)
+    private val isWithLyricsPlaylistSelected = MutableStateFlow(false)
+    private val isRecentlyPlayedPlaylistSelected = MutableStateFlow(false)
+    private val isScanningLyrics = MutableStateFlow(false)
     private val isRefreshing = MutableStateFlow(false)
     private val syncError = MutableStateFlow<String?>(null)
 
@@ -101,6 +127,12 @@ class LibraryViewModel @Inject constructor(
     var playlistDetailListState by mutableStateOf(LazyListState())
         private set
     var favoritesDetailListState by mutableStateOf(LazyListState())
+        private set
+    var mostPlayedDetailListState by mutableStateOf(LazyListState())
+        private set
+    var withLyricsDetailListState by mutableStateOf(LazyListState())
+        private set
+    var recentlyPlayedDetailListState by mutableStateOf(LazyListState())
         private set
     private var lastArtistDetailKey: String? = null
     private var lastAlbumDetailKey: String? = null
@@ -227,6 +259,9 @@ class LibraryViewModel @Inject constructor(
         val folders: List<MediaFolder>,
         val playlists: List<Playlist>,
         val favoriteTracks: List<MediaTrack>,
+        val mostPlayedTracks: List<MostPlayedTrack>,
+        val tracksWithLyrics: List<MediaTrack>,
+        val recentlyPlayedTracks: List<MostPlayedTrack>,
     )
 
     private val favoriteTracksFlow = filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
@@ -234,6 +269,37 @@ class LibraryViewModel @Inject constructor(
             includeShortAudio = includeShort,
             includeSystemHidden = includeSystemHidden,
         )
+    }
+
+    private val mostPlayedTracksFlow = filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
+        mediaLibraryRepository.observeMostPlayedWithCounts(
+            limit = 100,
+            includeShortAudio = includeShort,
+            includeSystemHidden = includeSystemHidden,
+        )
+    }
+
+    private val tracksWithLyricsFlow = filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
+        mediaLibraryRepository.observeTracksWithLyrics(
+            includeShortAudio = includeShort,
+            includeSystemHidden = includeSystemHidden,
+        )
+    }
+
+    private val recentlyPlayedTracksFlow = filterFlags.flatMapLatest { (includeShort, includeSystemHidden) ->
+        mediaLibraryRepository.observeRecentlyPlayedTracks(
+            limit = 100,
+            includeShortAudio = includeShort,
+            includeSystemHidden = includeSystemHidden,
+        )
+    }
+
+    private val smartPlaylistDataFlow = combine(
+        mostPlayedTracksFlow,
+        tracksWithLyricsFlow,
+        recentlyPlayedTracksFlow,
+    ) { mostPlayed, withLyrics, recentlyPlayed ->
+        Triple(mostPlayed, withLyrics, recentlyPlayed)
     }
 
     private val foldersAndPlaylists = combine(
@@ -245,11 +311,15 @@ class LibraryViewModel @Inject constructor(
         },
         mediaLibraryRepository.observePlaylists(),
         favoriteTracksFlow,
-    ) { folders, playlists, favoriteTracks ->
+        smartPlaylistDataFlow,
+    ) { folders, playlists, favoriteTracks, smartData ->
         FoldersPlaylistsFavorites(
             folders = folders,
             playlists = playlists,
             favoriteTracks = favoriteTracks,
+            mostPlayedTracks = smartData.first,
+            tracksWithLyrics = smartData.second,
+            recentlyPlayedTracks = smartData.third,
         )
     }
 
@@ -283,6 +353,30 @@ class LibraryViewModel @Inject constructor(
         )
     }
 
+    private val smartSelectionFlagsFlow = combine(
+        isFavoritesPlaylistSelected,
+        isMostPlayedPlaylistSelected,
+        isWithLyricsPlaylistSelected,
+        isRecentlyPlayedPlaylistSelected,
+        isScanningLyrics,
+    ) { favoritesSelected, mostPlayedSelected, withLyricsSelected, recentlyPlayedSelected, scanningLyrics ->
+        SmartSelectionFlags(
+            favoritesSelected = favoritesSelected,
+            mostPlayedSelected = mostPlayedSelected,
+            withLyricsSelected = withLyricsSelected,
+            recentlyPlayedSelected = recentlyPlayedSelected,
+            scanningLyrics = scanningLyrics,
+        )
+    }
+
+    private data class SmartSelectionFlags(
+        val favoritesSelected: Boolean,
+        val mostPlayedSelected: Boolean,
+        val withLyricsSelected: Boolean,
+        val recentlyPlayedSelected: Boolean,
+        val scanningLyrics: Boolean,
+    )
+
     @Suppress("UNCHECKED_CAST")
     private val selectionFlow = combine(
         selectedArtistKey,
@@ -291,8 +385,9 @@ class LibraryViewModel @Inject constructor(
         activeFolderTracks,
         selectedPlaylistId,
         activePlaylistTracks,
-        isFavoritesPlaylistSelected,
+        smartSelectionFlagsFlow,
     ) { values ->
+        val smart = values[6] as SmartSelectionFlags
         SelectionState(
             artistKey = values[0] as String?,
             albumKey = values[1] as String?,
@@ -300,7 +395,11 @@ class LibraryViewModel @Inject constructor(
             folderTracks = values[3] as List<MediaTrack>,
             playlistId = values[4] as Long?,
             playlistTracks = values[5] as List<MediaTrack>,
-            favoritesSelected = values[6] as Boolean,
+            favoritesSelected = smart.favoritesSelected,
+            mostPlayedSelected = smart.mostPlayedSelected,
+            withLyricsSelected = smart.withLyricsSelected,
+            recentlyPlayedSelected = smart.recentlyPlayedSelected,
+            scanningLyrics = smart.scanningLyrics,
         )
     }
 
@@ -312,6 +411,10 @@ class LibraryViewModel @Inject constructor(
         val playlistId: Long?,
         val playlistTracks: List<MediaTrack>,
         val favoritesSelected: Boolean,
+        val mostPlayedSelected: Boolean,
+        val withLyricsSelected: Boolean,
+        val recentlyPlayedSelected: Boolean,
+        val scanningLyrics: Boolean,
     )
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -349,7 +452,12 @@ class LibraryViewModel @Inject constructor(
                     collections.albumTracksMap[it.key].orEmpty()
                 }.orEmpty()
 
-                val activePlaylist = if (selection.favoritesSelected) {
+                val activePlaylist = if (
+                    selection.favoritesSelected ||
+                    selection.mostPlayedSelected ||
+                    selection.withLyricsSelected ||
+                    selection.recentlyPlayedSelected
+                ) {
                     null
                 } else {
                     selection.playlistId?.let { id -> playlists.firstOrNull { it.id == id } }
@@ -370,6 +478,9 @@ class LibraryViewModel @Inject constructor(
                     folders = folders,
                     playlists = playlists,
                     favoriteTracks = favoriteTracks,
+                    mostPlayedTracks = bundle.mostPlayedTracks,
+                    tracksWithLyrics = bundle.tracksWithLyrics,
+                    recentlyPlayedTracks = bundle.recentlyPlayedTracks,
                     selectedArtist = activeArtist,
                     artistTracks = activeArtistTracks,
                     selectedAlbum = activeAlbum,
@@ -379,6 +490,10 @@ class LibraryViewModel @Inject constructor(
                     selectedPlaylist = activePlaylist,
                     playlistTracks = activePlaylistTracks,
                     isFavoritesPlaylistSelected = selection.favoritesSelected && meta.tab == LibraryTab.PLAYLISTS,
+                    isMostPlayedPlaylistSelected = selection.mostPlayedSelected && meta.tab == LibraryTab.PLAYLISTS,
+                    isWithLyricsPlaylistSelected = selection.withLyricsSelected && meta.tab == LibraryTab.PLAYLISTS,
+                    isRecentlyPlayedPlaylistSelected = selection.recentlyPlayedSelected && meta.tab == LibraryTab.PLAYLISTS,
+                    isScanningLyrics = selection.scanningLyrics,
                     allAudioTracks = collections.allTracks,
                     isRefreshing = meta.refreshing,
                 )
@@ -541,6 +656,7 @@ class LibraryViewModel @Inject constructor(
                 mediaLibraryRepository.refreshCachedVideoTracks()
                 isLoading.value = false
                 isRefreshing.value = false
+                scheduleLyricsScan()
                 runInitial = false
                 runSilent = true
                 val latestPrefs = appPreferences.value
@@ -551,6 +667,34 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Triggers an incremental batched background scan for `.lrc` sidecar files, embedded lyrics,
+     * and saved DB lyrics strictly on the repository's IO dispatcher (never on the main thread).
+     */
+    fun scheduleLyricsScan() {
+        if (lyricsScanJob?.isActive == true) {
+            pendingLyricsRescan = true
+            return
+        }
+        lyricsScanJob = viewModelScope.launch {
+            do {
+                pendingLyricsRescan = false
+                isScanningLyrics.value = true
+                runCatching {
+                    val safFolders = lyricsSafFolderProvider.getSafFolderUris()
+                    mediaLibraryRepository.scanLibraryLyrics(safFolderUris = safFolders)
+                }.onFailure { throwable ->
+                    AppErrorLog.record(
+                        tag = "LibraryViewModel.lyricsScan",
+                        message = "Background lyrics scan error",
+                        throwable = throwable,
+                    )
+                }
+                isScanningLyrics.value = false
+            } while (pendingLyricsRescan)
+        }
+    }
+
     fun selectTab(tab: LibraryTab) {
         if (tab != LibraryTab.FOLDERS) selectedFolder.value = null
         if (tab != LibraryTab.ARTISTS) selectedArtistKey.value = null
@@ -558,6 +702,9 @@ class LibraryViewModel @Inject constructor(
         if (tab != LibraryTab.PLAYLISTS) {
             selectedPlaylistId.value = null
             isFavoritesPlaylistSelected.value = false
+            isMostPlayedPlaylistSelected.value = false
+            isWithLyricsPlaylistSelected.value = false
+            isRecentlyPlayedPlaylistSelected.value = false
         }
         selectedTab.value = tab
         if (!tab.isComingSoon) {
@@ -616,6 +763,9 @@ class LibraryViewModel @Inject constructor(
 
     fun openPlaylist(playlist: Playlist) {
         isFavoritesPlaylistSelected.value = false
+        isMostPlayedPlaylistSelected.value = false
+        isWithLyricsPlaylistSelected.value = false
+        isRecentlyPlayedPlaylistSelected.value = false
         if (lastPlaylistDetailId != playlist.id) {
             lastPlaylistDetailId = playlist.id
             playlistDetailListState = LazyListState()
@@ -629,6 +779,9 @@ class LibraryViewModel @Inject constructor(
 
     fun openFavoritesPlaylist() {
         selectedPlaylistId.value = null
+        isMostPlayedPlaylistSelected.value = false
+        isWithLyricsPlaylistSelected.value = false
+        isRecentlyPlayedPlaylistSelected.value = false
         if (!isFavoritesPlaylistSelected.value) {
             favoritesDetailListState = LazyListState()
         }
@@ -639,7 +792,67 @@ class LibraryViewModel @Inject constructor(
         isFavoritesPlaylistSelected.value = false
     }
 
-    fun playTrack(tracks: List<MediaTrack>, startIndex: Int) {
+    fun openMostPlayedPlaylist() {
+        selectedPlaylistId.value = null
+        isFavoritesPlaylistSelected.value = false
+        isWithLyricsPlaylistSelected.value = false
+        isRecentlyPlayedPlaylistSelected.value = false
+        if (!isMostPlayedPlaylistSelected.value) {
+            mostPlayedDetailListState = LazyListState()
+        }
+        isMostPlayedPlaylistSelected.value = true
+    }
+
+    fun closeMostPlayedPlaylist() {
+        isMostPlayedPlaylistSelected.value = false
+    }
+
+    fun openWithLyricsPlaylist() {
+        selectedPlaylistId.value = null
+        isFavoritesPlaylistSelected.value = false
+        isMostPlayedPlaylistSelected.value = false
+        isRecentlyPlayedPlaylistSelected.value = false
+        if (!isWithLyricsPlaylistSelected.value) {
+            withLyricsDetailListState = LazyListState()
+        }
+        isWithLyricsPlaylistSelected.value = true
+        scheduleLyricsScan()
+    }
+
+    fun closeWithLyricsPlaylist() {
+        isWithLyricsPlaylistSelected.value = false
+    }
+
+    fun openRecentlyPlayedPlaylist() {
+        selectedPlaylistId.value = null
+        isFavoritesPlaylistSelected.value = false
+        isMostPlayedPlaylistSelected.value = false
+        isWithLyricsPlaylistSelected.value = false
+        if (!isRecentlyPlayedPlaylistSelected.value) {
+            recentlyPlayedDetailListState = LazyListState()
+        }
+        isRecentlyPlayedPlaylistSelected.value = true
+    }
+
+    fun closeRecentlyPlayedPlaylist() {
+        isRecentlyPlayedPlaylistSelected.value = false
+    }
+
+    fun resolveCurrentPlaybackSource(): PlaybackSource = when {
+        searchQuery.value.isNotBlank() -> PlaybackSource.SEARCH
+        selectedPlaylistId.value != null ||
+            isFavoritesPlaylistSelected.value ||
+            isMostPlayedPlaylistSelected.value ||
+            isWithLyricsPlaylistSelected.value ||
+            isRecentlyPlayedPlaylistSelected.value -> PlaybackSource.PLAYLIST
+        else -> PlaybackSource.LIBRARY
+    }
+
+    fun playTrack(
+        tracks: List<MediaTrack>,
+        startIndex: Int,
+        source: PlaybackSource = resolveCurrentPlaybackSource(),
+    ) {
         val selected = tracks.getOrNull(startIndex)
         if (selected == null) {
             AppErrorLog.warn(
@@ -650,9 +863,9 @@ class LibraryViewModel @Inject constructor(
         }
         AppErrorLog.info(
             tag = "LibraryViewModel.playTrack",
-            message = "Tap index=$startIndex queueSize=${tracks.size} trackId=${selected.id} uri=${selected.contentUri}",
+            message = "Tap index=$startIndex queueSize=${tracks.size} trackId=${selected.id} source=$source uri=${selected.contentUri}",
         )
-        playerController.playTrack(track = selected, queue = tracks)
+        playerController.playTrack(track = selected, queue = tracks, source = source)
     }
 
     fun playAll(tracks: List<MediaTrack>) {
@@ -663,7 +876,7 @@ class LibraryViewModel @Inject constructor(
             message = "queueSize=${tracks.size} firstId=${first.id} uri=${first.contentUri}",
         )
         playerController.setShuffleEnabled(false)
-        playerController.playTrack(track = first, queue = tracks)
+        playerController.playTrack(track = first, queue = tracks, source = PlaybackSource.PLAY_ALL)
     }
 
     fun shufflePlay(tracks: List<MediaTrack>) {
@@ -675,7 +888,7 @@ class LibraryViewModel @Inject constructor(
             message = "queueSize=${shuffled.size} firstId=${first.id} uri=${first.contentUri}",
         )
         playerController.setShuffleEnabled(true)
-        playerController.playTrack(track = first, queue = shuffled)
+        playerController.playTrack(track = first, queue = shuffled, source = PlaybackSource.SHUFFLE)
     }
 
     fun playNext(tracks: List<MediaTrack>) {
@@ -701,6 +914,212 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun clearPlayerError() = playerController.clearError()
+
+    fun updateTrackTitleAndFont(
+        track: MediaTrack,
+        customTitle: String?,
+        fontKey: String?,
+    ) = updateTrackAppearance(
+        track = track,
+        customTitle = customTitle,
+        fontKey = fontKey,
+        pickedCoverUri = null,
+        removeCover = false,
+        edgeSoftness = null,
+    )
+
+    fun updateTrackAppearance(
+        track: MediaTrack,
+        customTitle: String?,
+        fontKey: String?,
+        pickedCoverUri: String?,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+    ) {
+        val originalTitle = track.originalTitle.ifBlank { track.title }
+        val displayTitle = customTitle?.trim()?.takeIf { it.isNotEmpty() } ?: originalTitle
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+        val coverAction = when {
+            removeCover -> com.vplayer.core.data.repository.TrackCoverAction.Remove
+            !pickedCoverUri.isNullOrBlank() -> com.vplayer.core.data.repository.TrackCoverAction.ReplaceWithUri(pickedCoverUri)
+            else -> com.vplayer.core.data.repository.TrackCoverAction.Keep
+        }
+        viewModelScope.launch {
+            val saved = mediaLibraryRepository.updateTrackVisualOverride(
+                trackId = track.id,
+                customTitle = customTitle,
+                fontKey = normalizedFontKey,
+                coverAction = coverAction,
+                edgeSoftness = edgeSoftness,
+            )
+            playerController.updateTrackAppearance(
+                trackId = track.id,
+                displayTitle = displayTitle,
+                fontKey = normalizedFontKey,
+                coverPath = saved?.coverPath,
+                edgeSoftness = saved?.edgeSoftness,
+                clearCover = removeCover || (saved?.coverPath == null && !track.coverPath.isNullOrBlank()),
+            )
+        }
+    }
+
+    fun resetTrackTitleAndFont(track: MediaTrack) {
+        val originalTitle = track.originalTitle.ifBlank { track.title }
+        viewModelScope.launch {
+            mediaLibraryRepository.resetTrackTitleAndFont(track.id)
+            playerController.updateTrackMetadata(
+                trackId = track.id,
+                displayTitle = originalTitle,
+                fontKey = null,
+            )
+        }
+    }
+
+    fun setPendingFileTitleEdit(
+        track: MediaTrack,
+        newTitle: String,
+        fontKey: String?,
+        pickedCoverUri: String? = null,
+        removeCover: Boolean = false,
+        edgeSoftness: Float? = null,
+    ) {
+        pendingFileTitleEdit = PendingFileTitleEdit(
+            track = track,
+            newTitle = newTitle,
+            fontKey = fontKey,
+            pickedCoverUri = pickedCoverUri,
+            removeCover = removeCover,
+            edgeSoftness = edgeSoftness,
+        )
+    }
+
+    fun consumePendingFileTitleEdit(): PendingFileTitleEdit? {
+        val snapshot = pendingFileTitleEdit
+        pendingFileTitleEdit = null
+        return snapshot
+    }
+
+    fun clearPendingFileTitleEdit() {
+        pendingFileTitleEdit = null
+    }
+
+    fun clearFileEditMessage() {
+        _fileEditMessageResId.value = null
+    }
+
+    fun notifyFileEditPermissionCancelled() {
+        _fileEditMessageResId.value = DsR.string.edit_info_file_permission_denied
+    }
+
+    fun notifyFileEditFailed() {
+        _fileEditMessageResId.value = DsR.string.edit_info_file_failed
+    }
+
+    fun notifyFileEditEmptyName() {
+        _fileEditMessageResId.value = DsR.string.edit_info_file_empty_name_error
+    }
+
+    fun applyTrackTitleToFile(
+        track: MediaTrack,
+        newTitle: String,
+        fontKey: String?,
+        pickedCoverUri: String? = null,
+        removeCover: Boolean = false,
+        edgeSoftness: Float? = null,
+    ) {
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isEmpty()) {
+            _fileEditMessageResId.value = DsR.string.edit_info_file_empty_name_error
+            return
+        }
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            var playbackSnapshot = ActiveTrackPlaybackSnapshot(isActiveTrack = false)
+            val result = mediaLibraryRepository.applyTrackTitleToFile(
+                track = track,
+                newTitle = cleanTitle,
+                fontKey = normalizedFontKey,
+                beforeReplaceOriginal = {
+                    playbackSnapshot = playerController.pauseAndPrepareForFileEdit(track.id)
+                },
+                onRollbackAfterPrepare = {
+                    if (playbackSnapshot.isActiveTrack) {
+                        playerController.reloadTrackAfterFileEdit(
+                            trackId = track.id,
+                            displayTitle = track.title,
+                            fontKey = track.fontKey,
+                            contentUri = track.contentUri,
+                            dateModifiedSec = track.dateModifiedSec,
+                            positionMs = playbackSnapshot.positionMs,
+                            wasPlaying = playbackSnapshot.wasPlaying,
+                        )
+                    }
+                },
+            )
+            when (result) {
+                is AudioFileUpdateResult.Success -> {
+                    val hasCoverChange = removeCover || !pickedCoverUri.isNullOrBlank() || edgeSoftness != null
+                    val coverAction = when {
+                        removeCover -> com.vplayer.core.data.repository.TrackCoverAction.Remove
+                        !pickedCoverUri.isNullOrBlank() -> com.vplayer.core.data.repository.TrackCoverAction.ReplaceWithUri(pickedCoverUri)
+                        else -> com.vplayer.core.data.repository.TrackCoverAction.Keep
+                    }
+                    val savedOverride = if (hasCoverChange) {
+                        mediaLibraryRepository.updateTrackVisualOverride(
+                            trackId = track.id,
+                            customTitle = null,
+                            fontKey = normalizedFontKey,
+                            coverAction = coverAction,
+                            edgeSoftness = edgeSoftness,
+                        )
+                    } else {
+                        null
+                    }
+                    if (playbackSnapshot.isActiveTrack) {
+                        playerController.reloadTrackAfterFileEdit(
+                            trackId = track.id,
+                            displayTitle = result.newTitle,
+                            fontKey = normalizedFontKey,
+                            contentUri = result.newContentUri,
+                            dateModifiedSec = result.newDateModifiedSec,
+                            positionMs = playbackSnapshot.positionMs,
+                            wasPlaying = playbackSnapshot.wasPlaying,
+                        )
+                    } else if (playerController.uiState.value.queue.any { it.id == track.id }) {
+                        playerController.reloadTrackAfterFileEdit(
+                            trackId = track.id,
+                            displayTitle = result.newTitle,
+                            fontKey = normalizedFontKey,
+                            contentUri = result.newContentUri,
+                            dateModifiedSec = result.newDateModifiedSec,
+                            positionMs = 0L,
+                            wasPlaying = false,
+                        )
+                    }
+                    if (hasCoverChange) {
+                        playerController.updateTrackAppearance(
+                            trackId = track.id,
+                            displayTitle = result.newTitle,
+                            fontKey = normalizedFontKey,
+                            coverPath = savedOverride?.coverPath,
+                            edgeSoftness = savedOverride?.edgeSoftness,
+                            clearCover = removeCover,
+                        )
+                    }
+                    _fileEditMessageResId.value = DsR.string.edit_info_file_updated
+                }
+
+                is AudioFileUpdateResult.Failure -> {
+                    _fileEditMessageResId.value = when (result.kind) {
+                        AudioFileEditFailureKind.EMPTY_NAME -> DsR.string.edit_info_file_empty_name_error
+                        AudioFileEditFailureKind.UNSUPPORTED_FORMAT -> DsR.string.edit_info_file_unsupported_format
+                        AudioFileEditFailureKind.PERMISSION_DENIED -> DsR.string.edit_info_file_permission_denied
+                        AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED -> DsR.string.edit_info_file_failed
+                    }
+                }
+            }
+        }
+    }
 
     fun setLayoutDirection(isRtl: Boolean) {
         viewModelScope.launch {
