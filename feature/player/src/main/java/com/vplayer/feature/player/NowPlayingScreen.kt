@@ -14,10 +14,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -503,7 +506,7 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 12.dp)
+                    .padding(vertical = 14.dp)
                     .clipToBounds()
                     .then(topDragGestureModifier)
                     .testTag("np_pull_down_area"),
@@ -534,7 +537,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             // Track title in selected custom font or default Dot-Matrix font with smooth Marquee
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
@@ -567,7 +570,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             val displayArtist = track?.artist ?: stringResource(DsR.string.np_no_track_subtitle)
             Crossfade(
@@ -641,7 +644,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             // 3. Progress row (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -659,7 +662,7 @@ fun NowPlayingScreen(
                             .testTag("np_progress_bar"),
                     )
 
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     // Absorb taps on the time labels row so they can never hit GlyphProgressBar or change track.
                     Row(
@@ -712,14 +715,14 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // 4. Transport controls (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     // Compact dynamic -Ns / Bookmark / +Ns controls for stories & podcasts
                     val seekSeconds = playerState.seekIntervalSeconds.coerceIn(1, 600)
@@ -822,9 +825,9 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             DottedDivider()
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // 5. Bottom toolbar opening the 5 dedicated Bottom Sheets
             Row(
@@ -1190,12 +1193,21 @@ private fun NothingHeroPlayPauseButton(
     val animationsEnabled = LocalAnimationsEnabled.current
     val accent = MaterialTheme.colorScheme.primary
     val borderColor = MaterialTheme.colorScheme.onBackground
-    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
+    val innerBorderColor by animateColorAsState(
+        targetValue = if (isPlaying) {
+            accent.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "hero_play_inner_border",
+    )
     val innerFillColor by animateColorAsState(
         targetValue = if (isPlaying) {
-            accent.copy(alpha = 0.08f)
+            accent.copy(alpha = 0.11f)
         } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
         },
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "hero_play_fill",
@@ -1248,6 +1260,7 @@ private fun NothingHeroPlayPauseButton(
             modifier = Modifier
                 .size(66.dp)
                 .clip(CircleShape)
+                .border(width = 1.dp, color = innerBorderColor, shape = CircleShape)
                 .background(innerFillColor),
             contentAlignment = Alignment.Center,
         ) {
@@ -1268,13 +1281,25 @@ private fun SmallSeekPill(
     onClick: () -> Unit,
     testTag: String,
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
     val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val borderColor by animateColorAsState(
+        targetValue = if (isPressed) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "seek_pill_border",
+    )
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .heightIn(min = 48.dp)
+            .widthIn(min = 60.dp)
             .pressScale(interactionSource = interactionSource)
             .semantics { this.contentDescription = contentDescription }
             .clip(CircleShape)
@@ -1396,6 +1421,15 @@ private fun PlayerToolButton(
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     val interactionSource = remember { MutableInteractionSource() }
+    val containerColor by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "tool_button_container",
+    )
     val iconTint by animateColorAsState(
         targetValue = if (isActive) {
             MaterialTheme.colorScheme.primary
@@ -1420,13 +1454,14 @@ private fun PlayerToolButton(
             .heightIn(min = 52.dp)
             .pressScale(interactionSource = interactionSource)
             .clip(MaterialTheme.shapes.small)
+            .background(containerColor)
             .clickable(
                 role = Role.Button,
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 onClick = onClick,
             )
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1443,6 +1478,7 @@ private fun PlayerToolButton(
                     isActive = true,
                     contentDescription = label,
                     size = 5.dp,
+                    modifier = Modifier.offset(x = 3.dp, y = (-2).dp),
                 )
             }
         }

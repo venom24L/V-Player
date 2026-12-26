@@ -82,7 +82,7 @@ import kotlin.math.roundToInt
 fun DottedDivider(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.outline,
-    dotDiameter: Dp = 2.dp,
+    dotDiameter: Dp = 2.2.dp,
     dotSpacing: Dp = 6.dp,
 ) {
     Spacer(
@@ -248,10 +248,10 @@ fun GlyphProgressBar(
     contentDescription: String = stringResource(R.string.np_progress_cd),
     activeColor: Color = MaterialTheme.colorScheme.onBackground,
     indicatorColor: Color = MaterialTheme.colorScheme.primary,
-    inactiveColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
+    inactiveColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.92f),
     dotSpacing: Dp = 6.dp,
-    dotRadius: Dp = 2.2.dp,
-    indicatorRadius: Dp = 4.5.dp,
+    dotRadius: Dp = 2.4.dp,
+    indicatorRadius: Dp = 5.dp,
     onSeekFinished: (() -> Unit)? = null,
     testTag: String = "glyph_progress_bar",
 ) {
@@ -385,11 +385,21 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
     }
+    val containerColor = if (enabled && isActive) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
+    } else {
+        Color.Transparent
+    }
     val animationsEnabled = LocalAnimationsEnabled.current
     val animatedBorderColor by animateColorAsState(
         targetValue = borderColor,
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "icon_button_border",
+    )
+    val animatedContainerColor by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "icon_button_container",
     )
     val animatedIconTint by animateColorAsState(
         targetValue = iconTint,
@@ -417,8 +427,12 @@ fun NothingIconButton(
             modifier = Modifier
                 .size(visualSize)
                 .clip(CircleShape)
-                .border(width = 1.dp, color = animatedBorderColor, shape = CircleShape)
-                .background(Color.Transparent),
+                .border(
+                    width = if (enabled && isActive) 1.25.dp else 1.dp,
+                    color = animatedBorderColor,
+                    shape = CircleShape,
+                )
+                .background(animatedContainerColor),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -458,11 +472,21 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
     }
+    val containerColor = if (enabled && isActive) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
+    } else {
+        Color.Transparent
+    }
     val animationsEnabled = LocalAnimationsEnabled.current
     val animatedBorderColor by animateColorAsState(
         targetValue = borderColor,
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "painter_button_border",
+    )
+    val animatedContainerColor by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "painter_button_container",
     )
     val animatedIconTint by animateColorAsState(
         targetValue = iconTint,
@@ -490,8 +514,12 @@ fun NothingIconButton(
             modifier = Modifier
                 .size(visualSize)
                 .clip(CircleShape)
-                .border(width = 1.dp, color = animatedBorderColor, shape = CircleShape)
-                .background(Color.Transparent),
+                .border(
+                    width = if (enabled && isActive) 1.25.dp else 1.dp,
+                    color = animatedBorderColor,
+                    shape = CircleShape,
+                )
+                .background(animatedContainerColor),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

@@ -629,8 +629,17 @@ fun MiniPlayerBar(
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "mini_play_border",
     )
+    val playFillColor by animateColorAsState(
+        targetValue = if (playerState.isPlaying) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "mini_play_fill",
+    )
     val cardShape = RoundedCornerShape(20.dp)
-    val progressTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    val progressTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
     val progressFillColor = MaterialTheme.colorScheme.primary
 
     Box(
@@ -774,6 +783,7 @@ fun MiniPlayerBar(
                                     modifier = Modifier
                                         .size(42.dp)
                                         .clip(CircleShape)
+                                        .background(playFillColor)
                                         .border(
                                             width = 1.25.dp,
                                             color = playBorderColor,

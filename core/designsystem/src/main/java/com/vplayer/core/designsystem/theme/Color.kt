@@ -15,22 +15,22 @@ object VPlayerColors {
     // Dark OLED palette (default)
     val DarkBackground = Color(0xFF000000)       // خلفية رئيسية: أسود نقي لشاشات OLED
     val DarkSurface = Color(0xFF0D0D0D)          // أسطح البطاقات والقوائم
-    val DarkSurfaceElevated = Color(0xFF141414)  // سطح مرتفع خفيف لتفريق الطبقات
-    val DarkOutline = Color(0xFF333333)          // فواصل وحدود نقطية أوضح
-    val DarkOutlineSubtle = Color(0xFF242424)    // فواصل داخلية رفيعة
+    val DarkSurfaceElevated = Color(0xFF151517)  // سطح مرتفع خفيف لتفريق الطبقات
+    val DarkOutline = Color(0xFF3C3C40)          // فواصل وحدود نقطية أوضح
+    val DarkOutlineSubtle = Color(0xFF2B2B30)    // فواصل داخلية رفيعة
     val DarkTextPrimary = Color(0xFFFFFFFF)      // نص أساسي
-    val DarkTextSecondary = Color(0xFFA1A1A6)    // نص ثانوي بتباين أعلى
-    val DarkTextMuted = Color(0xFF7A7A80)        // نص باهت مقروء
-    val DarkDotGrid = Color(0xFF2E2E2E)          // نقط الخلفية والفواصل
+    val DarkTextSecondary = Color(0xFFB2B2B8)    // نص ثانوي بتباين أعلى
+    val DarkTextMuted = Color(0xFF898990)        // نص باهت مقروء
+    val DarkDotGrid = Color(0xFF36363A)          // نقط الخلفية والفواصل
 
-    // Light palette (prepared for future theme toggle)
-    val LightBackground = Color(0xFFF4F4F4)
+    // Light palette (crisp paper neutral with stronger borders and muted legibility)
+    val LightBackground = Color(0xFFF5F5F7)
     val LightSurface = Color(0xFFFFFFFF)
-    val LightSurfaceElevated = Color(0xFFEBEBEB)
-    val LightOutline = Color(0xFFC0C0C0)
-    val LightOutlineSubtle = Color(0xFFDADADA)
+    val LightSurfaceElevated = Color(0xFFEBEBEE)
+    val LightOutline = Color(0xFFB2B2B8)
+    val LightOutlineSubtle = Color(0xFFD0D0D6)
     val LightTextPrimary = Color(0xFF0A0A0A)
-    val LightTextSecondary = Color(0xFF4A4A4F)
-    val LightTextMuted = Color(0xFF6E6E73)
-    val LightDotGrid = Color(0xFFC8C8C8)
+    val LightTextSecondary = Color(0xFF3E3E44)
+    val LightTextMuted = Color(0xFF606066)
+    val LightDotGrid = Color(0xFFBCBCC2)
 }

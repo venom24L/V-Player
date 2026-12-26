@@ -67,8 +67,8 @@ import java.util.Locale
 @Composable
 fun NothingDotGridBackground(
     modifier: Modifier = Modifier,
-    dotSpacing: Dp = 22.dp,
-    dotRadius: Dp = 1.15.dp,
+    dotSpacing: Dp = 20.dp,
+    dotRadius: Dp = 1.25.dp,
     dotColor: Color = VPlayerThemeExtras.colors.dotGrid,
     backgroundImagePath: String? = VPlayerThemeExtras.themeSpec.backgroundImagePath,
     dimPercent: Int = VPlayerThemeExtras.themeSpec.safeDimPercent,
