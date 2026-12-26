@@ -1373,12 +1373,14 @@ private fun ManualBookmarkPill(
                 modifier = Modifier.size(18.dp),
             )
             if (isSaved) {
-                Text(
-                    text = formattedSaved,
-                    style = VPlayerThemeExtras.textStyles.duration,
-                    color = contentTint,
-                    maxLines = 1,
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = formattedSaved,
+                        style = VPlayerThemeExtras.textStyles.duration,
+                        color = contentTint,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

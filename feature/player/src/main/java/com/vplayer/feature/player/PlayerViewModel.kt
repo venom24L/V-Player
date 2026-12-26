@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 /**
@@ -57,6 +59,7 @@ class PlayerViewModel @Inject constructor(
     private val isLyricsLoadingFlow = MutableStateFlow(false)
     private val lyricsErrorFlow = MutableStateFlow<String?>(null)
     private val isHalftoneEnabledFlow = MutableStateFlow(false)
+    private val bookmarkToggleMutex = Mutex()
 
     data class PendingFileTitleEdit(
         val track: MediaTrack,
@@ -395,17 +398,22 @@ class PlayerViewModel @Inject constructor(
      * Manual progress bookmark toggle:
      * - If no bookmark is saved for the active track, saves the current playback position.
      * - If a bookmark already exists, clears it.
+     * Serialized with [bookmarkToggleMutex] and checked against Room directly so rapid taps
+     * never race or overwrite a bookmark accidentally.
      */
     fun toggleBookmark() {
         val currentState = playerController.uiState.value
         val track = currentState.currentTrack ?: return
-        val existingBookmarkMs = uiState.value.savedBookmarkPositionMs
+        val trackId = track.id
         val currentPositionMs = currentState.positionMs.coerceAtLeast(0L)
         viewModelScope.launch {
-            if (existingBookmarkMs != null) {
-                mediaLibraryRepository.clearTrackBookmarks(track.id)
-            } else {
-                mediaLibraryRepository.saveTrackBookmark(track.id, currentPositionMs)
+            bookmarkToggleMutex.withLock {
+                val hasSavedBookmark = mediaLibraryRepository.getBookmarks(trackId).isNotEmpty()
+                if (hasSavedBookmark) {
+                    mediaLibraryRepository.clearTrackBookmarks(trackId)
+                } else {
+                    mediaLibraryRepository.saveTrackBookmark(trackId, currentPositionMs)
+                }
             }
         }
     }
