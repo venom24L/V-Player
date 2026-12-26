@@ -819,12 +819,10 @@ class PlaybackService : MediaSessionService() {
             val exo = exoPlayerInstance
             val isNaturalAutoAdvance = isDelayedAuto || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
             if (exo != null && exo.shuffleModeEnabled && !isMutatingQueueInPlace) {
-                val queueIds = snapshotMediaIds(exo)
-                val queueChanged = queueIds != lastQueueSignature
                 val wrappedCycle = isNaturalAutoAdvance &&
                     previousTrackId != null &&
                     previousTrackId == lastShuffleTrackId
-                if (!isDelayedAuto && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && queueChanged) {
+                if (!isDelayedAuto && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                     scheduleSmartShuffle(
                         exoPlayer = exo,
                         currentTrackId = newTrackId,

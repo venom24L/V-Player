@@ -592,6 +592,17 @@ class Media3PlayerController private constructor(
                 )
                 controller.prepare()
             }
+            val command = SessionCommand(PlaybackService.COMMAND_SKIP_NEXT, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                AppErrorLog.info(
+                    tag = "MediaController.skipToNext",
+                    message = "Dispatching COMMAND_SKIP_NEXT (count=${controller.mediaItemCount}, index=${controller.currentMediaItemIndex}, shuffle=${controller.shuffleModeEnabled})",
+                )
+                sendCustomCommandChecked(controller, command, Bundle.EMPTY) {
+                    fallbackSkipNext(controller)
+                }
+                return@withControllerOnMain
+            }
             if (controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
                 AppErrorLog.info(
                     tag = "MediaController.skipToNext",
@@ -601,13 +612,6 @@ class Media3PlayerController private constructor(
                 if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
                 if (!controller.isPlaying) controller.play()
                 syncFromController()
-                return@withControllerOnMain
-            }
-            val command = SessionCommand(PlaybackService.COMMAND_SKIP_NEXT, Bundle.EMPTY)
-            if (controller.isSessionCommandAvailable(command)) {
-                sendCustomCommandChecked(controller, command, Bundle.EMPTY) {
-                    fallbackSkipNext(controller)
-                }
                 return@withControllerOnMain
             }
             fallbackSkipNext(controller)
@@ -658,6 +662,17 @@ class Media3PlayerController private constructor(
                 )
                 controller.prepare()
             }
+            val command = SessionCommand(PlaybackService.COMMAND_SKIP_PREVIOUS, Bundle.EMPTY)
+            if (controller.isSessionCommandAvailable(command)) {
+                AppErrorLog.info(
+                    tag = "MediaController.skipToPrevious",
+                    message = "Dispatching COMMAND_SKIP_PREVIOUS (count=${controller.mediaItemCount}, index=${controller.currentMediaItemIndex}, shuffle=${controller.shuffleModeEnabled})",
+                )
+                sendCustomCommandChecked(controller, command, Bundle.EMPTY) {
+                    fallbackSkipPrevious(controller)
+                }
+                return@withControllerOnMain
+            }
             if (controller.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
                 AppErrorLog.info(
                     tag = "MediaController.skipToPrevious",
@@ -667,13 +682,6 @@ class Media3PlayerController private constructor(
                 if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
                 if (!controller.isPlaying) controller.play()
                 syncFromController()
-                return@withControllerOnMain
-            }
-            val command = SessionCommand(PlaybackService.COMMAND_SKIP_PREVIOUS, Bundle.EMPTY)
-            if (controller.isSessionCommandAvailable(command)) {
-                sendCustomCommandChecked(controller, command, Bundle.EMPTY) {
-                    fallbackSkipPrevious(controller)
-                }
                 return@withControllerOnMain
             }
             fallbackSkipPrevious(controller)
