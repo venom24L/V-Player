@@ -513,7 +513,6 @@
     <!-- Smart Playlist: Most Played -->
     <string name="most_played_playlist_title">الأكثر تشغيلاً</string>
     <string name="most_played_playlist_subtitle">أعلى 100 مقطع شغّلتها يدوياً</string>
-    <string name="most_played_playlist_badge">ذكية</string>
     <string name="most_played_rank_badge">#%1$d</string>
     <string name="most_played_featured_label">الأول في الاستماع</string>
     <string name="most_played_cd_back">العودة إلى قوائم التشغيل</string>

@@ -1085,14 +1085,29 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     override suspend fun scanLibraryLyrics(
         safFolderUris: Set<String>,
-    ): com.vplayer.core.data.local.lyrics.LyricsScanSummary =
-        com.vplayer.core.data.local.lyrics.LyricsLibraryScanner(
+    ): com.vplayer.core.data.local.lyrics.LyricsScanSummary {
+        val prefs = withContext(ioDispatcher) {
+            context.getSharedPreferences(LYRICS_SCANNER_PREFS_NAME, Context.MODE_PRIVATE)
+        }
+        val storedVersion = prefs.getInt(KEY_LYRICS_SCANNER_VERSION, 0)
+        val forceRescanMissing = storedVersion < CURRENT_LYRICS_SCANNER_VERSION
+        val summary = com.vplayer.core.data.local.lyrics.LyricsLibraryScanner(
             contentResolver = contentResolver,
             trackDao = trackDao,
             trackLyricsDao = trackLyricsDao,
             trackStatsDao = trackStatsDao,
             ioDispatcher = ioDispatcher,
-        ).scanIncremental(safFolderUris = safFolderUris)
+        ).scanIncremental(
+            safFolderUris = safFolderUris,
+            forceRescanMissing = forceRescanMissing,
+        )
+        if (forceRescanMissing) {
+            withContext(ioDispatcher) {
+                prefs.edit().putInt(KEY_LYRICS_SCANNER_VERSION, CURRENT_LYRICS_SCANNER_VERSION).apply()
+            }
+        }
+        return summary
+    }
 
     override suspend fun markTrackHasLyrics(
         trackId: Long,
@@ -1400,4 +1415,10 @@ class LocalMediaLibraryRepository @Inject constructor(
             .replace("\\", "\\\\")
             .replace("%", "\\%")
             .replace("_", "\\_")
+
+    private companion object {
+        const val LYRICS_SCANNER_PREFS_NAME = "vplayer_lyrics_scanner_prefs"
+        const val KEY_LYRICS_SCANNER_VERSION = "lyrics_scanner_version"
+        const val CURRENT_LYRICS_SCANNER_VERSION = 2
+    }
 }

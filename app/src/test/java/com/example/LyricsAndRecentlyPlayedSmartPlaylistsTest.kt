@@ -356,6 +356,13 @@ class LyricsAndRecentlyPlayedSmartPlaylistsTest {
             statsDao.setHasLyrics(1L, TrackFingerprint.fromTrack(tSaved), hasLyrics = false, lyricsDismissed = true)
             scanner.scanIncremental()
             assertFalse(1L in statsDao.observeTracksWithLyrics(MediaType.AUDIO.name).first().map { it.id })
+
+            // One-time scanner upgrade rescan re-probes unchanged missing tracks (track 4)
+            // while still skipping explicitly dismissed track 1.
+            probedIds.clear()
+            scanner.scanIncremental(forceRescanMissing = true)
+            assertTrue("Expected track 4 to be re-probed when forceRescanMissing=true", 4L in probedIds)
+            assertFalse("Expected dismissed track 1 not to be re-probed", 1L in probedIds)
         }
 
     @Test

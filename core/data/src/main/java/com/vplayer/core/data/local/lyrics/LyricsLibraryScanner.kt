@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.File
 import java.io.InputStream
-import java.nio.charset.Charset
+import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -65,6 +65,7 @@ class LyricsLibraryScanner(
 ) {
     suspend fun scanIncremental(
         safFolderUris: Set<String> = emptySet(),
+        forceRescanMissing: Boolean = false,
     ): LyricsScanSummary = withContext(ioDispatcher) {
         val allTracks = trackDao.getTracksByType(MediaType.AUDIO.name)
             .filter { !it.isTrashed }
@@ -114,7 +115,8 @@ class LyricsLibraryScanner(
                         // Preserve existing embedded scan marker so we still notice if .lrc is later removed.
                         resolvedScannedModified = existing?.lyricsScannedDateModified ?: -1L
                     }
-                    existing != null &&
+                    !forceRescanMissing &&
+                        existing != null &&
                         existing.lyricsScannedDateModified >= 0L &&
                         existing.lyricsScannedDateModified == track.dateModified &&
                         existing.fingerprint == fingerprint &&
@@ -205,21 +207,64 @@ class LyricsLibraryScanner(
         ) {
             runCatching {
                 val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
-                val projection = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                collectSafLrcBaseNamesRecursive(
+                    contentResolver = contentResolver,
+                    treeUri = treeUri,
+                    parentDocId = rootDocId,
+                    depth = 0,
+                    visitedDocIds = HashSet(),
+                    out = out,
+                )
+            }
+        }
+
+        private fun collectSafLrcBaseNamesRecursive(
+            contentResolver: ContentResolver,
+            treeUri: Uri,
+            parentDocId: String,
+            depth: Int,
+            visitedDocIds: MutableSet<String>,
+            out: MutableSet<String>,
+        ) {
+            if (depth > MAX_SAF_FOLDER_DEPTH || !visitedDocIds.add(parentDocId)) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            val childFolders = mutableListOf<String>()
+            runCatching {
                 contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                     if (nameCol < 0) return@use
                     while (cursor.moveToNext()) {
                         val displayName = cursor.getString(nameCol)?.trim().orEmpty()
-                        if (displayName.lowercase(Locale.ROOT).endsWith(".lrc")) {
-                            val base = displayName.substringBeforeLast('.').trim().lowercase(Locale.ROOT)
+                        val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR && idCol >= 0 && depth < MAX_SAF_FOLDER_DEPTH) {
+                            cursor.getString(idCol)?.let(childFolders::add)
+                        } else if (displayName.lowercase(Locale.ROOT).endsWith(".lrc")) {
+                            val base = normalizeBaseName(displayName.substringBeforeLast('.'))
                             if (base.isNotEmpty()) out.add(base)
                         }
                     }
                 }
             }
+            for (folderId in childFolders) {
+                collectSafLrcBaseNamesRecursive(
+                    contentResolver = contentResolver,
+                    treeUri = treeUri,
+                    parentDocId = folderId,
+                    depth = depth + 1,
+                    visitedDocIds = visitedDocIds,
+                    out = out,
+                )
+            }
         }
+
+        private const val MAX_SAF_FOLDER_DEPTH = 2
 
         private fun collectDirectFolderLrcBaseNames(folderPath: String): Set<String> {
             val result = HashSet<String>()
@@ -241,7 +286,7 @@ class LyricsLibraryScanner(
                     }
                 }.getOrNull().orEmpty()
                 for (lrcFile in files) {
-                    val base = lrcFile.name.substringBeforeLast('.').trim().lowercase(Locale.ROOT)
+                    val base = normalizeBaseName(lrcFile.name.substringBeforeLast('.'))
                     if (base.isNotEmpty()) result.add(base)
                 }
             }
@@ -249,7 +294,13 @@ class LyricsLibraryScanner(
         }
 
         internal fun normalizeFolderKey(path: String): String =
-            path.replace('\\', '/').trimEnd('/').trim().lowercase(Locale.ROOT)
+            Normalizer.normalize(
+                path.replace('\\', '/').trimEnd('/').trim().lowercase(Locale.ROOT),
+                Normalizer.Form.NFC,
+            )
+
+        internal fun normalizeBaseName(raw: String): String =
+            Normalizer.normalize(raw.trim().lowercase(Locale.ROOT), Normalizer.Form.NFC)
     }
 }
 
@@ -278,24 +329,23 @@ class SidecarLrcIndex(
 
     private fun candidateBaseNames(track: TrackEntity): List<String> {
         val result = ArrayList<String>(2)
-        val fileBase = track.fileName.substringBeforeLast('.').trim().lowercase(Locale.ROOT)
+        val fileBase = LyricsLibraryScanner.normalizeBaseName(track.fileName.substringBeforeLast('.'))
         if (fileBase.isNotEmpty()) result.add(fileBase)
-        val titleBase = track.title.substringBeforeLast('.').trim().lowercase(Locale.ROOT)
+        val titleBase = LyricsLibraryScanner.normalizeBaseName(track.title.substringBeforeLast('.'))
         if (titleBase.isNotEmpty() && titleBase != fileBase) result.add(titleBase)
         return result
     }
 }
 
 /**
- * Lightweight bounded embedded lyrics detector supporting:
- * - MP3 ID3v2.3 / ID3v2.4 `USLT` frames (UTF-8, UTF-16, UTF-16BE, ISO-8859-1)
- * - FLAC Vorbis comment blocks (`LYRICS=` / `UNSYNCEDLYRICS=`)
- *
- * Reads at most 512 KB of the audio header to stay fast and memory-safe on low-RAM devices.
+ * Lightweight bounded embedded lyrics detector delegating to [EmbeddedLyricsReader] so the
+ * background playlist scanner and in-player lyrics sheet share identical format support:
+ * - MP3 ID3v2.2 (`ULT`), ID3v2.3 / ID3v2.4 (`USLT`, `TXXX`, `SYLT`)
+ * - FLAC (`VORBIS_COMMENT`)
+ * - MP4 / M4A / AAC (`©lyr`)
+ * - OGG Vorbis / Opus (`OggS`)
  */
 object EmbeddedLyricsDetector {
-    private const val MAX_TAG_HEADER_BYTES = 512 * 1024
-
     fun hasEmbeddedLyrics(contentResolver: ContentResolver, contentUri: String): Boolean {
         if (contentUri.isBlank()) return false
         val uri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return false
@@ -304,156 +354,6 @@ object EmbeddedLyricsDetector {
         }.getOrDefault(false)
     }
 
-    fun hasEmbeddedLyricsInStream(input: InputStream): Boolean {
-        val header = ByteArray(MAX_TAG_HEADER_BYTES)
-        var totalRead = 0
-        while (totalRead < header.size) {
-            val read = input.read(header, totalRead, header.size - totalRead)
-            if (read <= 0) break
-            totalRead += read
-        }
-        if (totalRead < 10) return false
-
-        if (header[0] == 'I'.code.toByte() &&
-            header[1] == 'D'.code.toByte() &&
-            header[2] == '3'.code.toByte()
-        ) {
-            return hasId3v2Uslt(header, totalRead)
-        }
-
-        if (header[0] == 'f'.code.toByte() &&
-            header[1] == 'L'.code.toByte() &&
-            header[2] == 'a'.code.toByte() &&
-            header[3] == 'C'.code.toByte()
-        ) {
-            return hasFlacVorbisLyrics(header, totalRead)
-        }
-
-        return false
-    }
-
-    private fun hasId3v2Uslt(bytes: ByteArray, length: Int): Boolean {
-        val majorVersion = bytes[3].toInt() and 0xFF
-        if (majorVersion !in 3..4) return false
-        val tagSize = syncSafeInt(bytes, 6)
-        val limit = (10 + tagSize).coerceAtMost(length)
-        var pos = 10
-
-        while (pos + 10 <= limit) {
-            val frameId = String(bytes, pos, 4, Charsets.ISO_8859_1)
-            if (frameId.all { it == '\u0000' }) break
-            val frameSize = if (majorVersion == 4) {
-                syncSafeInt(bytes, pos + 4)
-            } else {
-                bigEndianInt(bytes, pos + 4)
-            }
-            if (frameSize <= 0 || pos + 10 + frameSize > limit) break
-
-            if (frameId == "USLT") {
-                val contentStart = pos + 10
-                val contentEnd = contentStart + frameSize
-                if (contentEnd - contentStart >= 4) {
-                    val encoding = bytes[contentStart].toInt() and 0xFF
-                    val text = decodeId3TextAfterDescriptor(bytes, contentStart + 4, contentEnd, encoding)
-                    if (!text.isNullOrBlank()) return true
-                }
-            }
-            pos += 10 + frameSize
-        }
-        return false
-    }
-
-    private fun decodeId3TextAfterDescriptor(
-        bytes: ByteArray,
-        start: Int,
-        end: Int,
-        encoding: Int,
-    ): String? {
-        val isTwoByte = encoding == 1 || encoding == 2
-        var textStart = start
-        if (isTwoByte) {
-            while (textStart + 1 < end) {
-                if (bytes[textStart] == 0.toByte() && bytes[textStart + 1] == 0.toByte()) {
-                    textStart += 2
-                    break
-                }
-                textStart += 2
-            }
-        } else {
-            while (textStart < end) {
-                if (bytes[textStart] == 0.toByte()) {
-                    textStart += 1
-                    break
-                }
-                textStart++
-            }
-        }
-        if (textStart >= end) return null
-        val charset: Charset = when (encoding) {
-            1 -> Charsets.UTF_16
-            2 -> Charsets.UTF_16BE
-            3 -> Charsets.UTF_8
-            else -> Charsets.ISO_8859_1
-        }
-        return String(bytes, textStart, end - textStart, charset).trim('\u0000', ' ', '\r', '\n')
-    }
-
-    private fun hasFlacVorbisLyrics(bytes: ByteArray, length: Int): Boolean {
-        var pos = 4
-        while (pos + 4 <= length) {
-            val blockHeader = bytes[pos].toInt() and 0xFF
-            val isLast = (blockHeader and 0x80) != 0
-            val blockType = blockHeader and 0x7F
-            val blockSize = ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
-                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
-                (bytes[pos + 3].toInt() and 0xFF)
-            pos += 4
-            if (pos + blockSize > length) break
-
-            if (blockType == 4 && blockSize >= 8) {
-                var vp = pos
-                val vendorLen = littleEndianInt(bytes, vp)
-                vp += 4 + vendorLen
-                if (vp + 4 <= pos + blockSize) {
-                    val count = littleEndianInt(bytes, vp)
-                    vp += 4
-                    for (i in 0 until count) {
-                        if (vp + 4 > pos + blockSize) break
-                        val len = littleEndianInt(bytes, vp)
-                        vp += 4
-                        if (len < 0 || vp + len > pos + blockSize) break
-                        val comment = String(bytes, vp, len, Charsets.UTF_8)
-                        vp += len
-                        val upper = comment.uppercase(Locale.ROOT)
-                        if (upper.startsWith("LYRICS=") && comment.substring(7).isNotBlank()) {
-                            return true
-                        } else if (upper.startsWith("UNSYNCEDLYRICS=") && comment.substring(15).isNotBlank()) {
-                            return true
-                        }
-                    }
-                }
-            }
-            pos += blockSize
-            if (isLast) break
-        }
-        return false
-    }
-
-    private fun syncSafeInt(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0x7F) shl 21) or
-            ((bytes[offset + 1].toInt() and 0x7F) shl 14) or
-            ((bytes[offset + 2].toInt() and 0x7F) shl 7) or
-            (bytes[offset + 3].toInt() and 0x7F)
-
-    private fun bigEndianInt(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0xFF) shl 24) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
-            (bytes[offset + 3].toInt() and 0xFF)
-
-    private fun littleEndianInt(bytes: ByteArray, offset: Int): Int =
-        (bytes[offset].toInt() and 0xFF) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+    fun hasEmbeddedLyricsInStream(input: InputStream): Boolean =
+        !EmbeddedLyricsReader.readEmbeddedLyrics(input).isNullOrBlank()
 }

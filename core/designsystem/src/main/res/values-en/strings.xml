@@ -513,7 +513,6 @@
     <!-- Smart Playlist: Most Played -->
     <string name="most_played_playlist_title">Most Played</string>
     <string name="most_played_playlist_subtitle">Top 100 tracks you played manually</string>
-    <string name="most_played_playlist_badge">Smart</string>
     <string name="most_played_rank_badge">#%1$d</string>
     <string name="most_played_featured_label">#1 Top Track</string>
     <string name="most_played_cd_back">Back to playlists</string>
