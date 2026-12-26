@@ -1,5 +1,6 @@
 package com.vplayer.core.designsystem.components
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,25 +11,29 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +62,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -74,12 +80,13 @@ import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import kotlin.math.roundToInt
 
 /**
- * Shared "Edit Info" dialog used by both Now Playing and Library long-press actions.
- * - Edits the displayed title stored in `track_overrides` (or optionally writes to the audio file).
- * - Includes a live font picker (Space Grotesk, IBM Plex Sans Arabic, Cairo, Tajawal) with live preview.
- * - Supports per-track custom cover selection via Android Photo Picker (zero storage permissions),
- *   a Remove Cover action, and an LTR Edge Softness slider with live Dark & Light theme previews.
- * - Provides a one-tap "Reset to original" action.
+ * Full-screen "Edit Track Info" editor used by both Now Playing and Library actions.
+ *
+ * Designed so all controls (title input, live preview, 2x4 font preview grid showing the
+ * song name in each distinct Arabic/Latin typeface, cover picker with Dark & Light previews,
+ * strictly LTR edge-softness slider, apply-to-file toggle, reset, and save) fit cleanly
+ * without scrolling on a 360x800dp Samsung Galaxy A06 at default font scale.
+ * Vertical scrolling activates seamlessly when system font size is enlarged or the IME is open.
  */
 @Composable
 fun EditTrackInfoDialog(
@@ -145,273 +152,361 @@ fun EditTrackInfoDialog(
     val previewTitle = titleInput.trim().ifBlank { effectiveOriginalTitle }
     val defaultFontFamily = MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily
     val previewFontFamily = resolveTrackTitleFontFamily(selectedFontKey, defaultFontFamily)
+    val isMissingRequiredFileTitle = applyToFile && titleInput.trim().isEmpty()
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
+        BackHandler(onBack = onDismiss)
+
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            tonalElevation = 0.dp,
-            shadowElevation = 8.dp,
+                .fillMaxSize()
+                .testTag("edit_info_fullscreen_root"),
+            color = MaterialTheme.colorScheme.background,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.edit_info_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.testTag("edit_info_dialog_title"),
-                )
+            Box(modifier = Modifier.fillMaxSize()) {
+                NothingDotGridBackground(modifier = Modifier.fillMaxSize())
 
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .imePadding(),
                 ) {
-                    val isMissingRequiredFileTitle = applyToFile && titleInput.trim().isEmpty()
-                    OutlinedTextField(
-                        value = titleInput,
-                        onValueChange = { titleInput = it },
-                        label = {
-                            Text(
-                                text = stringResource(R.string.edit_info_name_label),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        },
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.edit_info_name_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        },
-                        isError = isMissingRequiredFileTitle,
-                        supportingText = if (isMissingRequiredFileTitle) {
-                            {
-                                Text(
-                                    text = stringResource(R.string.edit_info_file_empty_name_error),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            textDirection = TextDirection.ContentOrRtl,
-                        ),
+                    // 1. Compact Full-Screen Header (Back/Cancel | Title | Reset)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("edit_info_title_input"),
-                    )
-
-                    Text(
-                        text = stringResource(R.string.edit_info_original_fmt, effectiveOriginalTitle),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            textDirection = TextDirection.ContentOrRtl,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    // Live title preview card
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.background,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("edit_info_preview_card"),
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("edit_info_cancel_button"),
+                        ) {
+                            Icon(
+                                painter = painterResource(VPlayerUiIcons.Back),
+                                contentDescription = stringResource(R.string.ui_cancel),
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.edit_info_title),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                                .testTag("edit_info_dialog_title"),
+                        )
+                        TextButton(
+                            onClick = {
+                                onReset()
+                                onDismiss()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .widthIn(min = 48.dp)
+                                .testTag("edit_info_reset_button"),
                         ) {
                             Text(
-                                text = stringResource(R.string.edit_info_preview_label),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = previewTitle,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontFamily = previewFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textDirection = TextDirection.ContentOrRtl,
-                                    letterSpacing = 0.sp,
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                textAlign = TextAlign.Start,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("edit_info_preview_text"),
+                                text = stringResource(R.string.edit_info_reset),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
                             )
                         }
                     }
 
-                    // Custom Cover & Edge Softness section
-                    Text(
-                        text = stringResource(R.string.edit_info_cover_section),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
+                    DottedDivider()
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth(),
+                    // 2. Main compact editor content (fits A06 without scroll; scrolls if keyboard/large font)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .testTag("edit_info_scroll_column"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        // Display name input
+                        OutlinedTextField(
+                            value = titleInput,
+                            onValueChange = { titleInput = it },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.edit_info_name_label),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.edit_info_name_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            isError = isMissingRequiredFileTitle,
+                            supportingText = if (isMissingRequiredFileTitle) {
+                                {
+                                    Text(
+                                        text = stringResource(R.string.edit_info_file_empty_name_error),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                textDirection = TextDirection.ContentOrRtl,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_info_title_input"),
+                        )
+
+                        // Compact live preview card (also shows original title subtly in header row)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_info_preview_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.edit_info_preview_label),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.edit_info_original_fmt,
+                                            effectiveOriginalTitle,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            textDirection = TextDirection.ContentOrRtl,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 8.dp),
+                                    )
+                                }
+                                Text(
+                                    text = previewTitle,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 17.sp,
+                                        fontFamily = previewFontFamily,
+                                        fontWeight = FontWeight.Normal,
+                                        textDirection = TextDirection.ContentOrRtl,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    textAlign = TextAlign.Start,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("edit_info_preview_text"),
+                                )
+                            }
+                        }
+
+                        // 2x4 Font Preview Grid (Default + 4 Arabic + 3 Latin)
+                        Text(
+                            text = stringResource(R.string.edit_info_font_label),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .testTag("edit_info_font_grid"),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(
-                                                ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                            ),
-                                        )
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("edit_info_pick_cover_button"),
+                            TrackTitleFontOption.entries.chunked(2).forEach { rowOptions ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Image,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text(
-                                        text = stringResource(
-                                            if (hasDraftCover) {
-                                                R.string.edit_info_change_cover
-                                            } else {
-                                                R.string.edit_info_pick_cover
-                                            },
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-
-                                if (hasDraftCover) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            pickedCoverUri = null
-                                            coverRemoved = true
-                                            draftEdgeSoftness = 0f
-                                        },
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error,
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("edit_info_remove_cover_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
+                                    rowOptions.forEach { option ->
+                                        FontPreviewTile(
+                                            option = option,
+                                            previewTitle = previewTitle,
+                                            isSelected = selectedFontKey == option.key,
+                                            fontFamily = option.fontFamily ?: defaultFontFamily,
+                                            onClick = { selectedFontKey = option.key },
+                                            modifier = Modifier.weight(1f),
                                         )
-                                        Spacer(modifier = Modifier.size(4.dp))
-                                        Text(
-                                            text = stringResource(R.string.edit_info_remove_cover),
-                                            maxLines = 1,
-                                        )
+                                    }
+                                    if (rowOptions.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
+                        }
 
-                            if (!hasDraftCover) {
-                                Text(
-                                    text = stringResource(R.string.edit_info_cover_empty),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-
-                            // Dual Dark & Light Live Previews
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CoverThemePreviewTile(
-                                    label = stringResource(R.string.edit_info_preview_dark),
-                                    backgroundColor = VPlayerColors.DarkBackground,
-                                    borderColor = VPlayerColors.DarkOutline,
-                                    labelColor = VPlayerColors.DarkTextSecondary,
-                                    fallbackContainerColor = VPlayerColors.DarkSurface,
-                                    fallbackIconTint = VPlayerColors.DarkTextMuted,
-                                    bitmap = previewBitmap,
-                                    edgeSoftness = draftEdgeSoftness,
-                                    testTag = "edit_info_cover_preview_dark",
-                                    modifier = Modifier.weight(1f),
-                                )
-                                CoverThemePreviewTile(
-                                    label = stringResource(R.string.edit_info_preview_light),
-                                    backgroundColor = VPlayerColors.LightBackground,
-                                    borderColor = VPlayerColors.LightOutline,
-                                    labelColor = VPlayerColors.LightTextSecondary,
-                                    fallbackContainerColor = VPlayerColors.LightSurface,
-                                    fallbackIconTint = VPlayerColors.LightTextMuted,
-                                    bitmap = previewBitmap,
-                                    edgeSoftness = draftEdgeSoftness,
-                                    testTag = "edit_info_cover_preview_light",
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-
-                            // Edge Softness Slider (forced LTR per progress/slider rule)
+                        // Compact Custom Cover & Edge Softness Card
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Column(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.edit_info_edge_softness_label,
-                                        (draftEdgeSoftness * 100f).roundToInt(),
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CoverThemePreviewTile(
+                                        label = stringResource(R.string.edit_info_preview_dark),
+                                        backgroundColor = VPlayerColors.DarkBackground,
+                                        borderColor = VPlayerColors.DarkOutline,
+                                        labelColor = VPlayerColors.DarkTextSecondary,
+                                        fallbackContainerColor = VPlayerColors.DarkSurface,
+                                        fallbackIconTint = VPlayerColors.DarkTextMuted,
+                                        bitmap = previewBitmap,
+                                        edgeSoftness = draftEdgeSoftness,
+                                        testTag = "edit_info_cover_preview_dark",
+                                    )
+                                    CoverThemePreviewTile(
+                                        label = stringResource(R.string.edit_info_preview_light),
+                                        backgroundColor = VPlayerColors.LightBackground,
+                                        borderColor = VPlayerColors.LightOutline,
+                                        labelColor = VPlayerColors.LightTextSecondary,
+                                        fallbackContainerColor = VPlayerColors.LightSurface,
+                                        fallbackIconTint = VPlayerColors.LightTextMuted,
+                                        bitmap = previewBitmap,
+                                        edgeSoftness = draftEdgeSoftness,
+                                        testTag = "edit_info_cover_preview_light",
+                                    )
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.edit_info_cover_section),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    photoPickerLauncher.launch(
+                                                        PickVisualMediaRequest(
+                                                            ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                                        ),
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("edit_info_pick_cover_button"),
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(VPlayerUiIcons.Image),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(
+                                                        if (hasDraftCover) {
+                                                            R.string.edit_info_change_cover
+                                                        } else {
+                                                            R.string.edit_info_pick_cover
+                                                        },
+                                                    ),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (hasDraftCover) {
+                                                IconButton(
+                                                    onClick = {
+                                                        pickedCoverUri = null
+                                                        coverRemoved = true
+                                                        draftEdgeSoftness = 0f
+                                                    },
+                                                    modifier = Modifier.testTag("edit_info_remove_cover_button"),
+                                                ) {
+                                                    Icon(
+                                                        painter = painterResource(VPlayerUiIcons.Trash),
+                                                        contentDescription = stringResource(R.string.edit_info_remove_cover),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Edge Softness Slider (strictly LTR)
                                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Text(
-                                            text = stringResource(R.string.edit_info_edge_sharp),
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "${stringResource(R.string.edit_info_edge_sharp)} ${(draftEdgeSoftness * 100f).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
                                         )
                                         Slider(
                                             value = draftEdgeSoftness,
@@ -424,241 +519,244 @@ fun EditTrackInfoDialog(
                                             ),
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("edit_info_edge_softness_slider"),
                                         )
                                         Text(
                                             text = stringResource(R.string.edit_info_edge_soft),
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
                                         )
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Text(
-                        text = stringResource(R.string.edit_info_font_label),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        TrackTitleFontOption.entries.forEach { option ->
-                            val isSelected = selectedFontKey == option.key
-                            val optionFont = option.fontFamily ?: defaultFontFamily
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                } else {
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.6f)
-                                },
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(
-                                        role = Role.RadioButton,
-                                        onClick = { selectedFontKey = option.key },
-                                    )
-                                    .testTag("edit_info_font_${option.name.lowercase()}"),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = stringResource(option.labelResId),
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = optionFont,
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onBackground
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = option.previewSample,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = optionFont,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(start = 8.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (applyToFile) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                        } else {
-                            MaterialTheme.colorScheme.background.copy(alpha = 0.6f)
-                        },
-                        border = BorderStroke(
-                            width = 1.dp,
+                        // Compact Apply-to-file toggle row
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
                             color = if (applyToFile) {
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                             } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                MaterialTheme.colorScheme.surface
                             },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(
-                                role = Role.Switch,
-                                onClick = { applyToFile = !applyToFile },
-                            )
-                            .testTag("edit_info_apply_to_file_row"),
-                    ) {
-                        Row(
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (applyToFile) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                },
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.edit_info_apply_to_file_title),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onBackground,
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    role = Role.Switch,
+                                    onClick = { applyToFile = !applyToFile },
                                 )
-                                Text(
-                                    text = stringResource(R.string.edit_info_apply_to_file_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                .testTag("edit_info_apply_to_file_row"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.edit_info_apply_to_file_title),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.edit_info_apply_to_file_subtitle),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Switch(
+                                    checked = applyToFile,
+                                    onCheckedChange = { applyToFile = it },
+                                    modifier = Modifier.testTag("edit_info_apply_to_file_switch"),
                                 )
                             }
-                            Switch(
-                                checked = applyToFile,
-                                onCheckedChange = { applyToFile = it },
-                                modifier = Modifier.testTag("edit_info_apply_to_file_switch"),
-                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(2.dp))
-                    TextButton(
-                        onClick = {
-                            onReset()
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("edit_info_reset_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.edit_info_reset),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
+                    DottedDivider()
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
+                    // 3. Fixed bottom Save action
+                    Box(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .widthIn(min = 48.dp)
-                            .testTag("edit_info_cancel_button"),
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.ui_cancel),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            val trimmed = titleInput.trim()
-                            val fontKey = selectedFontKey.takeIf { it.isNotBlank() }
-                            val effectiveSoftness = if (hasDraftCover) draftEdgeSoftness else null
-                            val saveHandler = onSaveWithCover
-                            if (applyToFile) {
-                                if (trimmed.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                val trimmed = titleInput.trim()
+                                val fontKey = selectedFontKey.takeIf { it.isNotBlank() }
+                                val effectiveSoftness = if (hasDraftCover) draftEdgeSoftness else null
+                                val saveHandler = onSaveWithCover
+                                if (applyToFile) {
+                                    if (trimmed.isNotEmpty()) {
+                                        if (saveHandler != null) {
+                                            saveHandler(
+                                                trimmed,
+                                                fontKey,
+                                                true,
+                                                pickedCoverUri,
+                                                coverRemoved,
+                                                effectiveSoftness,
+                                            )
+                                        } else {
+                                            onSave(trimmed, fontKey, true)
+                                        }
+                                        onDismiss()
+                                    }
+                                } else {
+                                    val customTitle = trimmed.takeIf {
+                                        it.isNotEmpty() && it != effectiveOriginalTitle
+                                    }
                                     if (saveHandler != null) {
                                         saveHandler(
-                                            trimmed,
+                                            customTitle,
                                             fontKey,
-                                            true,
+                                            false,
                                             pickedCoverUri,
                                             coverRemoved,
                                             effectiveSoftness,
                                         )
                                     } else {
-                                        onSave(trimmed, fontKey, true)
+                                        onSave(customTitle, fontKey, false)
                                     }
                                     onDismiss()
                                 }
-                            } else {
-                                val customTitle = trimmed.takeIf {
-                                    it.isNotEmpty() && it != effectiveOriginalTitle
-                                }
-                                if (saveHandler != null) {
-                                    saveHandler(
-                                        customTitle,
-                                        fontKey,
-                                        false,
-                                        pickedCoverUri,
-                                        coverRemoved,
-                                        effectiveSoftness,
-                                    )
-                                } else {
-                                    onSave(customTitle, fontKey, false)
-                                }
-                                onDismiss()
-                            }
-                        },
-                        enabled = !applyToFile || titleInput.trim().isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .heightIn(min = 48.dp)
-                            .testTag("edit_info_save_button"),
-                    ) {
-                        Text(text = stringResource(R.string.edit_info_save))
+                            },
+                            enabled = !applyToFile || titleInput.trim().isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("edit_info_save_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.edit_info_save),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FontPreviewTile(
+    option: TrackTitleFontOption,
+    previewTitle: String,
+    isSelected: Boolean,
+    fontFamily: FontFamily,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            },
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .testTag("edit_info_font_${option.name.lowercase()}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = option.previewSample,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isSelected) {
+                    NothingStatusDot(
+                        isActive = true,
+                        contentDescription = stringResource(option.labelResId),
+                        size = 6.dp,
+                    )
+                }
+            }
+            Text(
+                text = previewTitle,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.Normal,
+                    textDirection = TextDirection.ContentOrRtl,
+                    letterSpacing = 0.sp,
+                ),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onBackground
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_info_font_sample_${option.name.lowercase()}"),
+            )
         }
     }
 }
@@ -677,28 +775,19 @@ private fun CoverThemePreviewTile(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         color = backgroundColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier.testTag(testTag),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = labelColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             Box(
                 modifier = Modifier
-                    .size(84.dp)
+                    .size(46.dp)
                     .softEdgeMask(if (bitmap != null) edgeSoftness else 0f),
                 contentAlignment = Alignment.Center,
             ) {
@@ -713,19 +802,26 @@ private fun CoverThemePreviewTile(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(fallbackContainerColor),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Album,
+                            painter = painterResource(VPlayerUiIcons.Disc),
                             contentDescription = null,
                             tint = fallbackIconTint,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,31 +46,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -94,10 +77,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -110,7 +96,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.sp
@@ -125,12 +115,14 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
+import com.vplayer.core.player.util.BatteryOptimizationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -192,6 +184,17 @@ fun SettingsRoute(
         viewModel.onPermissionResult(MediaPermissionHelper.hasAudioReadPermission(context))
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRevision++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val hasAudioPerm = remember(permissionRevision) {
         MediaPermissionHelper.hasAudioReadPermission(context)
     }
@@ -200,6 +203,9 @@ fun SettingsRoute(
     }
     val hasNotifPerm = remember(permissionRevision) {
         MediaPermissionHelper.hasNotificationPermission(context)
+    }
+    val isIgnoringBatteryOpt = remember(permissionRevision) {
+        BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
     }
 
     SettingsScreen(
@@ -210,11 +216,25 @@ fun SettingsRoute(
         hasAudioPermission = hasAudioPerm,
         hasVideoPermission = hasVideoPerm,
         hasNotificationPermission = hasNotifPerm,
+        isIgnoringBatteryOptimizations = isIgnoringBatteryOpt,
         onRequestMissingPermissions = {
             val missing = MediaPermissionHelper.missingRuntimePermissions(context)
             if (missing.isNotEmpty()) {
                 permissionsLauncher.launch(missing)
             }
+        },
+        onRequestNotificationPermission = {
+            val notifPerm = MediaPermissionHelper.requiredNotificationPermission()
+            if (notifPerm != null && !MediaPermissionHelper.hasNotificationPermission(context)) {
+                permissionsLauncher.launch(arrayOf(notifPerm))
+            }
+        },
+        onRequestBatteryOptimization = {
+            viewModel.setBatteryOptimizationPromptDismissed(true)
+            BatteryOptimizationHelper.launchRequestExemption(context)
+        },
+        onOpenBatterySettings = {
+            BatteryOptimizationHelper.launchBatteryUsageSettings(context)
         },
         onOpenAppSettings = {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -268,7 +288,11 @@ fun SettingsScreen(
     hasAudioPermission: Boolean = true,
     hasVideoPermission: Boolean = true,
     hasNotificationPermission: Boolean = true,
+    isIgnoringBatteryOptimizations: Boolean = true,
     onRequestMissingPermissions: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
+    onRequestBatteryOptimization: () -> Unit = {},
+    onOpenBatterySettings: () -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
     onSelectLayoutDirection: (isRtl: Boolean) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
@@ -341,7 +365,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NothingIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        painter = painterResource(VPlayerUiIcons.Back),
                         contentDescription = stringResource(
                             if (activeSubPage == SettingsSubPage.HUB) {
                                 DsR.string.settings_cd_back
@@ -389,6 +413,11 @@ fun SettingsScreen(
                 ) { page ->
                     when (page) {
                         SettingsSubPage.HUB -> SettingsHubContent(
+                            appPreferences = appPreferences,
+                            hiddenTracksCount = hiddenTracksCount,
+                            trashedTracksCount = trashedTracksCount,
+                            allPermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission,
+                            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                             scrollState = hubScrollState,
                             onOpenTheme = onOpenThemeSettings,
                             onOpenLanguage = { activeSubPage = SettingsSubPage.LANGUAGE },
@@ -426,8 +455,13 @@ fun SettingsScreen(
 
                         SettingsSubPage.PLAYBACK -> SettingsPlaybackPage(
                             appPreferences = appPreferences,
+                            hasNotificationPermission = hasNotificationPermission,
+                            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                             listState = playbackListState,
                             onEditSeekInterval = { showSeekIntervalDialog = true },
+                            onRequestNotificationPermission = onRequestNotificationPermission,
+                            onRequestBatteryOptimization = onRequestBatteryOptimization,
+                            onOpenBatterySettings = onOpenBatterySettings,
                         )
 
                         SettingsSubPage.PLAY_TIME -> SettingsPlayTimePage(
@@ -459,11 +493,17 @@ fun SettingsScreen(
 }
 
 /**
- * Single-screen compact hub: strictly 6 rows (60dp each), icon + short title + arrow.
- * Zero subtitles, zero expanded controls, zero scrolling needed on handheld devices.
+ * Compact Nothing OS Settings hub arranged as a 2-column card grid (plus a full-width
+ * Error Log card) so all 7 sections fill the viewport comfortably without scrolling on
+ * compact devices (e.g., Galaxy A06 360x800dp) in both Arabic RTL and English LTR.
  */
 @Composable
 private fun SettingsHubContent(
+    appPreferences: AppPreferences,
+    hiddenTracksCount: Int,
+    trashedTracksCount: Int,
+    allPermissionsGranted: Boolean,
+    isIgnoringBatteryOptimizations: Boolean,
     scrollState: ScrollState = rememberScrollState(),
     onOpenTheme: () -> Unit,
     onOpenLanguage: () -> Unit,
@@ -473,103 +513,323 @@ private fun SettingsHubContent(
     onOpenPlayTime: () -> Unit,
     onOpenErrorLog: () -> Unit,
 ) {
+    val directionBadge = stringResource(
+        if (appPreferences.isRtl) {
+            DsR.string.settings_direction_rtl_badge
+        } else {
+            DsR.string.settings_direction_ltr_badge
+        },
+    )
+    val languageBadge = stringResource(
+        when (appPreferences.language) {
+            AppLanguage.ARABIC -> DsR.string.settings_language_arabic_badge
+            AppLanguage.ENGLISH -> DsR.string.settings_language_english_badge
+            AppLanguage.SYSTEM -> DsR.string.settings_language_system_badge
+        },
+    )
+    val seekBadge = stringResource(
+        DsR.string.settings_seek_interval_badge_fmt,
+        appPreferences.seekIntervalSeconds,
+    )
+    val totalPlayTimeBadge = remember(appPreferences.musicPlayTimeMs, appPreferences.videoPlayTimeMs) {
+        formatPlayTimeMs(appPreferences.musicPlayTimeMs + appPreferences.videoPlayTimeMs)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag("settings_list"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        NothingSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.Palette,
+        // Row 1: Theme & Language
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsHubGridCard(
+                painter = painterResource(VPlayerUiIcons.Theme),
                 label = stringResource(DsR.string.settings_nav_theme),
+                badgeText = directionBadge,
                 onClick = onOpenTheme,
                 testTag = "settings_theme_row",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.Language,
+            SettingsHubGridCard(
+                painter = painterResource(VPlayerUiIcons.Language),
                 label = stringResource(DsR.string.settings_nav_language),
+                badgeText = languageBadge,
                 onClick = onOpenLanguage,
                 testTag = "settings_language_row",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.FolderOpen,
+        }
+
+        // Row 2: Files & Recently Deleted
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsHubGridCard(
+                painter = painterResource(VPlayerUiIcons.Folder),
                 label = stringResource(DsR.string.settings_nav_files),
+                badgeText = hiddenTracksCount.takeIf { it > 0 }?.toString(),
+                showAlertDot = !allPermissionsGranted,
                 onClick = onOpenFiles,
                 testTag = "settings_files_row",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.DeleteOutline,
+            SettingsHubGridCard(
+                painter = painterResource(VPlayerUiIcons.Trash),
                 label = stringResource(DsR.string.settings_nav_recently_deleted),
+                badgeText = trashedTracksCount.takeIf { it > 0 }?.toString(),
                 onClick = onOpenRecentlyDeleted,
                 testTag = "settings_recently_deleted_row",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.PlayCircleOutline,
+        }
+
+        // Row 3: Playback & Play Time
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsHubGridCard(
+                painter = painterResource(VPlayerUiIcons.PlaybackSettings),
                 label = stringResource(DsR.string.settings_nav_playback),
+                badgeText = seekBadge,
+                showAlertDot = !isIgnoringBatteryOptimizations,
                 onClick = onOpenPlayback,
                 testTag = "settings_playback_row",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.Schedule,
+            SettingsHubGridCard(
+                painter = painterResource(VPlayerUiIcons.Clock),
                 label = stringResource(DsR.string.settings_nav_playtime),
+                badgeText = totalPlayTimeBadge,
+                badgeForceLtr = true,
                 onClick = onOpenPlayTime,
                 testTag = "settings_playtime_row",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsCompactHubRow(
-                icon = Icons.Rounded.BugReport,
-                label = stringResource(DsR.string.settings_nav_error_log),
-                onClick = onOpenErrorLog,
-                testTag = "settings_error_log_row",
+        }
+
+        // Row 4: Full-width compact Error Log card
+        SettingsHubWideCard(
+            painter = painterResource(VPlayerUiIcons.Diagnostics),
+            label = stringResource(DsR.string.settings_nav_error_log),
+            onClick = onOpenErrorLog,
+            testTag = "settings_error_log_row",
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun SettingsHubIconBadge(
+    painter: Painter,
+) {
+    val accentColor = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = RoundedCornerShape(13.dp),
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(
+            width = 1.dp,
+            color = accentColor.copy(alpha = 0.28f),
+        ),
+        modifier = Modifier.size(42.dp),
+    ) {
+        Box(
+            modifier = Modifier.background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.16f),
+                        MaterialTheme.colorScheme.background,
+                    ),
+                ),
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painter,
+                contentDescription = null,
+                tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                modifier = Modifier.size(22.dp),
             )
         }
     }
 }
 
 @Composable
-private fun SettingsCompactHubRow(
-    icon: ImageVector,
+private fun SettingsHubGridCard(
+    painter: Painter,
+    label: String,
+    badgeText: String? = null,
+    badgeForceLtr: Boolean = false,
+    showAlertDot: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(width = 1.dp, color = MaterialTheme.colorScheme.outline),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .heightIn(min = 126.dp)
+            .testTag(testTag),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                SettingsHubIconBadge(painter = painter)
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (showAlertDot) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
+                    }
+                    if (!badgeText.isNullOrBlank()) {
+                        SettingsHubBadgePill(
+                            text = badgeText,
+                            forceLtr = badgeForceLtr,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    painter = painterResource(VPlayerUiIcons.ChevronRight),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubWideCard(
+    painter: Painter,
     label: String,
     onClick: () -> Unit,
     testTag: String,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .testTag(testTag)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(width = 1.dp, color = MaterialTheme.colorScheme.outline),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .heightIn(min = 72.dp)
+            .testTag(testTag),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsHubIconBadge(painter = painter)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                painter = painterResource(VPlayerUiIcons.ChevronRight),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubBadgePill(
+    text: String,
+    forceLtr: Boolean = false,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+    ) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            text = text,
+            style = if (forceLtr) {
+                VPlayerThemeExtras.textStyles.monoDetail.copy(textDirection = TextDirection.Ltr)
+            } else {
+                VPlayerThemeExtras.textStyles.monoDetail
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
     }
 }
@@ -592,7 +852,7 @@ private fun SettingsLanguagePage(
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_language_label),
                 subtitle = stringResource(DsR.string.settings_language_subtitle),
-                icon = Icons.Rounded.Translate,
+                iconPainter = painterResource(VPlayerUiIcons.Translate),
                 testTag = "settings_group_language",
             ) {
                 SettingsOptionRow(
@@ -653,7 +913,7 @@ private fun SettingsFilesPage(
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_short_audio_label),
                 subtitle = stringResource(DsR.string.settings_short_audio_subtitle),
-                icon = Icons.Rounded.Timer,
+                iconPainter = painterResource(VPlayerUiIcons.Timer),
                 testTag = "settings_group_short_audio",
             ) {
                 SettingsSwitchRow(
@@ -669,11 +929,11 @@ private fun SettingsFilesPage(
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_hidden_files_label),
                 subtitle = stringResource(DsR.string.settings_hidden_files_subtitle),
-                icon = Icons.Rounded.VisibilityOff,
+                iconPainter = painterResource(VPlayerUiIcons.Hidden),
                 testTag = "settings_group_hidden_files",
             ) {
                 SettingsNavRow(
-                    icon = Icons.Rounded.VisibilityOff,
+                    iconPainter = painterResource(VPlayerUiIcons.Hidden),
                     label = stringResource(DsR.string.settings_hidden_files_label),
                     badge = pluralStringResource(
                         DsR.plurals.files_count,
@@ -690,7 +950,7 @@ private fun SettingsFilesPage(
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_system_hidden_label),
                 subtitle = stringResource(DsR.string.settings_system_hidden_subtitle),
-                icon = Icons.Rounded.FolderOpen,
+                iconPainter = painterResource(VPlayerUiIcons.Folder),
                 testTag = "settings_group_system_hidden",
             ) {
                 SettingsSwitchRow(
@@ -743,10 +1003,10 @@ private fun SettingsFilesPage(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.FolderOpen,
+                                    painter = painterResource(VPlayerUiIcons.Folder),
                                     contentDescription = null,
                                     tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                                 Text(
                                     text = stringResource(DsR.string.settings_saf_pick_folder),
@@ -772,7 +1032,7 @@ private fun SettingsFilesPage(
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_permissions_title),
                 subtitle = stringResource(DsR.string.settings_permissions_subtitle),
-                icon = Icons.Rounded.Security,
+                iconPainter = painterResource(VPlayerUiIcons.Shield),
                 testTag = "settings_group_permissions",
             ) {
                 Column(
@@ -782,17 +1042,17 @@ private fun SettingsFilesPage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     PermissionStatusLine(
-                        icon = Icons.Rounded.LibraryMusic,
+                        painter = painterResource(VPlayerUiIcons.MusicLibrary),
                         label = stringResource(DsR.string.welcome_perm_audio_title),
                         granted = hasAudioPermission,
                     )
                     PermissionStatusLine(
-                        icon = Icons.Rounded.VideoLibrary,
+                        painter = painterResource(VPlayerUiIcons.VideoLibrary),
                         label = stringResource(DsR.string.welcome_perm_video_title),
                         granted = hasVideoPermission,
                     )
                     PermissionStatusLine(
-                        icon = Icons.Rounded.NotificationsActive,
+                        painter = painterResource(VPlayerUiIcons.Bell),
                         label = stringResource(DsR.string.welcome_perm_notif_title),
                         granted = hasNotificationPermission,
                     )
@@ -861,7 +1121,7 @@ private fun SettingsFilesPage(
 
 @Composable
 private fun PermissionStatusLine(
-    icon: ImageVector,
+    painter: Painter,
     label: String,
     granted: Boolean,
 ) {
@@ -870,12 +1130,36 @@ private fun PermissionStatusLine(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (granted) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            } else {
+                MaterialTheme.colorScheme.background
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (granted) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                },
+            ),
+            modifier = Modifier.size(28.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painter,
+                    contentDescription = null,
+                    tint = if (granted) {
+                        VPlayerThemeExtras.colors.readableAccentOnSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
@@ -904,8 +1188,13 @@ private fun PermissionStatusLine(
 @Composable
 private fun SettingsPlaybackPage(
     appPreferences: AppPreferences,
+    hasNotificationPermission: Boolean,
+    isIgnoringBatteryOptimizations: Boolean,
     listState: LazyListState = rememberLazyListState(),
     onEditSeekInterval: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
 ) {
     LazyColumn(
         state = listState,
@@ -915,15 +1204,15 @@ private fun SettingsPlaybackPage(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
+        item(key = "seek_interval") {
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_seek_interval_label),
                 subtitle = stringResource(DsR.string.settings_seek_interval_subtitle),
-                icon = Icons.Rounded.FastForward,
+                iconPainter = painterResource(VPlayerUiIcons.Seek),
                 testTag = "settings_group_seek_interval",
             ) {
                 SettingsNavRow(
-                    icon = Icons.Rounded.FastForward,
+                    iconPainter = painterResource(VPlayerUiIcons.Seek),
                     label = stringResource(DsR.string.settings_seek_interval_label),
                     badge = pluralStringResource(
                         DsR.plurals.seconds_count,
@@ -933,6 +1222,284 @@ private fun SettingsPlaybackPage(
                     onClick = onEditSeekInterval,
                     testTag = "settings_seek_interval_row",
                 )
+            }
+        }
+
+        item(key = "background_playback") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_background_playback_title),
+                subtitle = stringResource(DsR.string.settings_background_playback_subtitle),
+                iconPainter = painterResource(VPlayerUiIcons.Battery),
+                testTag = "settings_group_background_playback",
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Battery optimization exemption status
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_battery_opt_status_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isIgnoringBatteryOptimizations) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.background
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isIgnoringBatteryOptimizations) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                },
+                            ),
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(VPlayerUiIcons.Battery),
+                                    contentDescription = null,
+                                    tint = if (isIgnoringBatteryOptimizations) {
+                                        VPlayerThemeExtras.colors.readableAccentOnSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(DsR.string.settings_battery_opt_status_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        NothingStatusDot(
+                            isActive = isIgnoringBatteryOptimizations,
+                            contentDescription = null,
+                            size = 7.dp,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (isIgnoringBatteryOptimizations) {
+                                    DsR.string.settings_battery_opt_status_exempt
+                                } else {
+                                    DsR.string.settings_battery_opt_status_restricted
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isIgnoringBatteryOptimizations) {
+                                VPlayerThemeExtras.colors.readableAccentOnSurface
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier.testTag("settings_battery_opt_status_badge"),
+                        )
+                    }
+
+                    // Background playback notification status
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (hasNotificationPermission) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.background
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (hasNotificationPermission) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                },
+                            ),
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(VPlayerUiIcons.Bell),
+                                    contentDescription = null,
+                                    tint = if (hasNotificationPermission) {
+                                        VPlayerThemeExtras.colors.readableAccentOnSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(DsR.string.settings_bg_notif_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        NothingStatusDot(
+                            isActive = hasNotificationPermission,
+                            contentDescription = null,
+                            size = 7.dp,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (hasNotificationPermission) {
+                                    DsR.string.welcome_status_granted
+                                } else {
+                                    DsR.string.welcome_status_needed
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasNotificationPermission) {
+                                VPlayerThemeExtras.colors.readableAccentOnSurface
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+
+                    if (!isIgnoringBatteryOptimizations) {
+                        Surface(
+                            onClick = onRequestBatteryOptimization,
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_battery_opt_request_button"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(DsR.string.settings_battery_opt_request_btn),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (!hasNotificationPermission) {
+                        Surface(
+                            onClick = onRequestNotificationPermission,
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_bg_notif_request_button"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(DsR.string.settings_bg_notif_grant_btn),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenBatterySettings,
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_battery_settings_button"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(DsR.string.settings_battery_opt_open_settings_btn),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "samsung_guide") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_samsung_guide_title),
+                subtitle = stringResource(DsR.string.settings_samsung_guide_subtitle),
+                iconPainter = painterResource(VPlayerUiIcons.Device),
+                testTag = "settings_group_samsung_guide",
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(DsR.string.settings_samsung_guide_step_1),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(DsR.string.settings_samsung_guide_step_2),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(DsR.string.settings_samsung_guide_step_3),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        onClick = onOpenBatterySettings,
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_samsung_battery_button"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(DsR.string.settings_samsung_guide_open_btn),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -955,7 +1522,7 @@ private fun SettingsPlayTimePage(
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_playtime_title),
                 subtitle = stringResource(DsR.string.settings_playtime_subtitle),
-                icon = Icons.Rounded.Schedule,
+                iconPainter = painterResource(VPlayerUiIcons.Clock),
                 testTag = "settings_group_playtime",
             ) {
                 Column(
@@ -1047,7 +1614,7 @@ private fun SettingsErrorLogPage(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.Share,
+                            painter = painterResource(VPlayerUiIcons.Share),
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -1079,7 +1646,7 @@ private fun SettingsErrorLogPage(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        painter = painterResource(VPlayerUiIcons.Trash),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -1332,9 +1899,9 @@ private fun LogShareRangeDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Share,
+                        painter = painterResource(VPlayerUiIcons.Share),
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                     Text(
                         text = stringResource(DsR.string.settings_error_log_share_confirm),
@@ -1550,6 +2117,7 @@ fun SettingsGroupCard(
     title: String,
     subtitle: String? = null,
     icon: ImageVector? = null,
+    iconPainter: Painter? = null,
     modifier: Modifier = Modifier,
     testTag: String = "settings_group_card",
     content: @Composable ColumnScope.() -> Unit,
@@ -1569,13 +2137,32 @@ fun SettingsGroupCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
-                        modifier = Modifier.size(18.dp),
-                    )
+                if (iconPainter != null || icon != null) {
+                    val badgeAccent = MaterialTheme.colorScheme.primary
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = badgeAccent.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.25f)),
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (iconPainter != null) {
+                                Icon(
+                                    painter = iconPainter,
+                                    contentDescription = null,
+                                    tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else if (icon != null) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = title,
@@ -1777,7 +2364,8 @@ private fun SettingsSwitchRow(
 
 @Composable
 private fun SettingsNavRow(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    iconPainter: Painter? = null,
     label: String,
     badge: String,
     onClick: () -> Unit,
@@ -1793,12 +2381,32 @@ private fun SettingsNavRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
+        if (iconPainter != null || icon != null) {
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                modifier = Modifier.size(30.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (iconPainter != null) {
+                        Icon(
+                            painter = iconPainter,
+                            contentDescription = null,
+                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    } else if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
@@ -1823,10 +2431,10 @@ private fun SettingsNavRow(
             )
         }
         Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            painter = painterResource(VPlayerUiIcons.ChevronRight),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -1853,10 +2461,10 @@ private fun SafFolderRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            imageVector = Icons.Rounded.FolderOpen,
+            painter = painterResource(VPlayerUiIcons.Folder),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(18.dp),
         )
         Text(
             text = label,
@@ -1871,7 +2479,7 @@ private fun SafFolderRow(
             modifier = Modifier.testTag("settings_saf_remove_folder"),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                painter = painterResource(VPlayerUiIcons.Close),
                 contentDescription = stringResource(DsR.string.settings_saf_remove_folder_cd, label),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),

@@ -27,16 +27,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Deselect
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.RestoreFromTrash
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +52,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDirection
@@ -75,8 +66,10 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import kotlinx.coroutines.launch
 
 /**
@@ -353,7 +346,7 @@ fun RecentlyDeletedScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NothingIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        painter = painterResource(VPlayerUiIcons.Back),
                         contentDescription = stringResource(DsR.string.trash_cd_back),
                         visualSize = 40.dp,
                         iconSize = 20.dp,
@@ -376,7 +369,7 @@ fun RecentlyDeletedScreen(
                     )
                     if (trashedTracks.isNotEmpty()) {
                         NothingIconButton(
-                            icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                            painter = painterResource(if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll),
                             contentDescription = stringResource(
                                 if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                             ),
@@ -420,9 +413,10 @@ fun RecentlyDeletedScreen(
                                     modifier = Modifier.testTag("recently_deleted_selection_clear_button"),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
+                                        painter = painterResource(VPlayerUiIcons.Close),
                                         contentDescription = stringResource(DsR.string.lib_cd_clear_selection),
                                         tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                                 Text(
@@ -444,11 +438,14 @@ fun RecentlyDeletedScreen(
                                     modifier = Modifier.testTag("recently_deleted_selection_toggle_all_button"),
                                 ) {
                                     Icon(
-                                        imageVector = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                                        painter = painterResource(
+                                            if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll,
+                                        ),
                                         contentDescription = stringResource(
                                             if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                                         ),
                                         tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
@@ -479,7 +476,7 @@ fun RecentlyDeletedScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.RestoreFromTrash,
+                                            painter = painterResource(VPlayerUiIcons.Restore),
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(16.dp),
@@ -517,7 +514,7 @@ fun RecentlyDeletedScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.DeleteForever,
+                                            painter = painterResource(VPlayerUiIcons.Trash),
                                             contentDescription = null,
                                             tint = VPlayerThemeExtras.colors.accentRed,
                                             modifier = Modifier.size(16.dp),
@@ -543,7 +540,7 @@ fun RecentlyDeletedScreen(
 
                 if (trashedTracks.isEmpty()) {
                     CenteredStateCard(
-                        icon = Icons.Rounded.DeleteOutline,
+                        iconPainter = painterResource(VPlayerUiIcons.Trash),
                         title = stringResource(DsR.string.trash_empty_title),
                         subtitle = stringResource(DsR.string.trash_empty_subtitle),
                         actionLabel = null,
@@ -640,23 +637,12 @@ private fun TrashedTrackRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (selectionMode) {
-                    Icon(
-                        imageVector = if (isSelected) {
-                            Icons.Rounded.CheckCircle
-                        } else {
-                            Icons.Rounded.RadioButtonUnchecked
-                        },
+                    SelectableCheckBadge(
+                        isSelected = isSelected,
                         contentDescription = stringResource(
                             if (isSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                         ),
-                        tint = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier
-                            .size(22.dp)
-                            .testTag("trash_select_badge_${track.id}"),
+                        modifier = Modifier.testTag("trash_select_badge_${track.id}"),
                     )
                 }
 
@@ -672,9 +658,11 @@ private fun TrashedTrackRow(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    val defaultTitleFont = MaterialTheme.typography.titleSmall.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultTitleFont),
                             textDirection = TextDirection.ContentOrRtl,
                         ),
                         color = MaterialTheme.colorScheme.onBackground,
@@ -741,7 +729,7 @@ private fun TrashedTrackRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.RestoreFromTrash,
+                            painter = painterResource(VPlayerUiIcons.Restore),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.size(16.dp),
@@ -772,7 +760,7 @@ private fun TrashedTrackRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteForever,
+                            painter = painterResource(VPlayerUiIcons.Trash),
                             contentDescription = null,
                             tint = VPlayerThemeExtras.colors.accentRed,
                             modifier = Modifier.size(16.dp),

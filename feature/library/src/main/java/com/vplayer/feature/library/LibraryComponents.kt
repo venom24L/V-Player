@@ -33,17 +33,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -149,7 +145,7 @@ fun DottedSearchBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Rounded.Search,
+            painter = painterResource(VPlayerUiIcons.Search),
             contentDescription = stringResource(DsR.string.lib_cd_search),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp),
@@ -185,7 +181,7 @@ fun DottedSearchBar(
                 modifier = Modifier.testTag("library_search_clear"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    painter = painterResource(VPlayerUiIcons.Close),
                     contentDescription = stringResource(DsR.string.lib_cd_clear_search),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
@@ -554,21 +550,10 @@ fun LibraryTrackItemRow(
 
         if (selectionMode || isSelected) {
             Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = if (isSelected) {
-                    Icons.Rounded.CheckCircle
-                } else {
-                    Icons.Rounded.RadioButtonUnchecked
-                },
+            SelectableCheckBadge(
+                isSelected = isSelected,
                 contentDescription = null,
-                tint = if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier
-                    .size(22.dp)
-                    .testTag("track_select_badge_${track.id}"),
+                modifier = Modifier.testTag("track_select_badge_${track.id}"),
             )
         } else if (onRemoveAction != null) {
             IconButton(
@@ -576,10 +561,51 @@ fun LibraryTrackItemRow(
                 modifier = if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    painter = painterResource(VPlayerUiIcons.Close),
                     contentDescription = removeContentDescription,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SelectableCheckBadge(
+    isSelected: Boolean,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp,
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        border = BorderStroke(
+            width = 1.5.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+            },
+        ),
+        modifier = modifier
+            .size(size)
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (isSelected) {
+                Icon(
+                    painter = painterResource(VPlayerUiIcons.Check),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(size * 0.64f),
                 )
             }
         }

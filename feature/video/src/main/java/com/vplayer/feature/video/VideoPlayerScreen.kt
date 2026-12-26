@@ -24,14 +24,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Brightness6
-import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,11 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +69,7 @@ import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.GlyphProgressBar
 import com.vplayer.core.designsystem.components.NothingIconButton
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.PlaybackResumePolicy
@@ -344,7 +343,7 @@ fun VideoPlayerRoute(
             // Minimal Nothing OS gesture feedback badge
             when (activeGestureAxis) {
                 VideoGestureAxis.VERTICAL_VOLUME -> GestureFeedbackBadge(
-                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    painter = painterResource(VPlayerUiIcons.Volume),
                     label = stringResource(DsR.string.video_gesture_volume),
                     valueText = stringResource(DsR.string.video_gesture_percent_fmt, hudVolumePercent),
                     progress = hudVolumePercent / 100f,
@@ -352,7 +351,7 @@ fun VideoPlayerRoute(
                 )
 
                 VideoGestureAxis.VERTICAL_BRIGHTNESS -> GestureFeedbackBadge(
-                    icon = Icons.Rounded.Brightness6,
+                    painter = painterResource(VPlayerUiIcons.Brightness),
                     label = stringResource(DsR.string.video_gesture_brightness),
                     valueText = stringResource(DsR.string.video_gesture_percent_fmt, hudBrightnessPercent),
                     progress = hudBrightnessPercent / 100f,
@@ -360,7 +359,7 @@ fun VideoPlayerRoute(
                 )
 
                 VideoGestureAxis.HORIZONTAL_SEEK -> GestureFeedbackBadge(
-                    icon = Icons.Rounded.FastForward,
+                    painter = painterResource(VPlayerUiIcons.Seek),
                     label = stringResource(
                         DsR.string.video_gesture_seek_fmt,
                         formatDurationMs(hudSeekTargetMs),
@@ -393,7 +392,7 @@ fun VideoPlayerRoute(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 NothingIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    painter = painterResource(VPlayerUiIcons.Back),
                     contentDescription = stringResource(DsR.string.video_cd_back),
                     visualSize = 42.dp,
                     iconSize = 22.dp,
@@ -444,7 +443,7 @@ fun VideoPlayerRoute(
 
 @Composable
 private fun GestureFeedbackBadge(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    painter: Painter,
     label: String,
     valueText: String,
     progress: Float,
@@ -466,9 +465,10 @@ private fun GestureFeedbackBadge(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = icon,
+                    painter = painter,
                     contentDescription = label,
                     tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(20.dp),
                 )
                 Text(
                     text = if (valueText.isNotBlank()) "$label $valueText" else label,

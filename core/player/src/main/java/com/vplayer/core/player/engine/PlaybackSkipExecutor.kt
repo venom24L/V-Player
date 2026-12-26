@@ -67,14 +67,14 @@ object PlaybackSkipExecutor {
         val repeatMode = overrideRepeatMode ?: adapter.repeatMode
         val shuffled = adapter.isShuffleEnabled
 
+        val firstInOrder = adapter.firstWindowIndex(shuffled)
+            ?: if (repeatMode == RepeatModeState.ALL) 0 else null
         val nextInOrder = adapter.nextWindowIndex(fromIndex, shuffled)
             ?: if (queueSize > 1 && repeatMode == RepeatModeState.ALL) {
-                (fromIndex + 1) % queueSize
+                firstInOrder ?: ((fromIndex + 1) % queueSize)
             } else {
                 null
             }
-        val firstInOrder = adapter.firstWindowIndex(shuffled)
-            ?: if (repeatMode == RepeatModeState.ALL) 0 else null
 
         val decision = TransportNavigationResolver.resolveSkipNext(
             currentIndex = fromIndex,
@@ -117,14 +117,14 @@ object PlaybackSkipExecutor {
         val repeatMode = overrideRepeatMode ?: adapter.repeatMode
         val shuffled = adapter.isShuffleEnabled
 
+        val lastInOrder = adapter.lastWindowIndex(shuffled)
+            ?: if (repeatMode == RepeatModeState.ALL) queueSize - 1 else null
         val prevInOrder = adapter.previousWindowIndex(fromIndex, shuffled)
             ?: if (queueSize > 1 && repeatMode == RepeatModeState.ALL) {
-                (fromIndex - 1 + queueSize) % queueSize
+                lastInOrder ?: ((fromIndex - 1 + queueSize) % queueSize)
             } else {
                 null
             }
-        val lastInOrder = adapter.lastWindowIndex(shuffled)
-            ?: if (repeatMode == RepeatModeState.ALL) queueSize - 1 else null
 
         val decision = TransportNavigationResolver.resolveSkipPrevious(
             currentIndex = fromIndex,

@@ -14,24 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,10 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,8 +57,10 @@ import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 
 /**
  * Nothing OS Sort BottomSheet supporting NAME, DATE_ADDED, DURATION, and SIZE + direction.
@@ -193,9 +184,11 @@ fun TrackActionsBottomSheet(
                 .padding(bottom = 28.dp),
         ) {
             if (isSingle) {
+                val defaultSheetFont = MaterialTheme.typography.titleMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
                 Text(
                     text = singleTrack.title,
                     style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = resolveTrackTitleFontFamily(singleTrack.fontKey, defaultSheetFont),
                         textDirection = TextDirection.ContentOrRtl,
                     ),
                     color = MaterialTheme.colorScheme.onBackground,
@@ -224,7 +217,7 @@ fun TrackActionsBottomSheet(
             Spacer(modifier = Modifier.height(6.dp))
 
             SheetActionItem(
-                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                iconPainter = painterResource(VPlayerUiIcons.PlaylistPlay),
                 label = stringResource(DsR.string.action_play_next),
                 tint = MaterialTheme.colorScheme.primary,
                 onClick = {
@@ -235,7 +228,9 @@ fun TrackActionsBottomSheet(
             )
             if (onToggleFavorite != null) {
                 SheetActionItem(
-                    icon = if (isAllFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    iconPainter = painterResource(
+                        if (isAllFavorite) VPlayerUiIcons.HeartFilled else VPlayerUiIcons.HeartOutline,
+                    ),
                     label = stringResource(
                         if (isAllFavorite) DsR.string.np_menu_favorite_remove else DsR.string.np_menu_favorite_add,
                     ),
@@ -248,7 +243,7 @@ fun TrackActionsBottomSheet(
                 )
             }
             SheetActionItem(
-                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                iconPainter = painterResource(VPlayerUiIcons.PlaylistAdd),
                 label = stringResource(DsR.string.action_add_playlist),
                 onClick = {
                     onDismiss()
@@ -258,7 +253,7 @@ fun TrackActionsBottomSheet(
             )
             if (onRemoveFromPlaylist != null) {
                 SheetActionItem(
-                    icon = Icons.Rounded.RemoveCircleOutline,
+                    iconPainter = painterResource(VPlayerUiIcons.RemoveCircle),
                     label = stringResource(DsR.string.action_remove_from_playlist),
                     onClick = {
                         onDismiss()
@@ -268,7 +263,7 @@ fun TrackActionsBottomSheet(
                 )
             }
             SheetActionItem(
-                icon = Icons.Rounded.Share,
+                iconPainter = painterResource(VPlayerUiIcons.Share),
                 label = stringResource(DsR.string.action_share),
                 onClick = {
                     onDismiss()
@@ -279,7 +274,7 @@ fun TrackActionsBottomSheet(
             if (isSingle) {
                 if (onEditInfo != null) {
                     SheetActionItem(
-                        icon = Icons.Rounded.Edit,
+                        iconPainter = painterResource(VPlayerUiIcons.Edit),
                         label = stringResource(DsR.string.action_edit_info),
                         onClick = {
                             onDismiss()
@@ -289,7 +284,7 @@ fun TrackActionsBottomSheet(
                     )
                 }
                 SheetActionItem(
-                    icon = Icons.Rounded.Info,
+                    iconPainter = painterResource(VPlayerUiIcons.Info),
                     label = stringResource(DsR.string.action_file_info),
                     onClick = {
                         onDismiss()
@@ -298,7 +293,7 @@ fun TrackActionsBottomSheet(
                     testTag = "action_info",
                 )
                 SheetActionItem(
-                    icon = Icons.Rounded.NotificationsActive,
+                    iconPainter = painterResource(VPlayerUiIcons.Bell),
                     label = stringResource(DsR.string.action_set_ringtone),
                     onClick = {
                         onDismiss()
@@ -308,7 +303,7 @@ fun TrackActionsBottomSheet(
                 )
             }
             SheetActionItem(
-                icon = Icons.Rounded.VisibilityOff,
+                iconPainter = painterResource(VPlayerUiIcons.Hidden),
                 label = stringResource(DsR.string.action_hide),
                 onClick = {
                     onDismiss()
@@ -326,7 +321,7 @@ fun TrackActionsBottomSheet(
                 DsR.string.action_delete_device
             }
             SheetActionItem(
-                icon = Icons.Rounded.DeleteOutline,
+                iconPainter = painterResource(VPlayerUiIcons.Trash),
                 label = stringResource(deleteLabelRes),
                 tint = MaterialTheme.colorScheme.primary,
                 onClick = {
@@ -341,28 +336,51 @@ fun TrackActionsBottomSheet(
 
 @Composable
 private fun SheetActionItem(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    iconPainter: Painter? = null,
     label: String,
     onClick: () -> Unit,
     tint: Color = MaterialTheme.colorScheme.onBackground,
     testTag: String,
 ) {
+    val isAccent = tint != MaterialTheme.colorScheme.onBackground
+    val badgeColor = if (isAccent) {
+        tint.copy(alpha = 0.12f)
+    } else {
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.06f)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp)
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp)
+            .padding(vertical = 8.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.width(14.dp))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(badgeColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                iconPainter != null -> Icon(
+                    painter = iconPainter,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+                icon != null -> Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
@@ -389,7 +407,12 @@ fun TrackInfoDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoRow(stringResource(DsR.string.info_field_title), track.title)
+                val defaultInfoFont = MaterialTheme.typography.bodyMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
+                InfoRow(
+                    label = stringResource(DsR.string.info_field_title),
+                    value = track.title,
+                    fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultInfoFont),
+                )
                 InfoRow(stringResource(DsR.string.info_field_artist), track.artist)
                 if (track.album.isNotBlank()) {
                     InfoRow(stringResource(DsR.string.info_field_album), track.album)
@@ -432,6 +455,7 @@ private fun InfoRow(
     label: String,
     value: String,
     monospace: Boolean = false,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -441,7 +465,9 @@ private fun InfoRow(
         )
         Text(
             text = value,
-            style = if (monospace) VPlayerThemeExtras.textStyles.monoDetail else MaterialTheme.typography.bodyMedium,
+            style = (if (monospace) VPlayerThemeExtras.textStyles.monoDetail else MaterialTheme.typography.bodyMedium).let { base ->
+                if (fontFamily != null) base.copy(fontFamily = fontFamily) else base
+            },
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -655,9 +681,10 @@ fun PlaylistAddTracksDialog(
                     singleLine = true,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            painter = painterResource(VPlayerUiIcons.Search),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
                         )
                     },
                     placeholder = { Text(stringResource(DsR.string.playlist_add_search_hint)) },
@@ -777,9 +804,11 @@ fun PlaylistAddTracksDialog(
                                         size = 40.dp,
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val defaultPickerFont = MaterialTheme.typography.bodyMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
                                         Text(
                                             text = track.title,
                                             style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultPickerFont),
                                                 textDirection = TextDirection.ContentOrRtl,
                                             ),
                                             color = if (alreadyInPlaylist) {
@@ -805,19 +834,10 @@ fun PlaylistAddTracksDialog(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     } else {
-                                        Icon(
-                                            imageVector = if (isSelected) {
-                                                Icons.Rounded.CheckCircle
-                                            } else {
-                                                Icons.Rounded.RadioButtonUnchecked
-                                            },
+                                        SelectableCheckBadge(
+                                            isSelected = isSelected,
                                             contentDescription = null,
-                                            tint = if (isSelected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(20.dp),
+                                            size = 20.dp,
                                         )
                                     }
                                 }

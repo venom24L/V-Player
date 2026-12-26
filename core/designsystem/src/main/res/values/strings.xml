@@ -235,7 +235,16 @@
     <string name="queue_repeat_counter_title">تكرار الأغنية الحالية</string>
     <string name="queue_repeat_cd_decrease">تقليل عدد التكرار</string>
     <string name="queue_repeat_cd_increase">زيادة عدد التكرار</string>
+    <string name="queue_repeat_cd_edit_count">اضغط لإدخال عدد التكرار يدوياً</string>
+    <string name="queue_repeat_cd_confirm_count">تأكيد عدد التكرار</string>
     <string name="queue_repeat_infinite_hint">أقل من 1 = ∞ (تكرار لا نهائي)</string>
+    <string name="queue_section_played">تم تشغيلها</string>
+    <string name="queue_section_up_next">القادمة</string>
+    <string name="queue_state_played">تم تشغيلها</string>
+    <string name="queue_state_now_playing">يعمل الآن</string>
+    <string name="queue_removed_message">أُزيلت «%1$s» من قائمة الانتظار</string>
+    <string name="queue_undo_action">تراجع</string>
+    <string name="queue_swipe_remove_label">إزالة</string>
 
     <!-- Home Screen Widget -->
     <string name="widget_description">أداة تحكم سريعة في التشغيل بتصميم نقطي داكن</string>
@@ -564,10 +573,13 @@
     <string name="edit_info_saved">تم تحديث معلومات المقطع</string>
     <string name="edit_info_reset_done">تمت إعادة الاسم والخط للأصل</string>
     <string name="font_option_default">الافتراضي</string>
-    <string name="font_option_space_grotesk">Space Grotesk (لاتيني)</string>
-    <string name="font_option_ibm_plex_arabic">IBM Plex Sans Arabic</string>
-    <string name="font_option_cairo">Cairo (القاهرة)</string>
-    <string name="font_option_tajawal">Tajawal (تجوّل)</string>
+    <string name="font_option_amiri">أميري · Amiri</string>
+    <string name="font_option_reem_kufi">ريم كوفي · Reem Kufi</string>
+    <string name="font_option_lalezar">لاليزار · Lalezar</string>
+    <string name="font_option_aref_ruqaa">عارف رقعة · Aref Ruqaa</string>
+    <string name="font_option_playfair_display">Playfair Display</string>
+    <string name="font_option_bebas_neue">Bebas Neue</string>
+    <string name="font_option_pacifico">Pacifico</string>
     <string name="edit_info_apply_to_file_title">تطبيق الاسم على الملف نفسه</string>
     <string name="edit_info_apply_to_file_subtitle">يغيّر اسم الملف مع الحفاظ على الامتداد ويكتب وسم العنوان داخل الملف بعد موافقة النظام.</string>
     <string name="edit_info_file_updated">تم تعديل اسم الملف ووسم العنوان بنجاح</string>
@@ -586,4 +598,25 @@
     <string name="edit_info_preview_light">الوضع الفاتح</string>
     <string name="edit_info_cover_empty">لا يوجد غلاف مخصص؛ اختر صورة من المعرض بدون أذونات تخزين</string>
     <string name="edit_info_cover_cd">معاينة الغلاف المخصص</string>
+
+    <!-- Background Playback & Battery Optimization -->
+    <string name="battery_opt_dialog_title">تشغيل مستمر في الخلفية</string>
+    <string name="battery_opt_dialog_message">لضمان استمرار تشغيل الصوت عند قفل الشاشة دون أن يوقفه النظام أو وضع توفير البطارية، نوصي باستثناء V-Player من تحسين البطارية. يمكنك تغيير ذلك لاحقاً من الإعدادات ← التشغيل.</string>
+    <string name="battery_opt_dialog_allow">السماح بالاستثناء</string>
+    <string name="battery_opt_dialog_later">لاحقاً</string>
+    <string name="settings_background_playback_title">العمل في الخلفية والبطارية</string>
+    <string name="settings_background_playback_subtitle">يبقي خدمة الصوت وإشعار التحكم نشطين عند قفل الشاشة لفترات طويلة.</string>
+    <string name="settings_battery_opt_status_label">تحسين البطارية</string>
+    <string name="settings_battery_opt_status_exempt">مستثنى</string>
+    <string name="settings_battery_opt_status_restricted">مقيّد</string>
+    <string name="settings_battery_opt_request_btn">استثناء من تحسين البطارية</string>
+    <string name="settings_battery_opt_open_settings_btn">فتح إعدادات البطارية</string>
+    <string name="settings_bg_notif_label">إشعار التحكم بالخلفية</string>
+    <string name="settings_bg_notif_grant_btn">منح الإذن</string>
+    <string name="settings_samsung_guide_title">إرشادات Samsung (Galaxy A06)</string>
+    <string name="settings_samsung_guide_subtitle">إذا توقف الصوت مع قفل الشاشة، أضف التطبيق إلى قائمة التطبيقات التي لا تنام أبداً:</string>
+    <string name="settings_samsung_guide_step_1">1. افتح الإعدادات ← البطارية (أو العناية بالجهاز ← البطارية).</string>
+    <string name="settings_samsung_guide_step_2">2. اختر «حدود استخدام الخلفية» ← «التطبيقات التي لا تنام أبداً».</string>
+    <string name="settings_samsung_guide_step_3">3. اضغط (+) ثم أضف V-Player، أو اختر «غير مقيّد» داخل معلومات التطبيق ← البطارية.</string>
+    <string name="settings_samsung_guide_open_btn">فتح معلومات التطبيق</string>
 </resources>

@@ -4,17 +4,11 @@
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:autoMirrored="false">
-    <!-- Thin vertical line with rounded caps on the left (visual y=4..20) -->
-    <path
-        android:pathData="M6,4.9L6,19.1"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.8"
-        android:strokeLineCap="round" />
-    <!-- Solid left-pointing triangle with soft rounded corners attached to the line -->
+    <!-- Exact horizontal mirror of Next (x=4.9..19.1, y=5.1..18.9) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M7,12L18,5L18,19Z"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="2.0"
-        android:strokeLineJoin="round" />
+        android:pathData="M6.1,5.1A1.2,1.2 0,0 1,7.3 6.3L7.3,17.7A1.2,1.2 0,0 1,6.1 18.9A1.2,1.2 0,0 1,4.9 17.7L4.9,6.3A1.2,1.2 0,0 1,6.1 5.1Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M19.1,6.3L19.1,17.7Q19.1,19.5 17.6,18.5L9.4,13.0Q7.9,12.0 9.4,11.0L17.6,5.5Q19.1,4.5 19.1,6.3Z" />
 </vector>

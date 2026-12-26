@@ -30,7 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w360dp-h800dp-xhdpi")
 class SettingsScreenRobolectricTest {
 
     @get:Rule
@@ -65,7 +65,7 @@ class SettingsScreenRobolectricTest {
         composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
         composeRule.onNodeWithText("الإعدادات").assertIsDisplayed()
 
-        // All 7 compact rows are displayed simultaneously without scrolling
+        // All 7 compact hub cards are displayed simultaneously without scrolling on A06 (360x800dp)
         val rowTags = listOf(
             "settings_theme_row",
             "settings_language_row",
@@ -80,8 +80,18 @@ class SettingsScreenRobolectricTest {
             node.assertIsDisplayed()
             val bounds = node.getUnclippedBoundsInRoot()
             val height = bounds.bottom - bounds.top
-            assertTrue("$tag height $height should be in 56..64dp", height.value in 56f..64f)
+            assertTrue("$tag height $height should be >= 48dp", height.value >= 48f)
+            assertTrue("$tag bottom $bounds.bottom should fit inside 800dp viewport", bounds.bottom.value <= 800f)
         }
+        // Verify 2-column grid alignment in RTL: Theme (start/right) sits to the right of Language (end/left)
+        val themeBounds = composeRule.onNodeWithTag("settings_theme_row").getUnclippedBoundsInRoot()
+        val langBounds = composeRule.onNodeWithTag("settings_language_row").getUnclippedBoundsInRoot()
+        assertTrue("RTL: Theme should sit right of Language", themeBounds.left > langBounds.left)
+        val errorBounds = composeRule.onNodeWithTag("settings_error_log_row").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Error Log wide card should span full grid width",
+            (errorBounds.right - errorBounds.left).value > (themeBounds.right - themeBounds.left).value * 1.8f,
+        )
 
         // Open Language sub-page and change language options
         composeRule.onNodeWithTag("settings_language_row").performClick()
@@ -204,5 +214,64 @@ class SettingsScreenRobolectricTest {
         val playLeft = composeRule.onNodeWithTag("mini_player_play_pause").getUnclippedBoundsInRoot().left
         val nextLeft = composeRule.onNodeWithTag("mini_player_next").getUnclippedBoundsInRoot().left
         assertTrue("Play/Pause should stay left of Next even in RTL mode", playLeft < nextLeft)
+    }
+
+    @Test
+    fun `settings compact grid fits all seven cards without scrolling in English LTR with live badges`() {
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Ltr,
+                languageTag = "en",
+            ) {
+                SettingsScreen(
+                    appPreferences = AppPreferences(
+                        isRtl = false,
+                        language = AppLanguage.ENGLISH,
+                        seekIntervalSeconds = 15,
+                        musicPlayTimeMs = 3_600_000L,
+                        videoPlayTimeMs = 1_800_000L,
+                    ),
+                    hiddenTracksCount = 3,
+                    trashedTracksCount = 2,
+                    hasAudioPermission = false,
+                    onSelectLayoutDirection = {},
+                    onSelectLanguage = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
+        val rowTags = listOf(
+            "settings_theme_row",
+            "settings_language_row",
+            "settings_files_row",
+            "settings_recently_deleted_row",
+            "settings_playback_row",
+            "settings_playtime_row",
+            "settings_error_log_row",
+        )
+        rowTags.forEach { tag ->
+            val node = composeRule.onNodeWithTag(tag)
+            node.assertIsDisplayed()
+            val bounds = node.getUnclippedBoundsInRoot()
+            assertTrue("$tag height should be >= 48dp", (bounds.bottom - bounds.top).value >= 48f)
+            assertTrue("$tag bottom $bounds.bottom should fit inside 800dp viewport", bounds.bottom.value <= 800f)
+        }
+
+        // Verify 2-column grid alignment in LTR: Theme (start/left) sits to the left of Language (end/right)
+        val themeBounds = composeRule.onNodeWithTag("settings_theme_row").getUnclippedBoundsInRoot()
+        val langBounds = composeRule.onNodeWithTag("settings_language_row").getUnclippedBoundsInRoot()
+        assertTrue("LTR: Theme should sit left of Language", themeBounds.left < langBounds.left)
+
+        // Verify live badges are displayed cleanly on the cards
+        composeRule.onNodeWithText("LTR").assertIsDisplayed()
+        composeRule.onNodeWithText("EN").assertIsDisplayed()
+        composeRule.onNodeWithText("3").assertIsDisplayed()
+        composeRule.onNodeWithText("2").assertIsDisplayed()
+        composeRule.onNodeWithText("15s").assertIsDisplayed()
+        composeRule.onNodeWithText("01:30:00").assertIsDisplayed()
     }
 }

@@ -4,8 +4,8 @@
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:autoMirrored="false">
-    <!-- Sleek white geometric V on transparent background for status bar / notification -->
+    <!-- Bold rounded geometric V monogram optimized for crisp status bar legibility -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M4.2,4.5h3.5l4.3,10.7L16.3,4.5h3.5l-6.2,15h-3.2L4.2,4.5z" />
+        android:pathData="M4.39,7.19A1.75,1.75 0,0 1,7.41 5.41L11.39,12.20Q12.0,13.23 12.61,12.20L16.59,5.41A1.75,1.75 0,0 1,19.61 7.19L12.81,18.78Q12.0,20.16 11.19,18.78Z" />
 </vector>

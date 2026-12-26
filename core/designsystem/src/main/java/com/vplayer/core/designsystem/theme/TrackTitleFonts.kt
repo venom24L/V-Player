@@ -6,29 +6,60 @@ import androidx.compose.ui.text.font.FontWeight
 import com.vplayer.core.designsystem.R
 
 /**
- * Bundled Google Fonts for per-track custom title rendering inside the app only.
+ * Bundled full-charset Google Fonts for per-track custom title rendering inside the app only.
  * Notification titles always use the plain OS system font.
  *
- * Unsupported glyphs automatically fall back to system fonts via Compose/Android shaping.
+ * - Arabic display/calligraphy fonts (full Arabic + Latin + digits): Amiri, Reem Kufi, Lalezar, Aref Ruqaa.
+ * - Latin display/script fonts: Playfair Display, Bebas Neue, Pacifico.
+ * Unsupported cross-script glyphs automatically fall back to system fonts via Compose/Android shaping.
  */
-val SpaceGroteskFontFamily = FontFamily(
-    Font(resId = R.font.space_grotesk, weight = FontWeight.Normal),
-    Font(resId = R.font.space_grotesk, weight = FontWeight.Medium),
-    Font(resId = R.font.space_grotesk, weight = FontWeight.SemiBold),
-    Font(resId = R.font.space_grotesk, weight = FontWeight.Bold),
+val AmiriFontFamily = FontFamily(
+    Font(resId = R.font.amiri, weight = FontWeight.Normal),
+    Font(resId = R.font.amiri, weight = FontWeight.Medium),
+    Font(resId = R.font.amiri, weight = FontWeight.SemiBold),
+    Font(resId = R.font.amiri, weight = FontWeight.Bold),
 )
 
-val CairoFontFamily = FontFamily(
-    Font(resId = R.font.cairo, weight = FontWeight.Normal),
-    Font(resId = R.font.cairo, weight = FontWeight.Medium),
-    Font(resId = R.font.cairo, weight = FontWeight.SemiBold),
-    Font(resId = R.font.cairo, weight = FontWeight.Bold),
+val ReemKufiFontFamily = FontFamily(
+    Font(resId = R.font.reem_kufi, weight = FontWeight.Normal),
+    Font(resId = R.font.reem_kufi, weight = FontWeight.Medium),
+    Font(resId = R.font.reem_kufi, weight = FontWeight.SemiBold),
+    Font(resId = R.font.reem_kufi, weight = FontWeight.Bold),
 )
 
-val TajawalFontFamily = FontFamily(
-    Font(resId = R.font.tajawal, weight = FontWeight.Normal),
-    Font(resId = R.font.tajawal, weight = FontWeight.Medium),
-    Font(resId = R.font.tajawal, weight = FontWeight.Bold),
+val LalezarFontFamily = FontFamily(
+    Font(resId = R.font.lalezar, weight = FontWeight.Normal),
+    Font(resId = R.font.lalezar, weight = FontWeight.Medium),
+    Font(resId = R.font.lalezar, weight = FontWeight.SemiBold),
+    Font(resId = R.font.lalezar, weight = FontWeight.Bold),
+)
+
+val ArefRuqaaFontFamily = FontFamily(
+    Font(resId = R.font.aref_ruqaa, weight = FontWeight.Normal),
+    Font(resId = R.font.aref_ruqaa, weight = FontWeight.Medium),
+    Font(resId = R.font.aref_ruqaa, weight = FontWeight.SemiBold),
+    Font(resId = R.font.aref_ruqaa, weight = FontWeight.Bold),
+)
+
+val PlayfairDisplayFontFamily = FontFamily(
+    Font(resId = R.font.playfair_display, weight = FontWeight.Normal),
+    Font(resId = R.font.playfair_display, weight = FontWeight.Medium),
+    Font(resId = R.font.playfair_display, weight = FontWeight.SemiBold),
+    Font(resId = R.font.playfair_display, weight = FontWeight.Bold),
+)
+
+val BebasNeueFontFamily = FontFamily(
+    Font(resId = R.font.bebas_neue, weight = FontWeight.Normal),
+    Font(resId = R.font.bebas_neue, weight = FontWeight.Medium),
+    Font(resId = R.font.bebas_neue, weight = FontWeight.SemiBold),
+    Font(resId = R.font.bebas_neue, weight = FontWeight.Bold),
+)
+
+val PacificoFontFamily = FontFamily(
+    Font(resId = R.font.pacifico, weight = FontWeight.Normal),
+    Font(resId = R.font.pacifico, weight = FontWeight.Medium),
+    Font(resId = R.font.pacifico, weight = FontWeight.SemiBold),
+    Font(resId = R.font.pacifico, weight = FontWeight.Bold),
 )
 
 /**
@@ -39,6 +70,7 @@ enum class TrackTitleFontOption(
     val labelResId: Int,
     val previewSample: String,
     val fontFamily: FontFamily?,
+    val isArabicFont: Boolean = false,
 ) {
     DEFAULT(
         key = "",
@@ -46,29 +78,51 @@ enum class TrackTitleFontOption(
         previewSample = "Aa أب",
         fontFamily = null,
     ),
-    SPACE_GROTESK(
-        key = "space_grotesk",
-        labelResId = R.string.font_option_space_grotesk,
-        previewSample = "Space Grotesk",
-        fontFamily = SpaceGroteskFontFamily,
+    AMIRI(
+        key = "amiri",
+        labelResId = R.string.font_option_amiri,
+        previewSample = "أميري",
+        fontFamily = AmiriFontFamily,
+        isArabicFont = true,
     ),
-    IBM_PLEX_SANS_ARABIC(
-        key = "ibm_plex_sans_arabic",
-        labelResId = R.string.font_option_ibm_plex_arabic,
-        previewSample = "أبجد هوز 123",
-        fontFamily = VPlayerArabicFontFamily,
+    REEM_KUFI(
+        key = "reem_kufi",
+        labelResId = R.string.font_option_reem_kufi,
+        previewSample = "ريم كوفي",
+        fontFamily = ReemKufiFontFamily,
+        isArabicFont = true,
     ),
-    CAIRO(
-        key = "cairo",
-        labelResId = R.string.font_option_cairo,
-        previewSample = "أبجد هوز 123",
-        fontFamily = CairoFontFamily,
+    LALEZAR(
+        key = "lalezar",
+        labelResId = R.string.font_option_lalezar,
+        previewSample = "لاليزار",
+        fontFamily = LalezarFontFamily,
+        isArabicFont = true,
     ),
-    TAJAWAL(
-        key = "tajawal",
-        labelResId = R.string.font_option_tajawal,
-        previewSample = "أبجد هوز 123",
-        fontFamily = TajawalFontFamily,
+    AREF_RUQAA(
+        key = "aref_ruqaa",
+        labelResId = R.string.font_option_aref_ruqaa,
+        previewSample = "عارف رقعة",
+        fontFamily = ArefRuqaaFontFamily,
+        isArabicFont = true,
+    ),
+    PLAYFAIR_DISPLAY(
+        key = "playfair_display",
+        labelResId = R.string.font_option_playfair_display,
+        previewSample = "Playfair",
+        fontFamily = PlayfairDisplayFontFamily,
+    ),
+    BEBAS_NEUE(
+        key = "bebas_neue",
+        labelResId = R.string.font_option_bebas_neue,
+        previewSample = "BEBAS NEUE",
+        fontFamily = BebasNeueFontFamily,
+    ),
+    PACIFICO(
+        key = "pacifico",
+        labelResId = R.string.font_option_pacifico,
+        previewSample = "Pacifico",
+        fontFamily = PacificoFontFamily,
     ),
     ;
 

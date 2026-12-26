@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.res.painterResource
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -74,7 +72,7 @@ internal fun DefaultArtworkSettingsCard(
     SettingsGroupCard(
         title = stringResource(DsR.string.theme_default_artwork_title),
         subtitle = stringResource(DsR.string.theme_default_artwork_subtitle),
-        icon = Icons.Rounded.Album,
+        iconPainter = painterResource(VPlayerUiIcons.Disc),
         testTag = "theme_group_default_artwork",
         modifier = modifier,
     ) {
@@ -137,7 +135,7 @@ internal fun DefaultArtworkSettingsCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Image,
+                            painter = painterResource(VPlayerUiIcons.Image),
                             contentDescription = null,
                             tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
                             modifier = Modifier.size(18.dp),
@@ -177,7 +175,7 @@ internal fun DefaultArtworkSettingsCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
+                        painter = painterResource(VPlayerUiIcons.Refresh),
                         contentDescription = null,
                         tint = if (hasCustomDefault) {
                             MaterialTheme.colorScheme.onSurface

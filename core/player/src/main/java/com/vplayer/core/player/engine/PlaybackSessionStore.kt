@@ -41,6 +41,7 @@ data class PlaybackSessionSnapshot(
     val mediaType: MediaType = MediaType.AUDIO,
     val positionMs: Long = 0L,
     val queueTrackIds: List<Long> = emptyList(),
+    val shuffleOrder: List<Int> = emptyList(),
     val updatedAtMs: Long = 0L,
 ) {
     val hasRestorableTrack: Boolean
@@ -94,6 +95,7 @@ class PlaybackSessionStore @Inject constructor(
         val MEDIA_TYPE = stringPreferencesKey("session_media_type")
         val POSITION_MS = longPreferencesKey("session_position_ms")
         val QUEUE_IDS_CSV = stringPreferencesKey("session_queue_ids_csv")
+        val SHUFFLE_ORDER_CSV = stringPreferencesKey("session_shuffle_order_csv")
         val UPDATED_AT_MS = longPreferencesKey("session_updated_at_ms")
     }
 
@@ -110,6 +112,7 @@ class PlaybackSessionStore @Inject constructor(
         track: MediaTrack,
         positionMs: Long,
         queue: List<MediaTrack>,
+        shuffleOrder: List<Int> = emptyList(),
     ) {
         saveSession(
             trackId = track.id,
@@ -123,6 +126,7 @@ class PlaybackSessionStore @Inject constructor(
             mediaType = track.mediaType,
             positionMs = positionMs,
             queueTrackIds = queue.map { it.id },
+            shuffleOrder = shuffleOrder,
         )
     }
 
@@ -138,9 +142,12 @@ class PlaybackSessionStore @Inject constructor(
         mediaType: MediaType,
         positionMs: Long,
         queueTrackIds: List<Long>,
+        shuffleOrder: List<Int> = emptyList(),
     ) = withContext(ioDispatcher + NonCancellable) {
         if (contentUri.isBlank()) return@withContext
-        val boundedQueueCsv = encodeBoundedQueueIds(queueTrackIds, activeTrackId = trackId)
+        val positiveIds = queueTrackIds.filter { it >= 0L }
+        val boundedQueueCsv = encodeBoundedQueueIds(positiveIds, activeTrackId = trackId)
+        val shuffleOrderCsv = encodeShuffleOrder(positiveIds.size, shuffleOrder)
         val safePositionMs = positionMs.coerceAtLeast(0L)
         val safeDurationMs = durationMs.coerceAtLeast(0L)
         val safeArtUri = albumArtUri
@@ -166,6 +173,11 @@ class PlaybackSessionStore @Inject constructor(
             } else {
                 prefs.remove(Keys.QUEUE_IDS_CSV)
             }
+            if (shuffleOrderCsv.isNotEmpty()) {
+                prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
+            } else {
+                prefs.remove(Keys.SHUFFLE_ORDER_CSV)
+            }
             prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
         }
     }
@@ -189,13 +201,21 @@ class PlaybackSessionStore @Inject constructor(
     suspend fun updateQueue(
         queueTrackIds: List<Long>,
         activeTrackId: Long?,
+        shuffleOrder: List<Int> = emptyList(),
     ) = withContext(ioDispatcher + NonCancellable) {
-        val csv = encodeBoundedQueueIds(queueTrackIds, activeTrackId = activeTrackId)
+        val positiveIds = queueTrackIds.filter { it >= 0L }
+        val csv = encodeBoundedQueueIds(positiveIds, activeTrackId = activeTrackId)
+        val shuffleOrderCsv = encodeShuffleOrder(positiveIds.size, shuffleOrder)
         context.playbackSessionDataStore.edit { prefs ->
             if (csv.isNotEmpty()) {
                 prefs[Keys.QUEUE_IDS_CSV] = csv
             } else {
                 prefs.remove(Keys.QUEUE_IDS_CSV)
+            }
+            if (shuffleOrderCsv.isNotEmpty()) {
+                prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
+            } else {
+                prefs.remove(Keys.SHUFFLE_ORDER_CSV)
             }
             prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
         }
@@ -215,6 +235,19 @@ class PlaybackSessionStore @Inject constructor(
             ?.split(',')
             ?.mapNotNull { it.toLongOrNull() }
             .orEmpty()
+        val rawShuffleOrder = this[Keys.SHUFFLE_ORDER_CSV]
+            ?.split(',')
+            ?.mapNotNull { it.toIntOrNull() }
+            .orEmpty()
+        val validatedShuffleOrder = if (
+            queueIds.isNotEmpty() &&
+            rawShuffleOrder.size == queueIds.size &&
+            QueueOrderOperations.isPermutation(rawShuffleOrder.toIntArray(), queueIds.size)
+        ) {
+            rawShuffleOrder
+        } else {
+            emptyList()
+        }
         return PlaybackSessionSnapshot(
             trackId = trackId,
             title = this[Keys.TITLE].orEmpty(),
@@ -227,8 +260,19 @@ class PlaybackSessionStore @Inject constructor(
             mediaType = mediaType,
             positionMs = (this[Keys.POSITION_MS] ?: 0L).coerceAtLeast(0L),
             queueTrackIds = queueIds,
+            shuffleOrder = validatedShuffleOrder,
             updatedAtMs = this[Keys.UPDATED_AT_MS] ?: 0L,
         )
+    }
+
+    private fun encodeShuffleOrder(
+        queueSize: Int,
+        shuffleOrder: List<Int>,
+    ): String {
+        if (queueSize <= 0 || queueSize > MAX_STORED_QUEUE_IDS) return ""
+        if (shuffleOrder.size != queueSize) return ""
+        if (!QueueOrderOperations.isPermutation(shuffleOrder.toIntArray(), queueSize)) return ""
+        return shuffleOrder.joinToString(",")
     }
 
     private fun encodeBoundedQueueIds(

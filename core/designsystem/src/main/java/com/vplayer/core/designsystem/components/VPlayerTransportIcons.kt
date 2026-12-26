@@ -5,7 +5,8 @@ import com.vplayer.core.designsystem.R as DsR
 
 /**
  * Single canonical set of non-mirrored (`autoMirrored = false`) monochrome transport vector icons.
- * Every icon shares a 24x24 viewport, equal 16dp visual height (`y=4..20`), and uniform 1.8 stroke weight.
+ * Every icon shares a 24x24 viewport, optically balanced rounded geometry, shared rails (y=6.5..17.5),
+ * and uniform 1.85 stroke weight across loop/shuffle icons.
  */
 object VPlayerTransportIcons {
     @DrawableRes

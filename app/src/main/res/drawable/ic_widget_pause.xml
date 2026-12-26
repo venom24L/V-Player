@@ -6,8 +6,8 @@
     android:autoMirrored="false">
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M7,4L9,4A1,1 0,0 1,10 5L10,19A1,1 0,0 1,9 20L7,20A1,1 0,0 1,6 19L6,5A1,1 0,0 1,7 4Z" />
+        android:pathData="M7.9,4.7A2.1,2.1 0,0 1,10.0 6.8L10.0,17.2A2.1,2.1 0,0 1,7.9 19.3A2.1,2.1 0,0 1,5.8 17.2L5.8,6.8A2.1,2.1 0,0 1,7.9 4.7Z" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M15,4L17,4A1,1 0,0 1,18 5L18,19A1,1 0,0 1,17 20L15,20A1,1 0,0 1,14 19L14,5A1,1 0,0 1,15 4Z" />
+        android:pathData="M16.1,4.7A2.1,2.1 0,0 1,18.2 6.8L18.2,17.2A2.1,2.1 0,0 1,16.1 19.3A2.1,2.1 0,0 1,14.0 17.2L14.0,6.8A2.1,2.1 0,0 1,16.1 4.7Z" />
 </vector>

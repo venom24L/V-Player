@@ -571,6 +571,12 @@ class LibraryViewModel @Inject constructor(
         onPermissionResult(audioGranted)
     }
 
+    fun setBatteryOptimizationPromptDismissed(dismissed: Boolean = true) {
+        viewModelScope.launch {
+            appPreferencesStore.setBatteryOptimizationPromptDismissed(dismissed)
+        }
+    }
+
     fun onForegroundResumed() {
         mediaStoreChangeObserver.start(viewModelScope) {
             refreshLibrary(initial = false, silent = true)

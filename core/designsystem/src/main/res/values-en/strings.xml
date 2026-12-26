@@ -235,7 +235,16 @@
     <string name="queue_repeat_counter_title">Repeat current track</string>
     <string name="queue_repeat_cd_decrease">Decrease repeat count</string>
     <string name="queue_repeat_cd_increase">Increase repeat count</string>
+    <string name="queue_repeat_cd_edit_count">Tap to enter repeat count</string>
+    <string name="queue_repeat_cd_confirm_count">Confirm repeat count</string>
     <string name="queue_repeat_infinite_hint">Less than 1 = ∞ (infinite)</string>
+    <string name="queue_section_played">Played</string>
+    <string name="queue_section_up_next">Up next</string>
+    <string name="queue_state_played">Played</string>
+    <string name="queue_state_now_playing">Now playing</string>
+    <string name="queue_removed_message">Removed “%1$s” from queue</string>
+    <string name="queue_undo_action">Undo</string>
+    <string name="queue_swipe_remove_label">Remove</string>
 
     <!-- Home Screen Widget -->
     <string name="widget_description">Quick OLED playback controls widget</string>
@@ -564,10 +573,13 @@
     <string name="edit_info_saved">Track info updated</string>
     <string name="edit_info_reset_done">Restored original name and font</string>
     <string name="font_option_default">Default</string>
-    <string name="font_option_space_grotesk">Space Grotesk (Latin)</string>
-    <string name="font_option_ibm_plex_arabic">IBM Plex Sans Arabic</string>
-    <string name="font_option_cairo">Cairo (Arabic)</string>
-    <string name="font_option_tajawal">Tajawal (Arabic)</string>
+    <string name="font_option_amiri">Amiri · أميري</string>
+    <string name="font_option_reem_kufi">Reem Kufi · ريم كوفي</string>
+    <string name="font_option_lalezar">Lalezar · لاليزار</string>
+    <string name="font_option_aref_ruqaa">Aref Ruqaa · عارف رقعة</string>
+    <string name="font_option_playfair_display">Playfair Display</string>
+    <string name="font_option_bebas_neue">Bebas Neue</string>
+    <string name="font_option_pacifico">Pacifico</string>
     <string name="edit_info_apply_to_file_title">Apply name to the file itself</string>
     <string name="edit_info_apply_to_file_subtitle">Renames the file keeping its extension and writes the Title tag inside the file after system permission.</string>
     <string name="edit_info_file_updated">File renamed and Title tag updated</string>
@@ -586,4 +598,25 @@
     <string name="edit_info_preview_light">Light mode</string>
     <string name="edit_info_cover_empty">No custom cover; pick an image with zero storage permissions</string>
     <string name="edit_info_cover_cd">Custom cover preview</string>
+
+    <!-- Background Playback & Battery Optimization -->
+    <string name="battery_opt_dialog_title">Uninterrupted background playback</string>
+    <string name="battery_opt_dialog_message">To keep audio playing when your screen is locked without Android stopping it to save battery, we recommend exempting V-Player from battery optimization. You can change this anytime in Settings → Playback.</string>
+    <string name="battery_opt_dialog_allow">Allow exemption</string>
+    <string name="battery_opt_dialog_later">Not now</string>
+    <string name="settings_background_playback_title">Background playback &amp; battery</string>
+    <string name="settings_background_playback_subtitle">Keeps the audio service and playback notification active during long screen-off sessions.</string>
+    <string name="settings_battery_opt_status_label">Battery optimization</string>
+    <string name="settings_battery_opt_status_exempt">Unrestricted</string>
+    <string name="settings_battery_opt_status_restricted">Restricted</string>
+    <string name="settings_battery_opt_request_btn">Exempt from battery optimization</string>
+    <string name="settings_battery_opt_open_settings_btn">Open battery settings</string>
+    <string name="settings_bg_notif_label">Background playback notification</string>
+    <string name="settings_bg_notif_grant_btn">Grant permission</string>
+    <string name="settings_samsung_guide_title">Samsung guide (Galaxy A06)</string>
+    <string name="settings_samsung_guide_subtitle">If audio stops while the screen is locked, add the app to Never sleeping apps:</string>
+    <string name="settings_samsung_guide_step_1">1. Open Settings → Battery (or Device care → Battery).</string>
+    <string name="settings_samsung_guide_step_2">2. Tap Background usage limits → Never sleeping apps.</string>
+    <string name="settings_samsung_guide_step_3">3. Tap (+) and add V-Player, or select Unrestricted inside App info → Battery.</string>
+    <string name="settings_samsung_guide_open_btn">Open app info</string>
 </resources>

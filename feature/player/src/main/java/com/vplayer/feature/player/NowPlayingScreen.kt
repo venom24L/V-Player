@@ -4,9 +4,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -39,24 +42,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NightlightRound
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -133,6 +121,7 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.components.softEdgeMask
 import com.vplayer.core.designsystem.theme.DotMatrixFont
@@ -203,9 +192,11 @@ fun NowPlayingScreen(
     onPlayQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
+    onRestoreQueueItem: (MediaTrack, Int, Int) -> Unit = { _, _, _ -> },
     onSetShuffleEnabled: (Boolean) -> Unit = {},
     onIncrementRepeatCount: () -> Unit = {},
     onDecrementRepeatCount: () -> Unit = {},
+    onSetRepeatCount: (Int) -> Unit = {},
     onPickManualLrc: () -> Unit = {},
     onGrantLyricsFolder: () -> Unit = {},
     onSaveLyrics: (String) -> Unit = {},
@@ -233,6 +224,8 @@ fun NowPlayingScreen(
     var showEditInfoDialog by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf<ActivePlayerSheet?>(null) }
     var showTotalDuration by rememberSaveable { mutableStateOf(false) }
+    var showRepeatCounter by remember { mutableStateOf(false) }
+    val outerLayoutDirection = LocalLayoutDirection.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(fileEditMessageResId) {
@@ -355,10 +348,10 @@ fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 NothingIconButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
+                    painter = painterResource(VPlayerUiIcons.ChevronDown),
                     contentDescription = stringResource(DsR.string.np_cd_close),
                     visualSize = 42.dp,
-                    iconSize = 24.dp,
+                    iconSize = 22.dp,
                     onClick = onDismiss,
                     testTag = "np_close_button",
                 )
@@ -381,7 +374,7 @@ fun NowPlayingScreen(
 
                 Box {
                     NothingIconButton(
-                        icon = Icons.Rounded.MoreVert,
+                        painter = painterResource(VPlayerUiIcons.More),
                         contentDescription = stringResource(DsR.string.np_cd_quick_menu),
                         visualSize = 42.dp,
                         iconSize = 20.dp,
@@ -410,17 +403,20 @@ fun NowPlayingScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = if (track.isFavorite) {
-                                            Icons.Rounded.Favorite
-                                        } else {
-                                            Icons.Rounded.FavoriteBorder
-                                        },
+                                        painter = painterResource(
+                                            if (track.isFavorite) {
+                                                VPlayerUiIcons.HeartFilled
+                                            } else {
+                                                VPlayerUiIcons.HeartOutline
+                                            },
+                                        ),
                                         contentDescription = stringResource(DsR.string.np_menu_favorite_add),
                                         tint = if (track.isFavorite) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 },
                                 onClick = {
@@ -450,8 +446,9 @@ fun NowPlayingScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Rounded.Share,
+                                        painter = painterResource(VPlayerUiIcons.Share),
                                         contentDescription = stringResource(DsR.string.action_share),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 },
                                 onClick = {
@@ -468,8 +465,9 @@ fun NowPlayingScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Rounded.Edit,
+                                        painter = painterResource(VPlayerUiIcons.Edit),
                                         contentDescription = stringResource(DsR.string.action_edit_info),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 },
                                 onClick = {
@@ -487,8 +485,9 @@ fun NowPlayingScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Rounded.Info,
+                                        painter = painterResource(VPlayerUiIcons.Info),
                                         contentDescription = stringResource(DsR.string.action_file_info),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 },
                                 onClick = {
@@ -620,7 +619,7 @@ fun NowPlayingScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
+                            painter = painterResource(VPlayerUiIcons.Error),
                             contentDescription = errorText,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp),
@@ -766,6 +765,39 @@ fun NowPlayingScreen(
                         )
                     }
 
+                    // Inline Repeat counter bar (same component as Queue screen) right above Repeat
+                    AnimatedVisibility(
+                        visible = showRepeatCounter,
+                        enter = fadeIn(VPlayerMotion.stateFloatSpec(animationsEnabled)) +
+                            expandVertically(
+                                animationSpec = if (animationsEnabled) {
+                                    tween(durationMillis = VPlayerMotion.STATE_DURATION_MS)
+                                } else {
+                                    snap()
+                                },
+                            ),
+                        exit = fadeOut(VPlayerMotion.stateFloatSpec(animationsEnabled)) +
+                            shrinkVertically(
+                                animationSpec = if (animationsEnabled) {
+                                    tween(durationMillis = VPlayerMotion.STATE_DURATION_MS)
+                                } else {
+                                    snap()
+                                },
+                            ),
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides outerLayoutDirection) {
+                            RepeatCounterPanel(
+                                repeatCount = playerState.trackRepeatCount,
+                                onDecrement = onDecrementRepeatCount,
+                                onIncrement = onIncrementRepeatCount,
+                                onSetCount = onSetRepeatCount,
+                                onClose = { showRepeatCounter = false },
+                                tagPrefix = "np_repeat",
+                                horizontalPadding = 0.dp,
+                            )
+                        }
+                    }
+
                     // Primary single-row transport controls: monochrome white-on-dark, equal visual height
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -778,11 +810,11 @@ fun NowPlayingScreen(
                         NothingIconButton(
                             painter = painterResource(repeatIconRes),
                             contentDescription = stringResource(DsR.string.player_cd_repeat),
-                            isActive = isRepeatActive,
+                            isActive = isRepeatActive || showRepeatCounter,
                             visualSize = 48.dp,
                             iconSize = 24.dp,
                             tintOverride = transportIconTint,
-                            onClick = onCycleRepeat,
+                            onClick = { showRepeatCounter = !showRepeatCounter },
                             testTag = "np_repeat_button",
                         )
                         NothingIconButton(
@@ -836,35 +868,35 @@ fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PlayerToolButton(
-                    icon = Icons.Rounded.Lyrics,
+                    painter = painterResource(VPlayerUiIcons.Lyrics),
                     label = stringResource(DsR.string.np_tool_lyrics),
                     isActive = uiState.lyricsLines.isNotEmpty(),
                     onClick = { activeSheet = ActivePlayerSheet.LYRICS },
                     testTag = "np_tool_lyrics",
                 )
                 PlayerToolButton(
-                    icon = Icons.Rounded.GraphicEq,
+                    painter = painterResource(VPlayerUiIcons.Equalizer),
                     label = stringResource(DsR.string.np_tool_equalizer),
                     isActive = uiState.equalizerState.isEnabled,
                     onClick = { activeSheet = ActivePlayerSheet.EQUALIZER },
                     testTag = "np_tool_equalizer",
                 )
                 PlayerToolButton(
-                    icon = Icons.Rounded.Speed,
+                    painter = painterResource(VPlayerUiIcons.Speed),
                     label = stringResource(DsR.string.np_tool_speed),
                     isActive = playerState.playbackSpeed != 1.0f,
                     onClick = { activeSheet = ActivePlayerSheet.SPEED },
                     testTag = "np_tool_speed",
                 )
                 PlayerToolButton(
-                    icon = Icons.Rounded.NightlightRound,
+                    painter = painterResource(VPlayerUiIcons.Sleep),
                     label = stringResource(DsR.string.np_tool_sleep),
                     isActive = uiState.sleepTimerState.isActive,
                     onClick = { activeSheet = ActivePlayerSheet.SLEEP_TIMER },
                     testTag = "np_tool_sleep",
                 )
                 PlayerToolButton(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    painter = painterResource(VPlayerUiIcons.Queue),
                     label = stringResource(DsR.string.np_tool_queue),
                     isActive = false,
                     onClick = { activeSheet = ActivePlayerSheet.QUEUE },
@@ -891,10 +923,12 @@ fun NowPlayingScreen(
                 onPlayIndex = onPlayQueueIndex,
                 onMoveItem = onMoveQueueItem,
                 onRemoveIndex = onRemoveQueueItem,
+                onRestoreItem = onRestoreQueueItem,
                 onSetShuffleEnabled = onSetShuffleEnabled,
                 onReshuffle = onReshuffle,
                 onIncrementRepeatCount = onIncrementRepeatCount,
                 onDecrementRepeatCount = onDecrementRepeatCount,
+                onSetRepeatCount = onSetRepeatCount,
                 onDismiss = { activeSheet = null },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1392,7 +1426,9 @@ private fun ManualBookmarkPill(
             modifier = Modifier.padding(horizontal = if (isSaved) 14.dp else 12.dp, vertical = 10.dp),
         ) {
             Icon(
-                imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                painter = painterResource(
+                    if (isSaved) VPlayerUiIcons.BookmarkFilled else VPlayerUiIcons.BookmarkOutline,
+                ),
                 contentDescription = null,
                 tint = contentTint,
                 modifier = Modifier.size(18.dp),
@@ -1413,7 +1449,7 @@ private fun ManualBookmarkPill(
 
 @Composable
 private fun PlayerToolButton(
-    icon: ImageVector,
+    painter: Painter,
     label: String,
     isActive: Boolean,
     onClick: () -> Unit,
@@ -1468,7 +1504,7 @@ private fun PlayerToolButton(
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
             Icon(
-                imageVector = icon,
+                painter = painter,
                 contentDescription = label,
                 tint = iconTint,
                 modifier = Modifier.size(21.dp),
@@ -1521,7 +1557,12 @@ private fun PlayerFileInfoDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlayerInfoRow(stringResource(DsR.string.info_field_title), track.title)
+                val defaultInfoFont = MaterialTheme.typography.bodyMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
+                PlayerInfoRow(
+                    label = stringResource(DsR.string.info_field_title),
+                    value = track.title,
+                    fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultInfoFont),
+                )
                 PlayerInfoRow(stringResource(DsR.string.info_field_artist), track.artist)
                 if (track.album.isNotBlank()) {
                     PlayerInfoRow(stringResource(DsR.string.info_field_album), track.album)
@@ -1573,6 +1614,7 @@ private fun PlayerInfoRow(
     label: String,
     value: String,
     monospace: Boolean = false,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -1582,7 +1624,9 @@ private fun PlayerInfoRow(
         )
         Text(
             text = value,
-            style = if (monospace) VPlayerThemeExtras.textStyles.monoDetail else MaterialTheme.typography.bodyMedium,
+            style = (if (monospace) VPlayerThemeExtras.textStyles.monoDetail else MaterialTheme.typography.bodyMedium).let { base ->
+                if (fontFamily != null) base.copy(fontFamily = fontFamily) else base
+            },
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

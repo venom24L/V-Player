@@ -206,6 +206,25 @@ class PlaybackSkipExecutorTest {
     }
 
     @Test
+    fun `skipNext and skipPrevious wrap to first and last items of active shuffle order`() {
+        val player = FakeSkipPlayer(
+            mediaItemCount = 5,
+            currentMediaItemIndex = 3, // last item in custom order [0, 2, 4, 1, 3]
+            isShuffleEnabled = true,
+            customOrder = listOf(0, 2, 4, 1, 3),
+            repeatMode = RepeatModeState.ALL,
+        )
+
+        val wrappedNext = PlaybackSkipExecutor.executeSkipNext(player, ensurePlay = true)
+        assertEquals(TransportNavigationAction.SeekToIndex(0), wrappedNext?.action)
+        assertEquals(0, player.currentMediaItemIndex)
+
+        val wrappedPrev = PlaybackSkipExecutor.executeSkipPrevious(player, forcePreviousTrack = true, ensurePlay = true)
+        assertEquals(TransportNavigationAction.SeekToIndex(3), wrappedPrev?.action)
+        assertEquals(3, player.currentMediaItemIndex)
+    }
+
+    @Test
     fun `skip on empty queue returns null safely`() {
         val player = FakeSkipPlayer(mediaItemCount = 0)
         assertNull(PlaybackSkipExecutor.executeSkipNext(player))

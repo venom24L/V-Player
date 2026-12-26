@@ -4,11 +4,8 @@
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:autoMirrored="false">
-    <!-- Solid right-pointing triangle with rounded corners (visual y=4..20) -->
+    <!-- Optically centered filled rounded-corner play triangle (visual y=4.8..19.2) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M7.2,5L18.4,12L7.2,19Z"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="2.0"
-        android:strokeLineJoin="round" />
+        android:pathData="M6.6,6.2L6.6,17.8Q6.6,20.0 8.48,18.86L17.92,13.14Q19.8,12.0 17.92,10.86L8.48,5.14Q6.6,4.0 6.6,6.2Z" />
 </vector>

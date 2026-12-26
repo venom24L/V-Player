@@ -8,7 +8,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.theme.VPlayerTheme
@@ -164,7 +167,7 @@ class FullScreenQueueAndRepeatTest {
         composeRule.onNodeWithTag("queue_repeat_count_value", useUnmergedTree = true).assertTextEquals("3")
 
         val decBounds = composeRule.onNodeWithTag("queue_repeat_decrement").getUnclippedBoundsInRoot()
-        val valueBounds = composeRule.onNodeWithTag("queue_repeat_count_value").getUnclippedBoundsInRoot()
+        val valueBounds = composeRule.onNodeWithTag("queue_repeat_count_value", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val incBounds = composeRule.onNodeWithTag("queue_repeat_increment").getUnclippedBoundsInRoot()
 
         assertTrue("Expected '-' left of value", decBounds.left < valueBounds.left)
@@ -479,5 +482,443 @@ class FullScreenQueueAndRepeatTest {
                 useUnmergedTree = true,
             ).fetchSemanticsNodes().size,
         )
+    }
+
+    @Test
+    fun `queue opens centered on active track with played history above and scroll up reveals history`() {
+        val tracks = (0 until 24).map { idx -> track(idx.toLong() + 1L, "Track ${idx + 1}") }
+        // Deterministic rotated shuffle order placing track index 14 at display position 14
+        val shuffleOrder = List(24) { idx -> (idx + 7) % 24 }
+        val activeRealIndex = shuffleOrder[14]
+        val activeTrack = tracks[activeRealIndex]
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = tracks,
+                    currentTrack = activeTrack,
+                    isPlaying = true,
+                    isShuffleEnabled = true,
+                    shuffleOrder = shuffleOrder,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Active track at display position 14 is visible immediately & roughly vertically centered
+        val listBounds = composeRule.onNodeWithTag("queue_lazy_column").getUnclippedBoundsInRoot()
+        val activeNode = composeRule.onNodeWithTag("queue_item_14")
+        activeNode.assertIsDisplayed()
+        val activeBounds = activeNode.getUnclippedBoundsInRoot()
+        val listCenterY = (listBounds.top + listBounds.bottom) / 2f
+        val activeCenterY = (activeBounds.top + activeBounds.bottom) / 2f
+        assertTrue(
+            "Expected active track center ($activeCenterY) near viewport center ($listCenterY)",
+            kotlin.math.abs((activeCenterY - listCenterY).value) <= 90f,
+        )
+
+        // Upcoming header immediately follows the active track
+        composeRule.onNodeWithTag("queue_up_next_header").assertIsDisplayed()
+
+        // First history track starts off-screen above the viewport
+        composeRule.onNodeWithTag("queue_item_0").assertDoesNotExist()
+
+        // Scrolling up reveals the Played section header and earliest played track
+        composeRule.onNodeWithTag("queue_lazy_column").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_played_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun `dragging from two-line handle reorders across multiple slots while row body does not`() {
+        val initialTracks = (1L..6L).map { id -> track(id, "Track $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+        val moves = mutableListOf<Pair<Int, Int>>()
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.first(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { from, to ->
+                        moves.add(from to to)
+                        val updated = queueState.value.toMutableList()
+                        val moved = updated.removeAt(from)
+                        updated.add(to, moved)
+                        queueState.value = updated
+                    },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Dragging vertically from the row body (not the handle) must NOT reorder
+        val rowBounds = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot()
+        composeRule.onNodeWithTag("queue_item_1").performTouchInput {
+            val rightCenter = androidx.compose.ui.geometry.Offset(
+                x = width * 0.65f,
+                y = height / 2f,
+            )
+            down(rightCenter)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, (rowBounds.bottom - rowBounds.top).value * 4f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue("Expected dragging row body not to reorder, got $moves", moves.isEmpty())
+
+        // Dragging vertically from the two-line handle moves track 2 down by at least 2 slots continuously
+        val stepPx = with(composeRule.density) { 64.dp.toPx() }
+        composeRule.onNodeWithTag("queue_drag_1", useUnmergedTree = true).performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, stepPx * 1.2f))
+            moveBy(androidx.compose.ui.geometry.Offset(0f, stepPx * 1.2f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Expected continuous sequential swaps from handle drag", listOf(1 to 2, 2 to 3), moves)
+        assertEquals(listOf(1L, 3L, 4L, 2L, 5L, 6L), queueState.value.map { it.id })
+    }
+
+    @Test
+    fun `horizontal swipe removes item in LTR and undo restores exact same position`() {
+        val initialTracks = (1L..4L).map { id -> track(id, "Track $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+        var restoredCall: Triple<Long, Int, Int>? = null
+        var removedIndex: Int? = null
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        removedIndex = idx
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, shufflePos ->
+                        restoredCall = Triple(restoredTrack.id, rawIndex, shufflePos)
+                        queueState.value = queueState.value.toMutableList().apply {
+                            add(rawIndex.coerceIn(0, size), restoredTrack)
+                        }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swipe track 2 (index 1) from right to left across row body
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.8f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.7f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, removedIndex)
+        assertEquals(listOf(1L, 3L, 4L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_undo_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_undo_button").assertIsDisplayed()
+
+        // Undo must restore track 2 back to exact index 1
+        composeRule.onNodeWithTag("queue_undo_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(Triple(2L, 1, -1), restoredCall)
+        assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_undo_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun `horizontal swipe works in Arabic RTL under shuffle and undo restores exact shuffle slot`() {
+        val initialTracks = (1L..4L).map { id -> track(id, "أغنية $id") }
+        // Effective order: [3, 1, 4, 2]
+        val initialShuffle = intArrayOf(2, 0, 3, 1)
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+        val shuffleState = androidx.compose.runtime.mutableStateOf(initialShuffle)
+        var restoredCall: Triple<Long, Int, Int>? = null
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull { it.id == 1L },
+                    isPlaying = true,
+                    isShuffleEnabled = true,
+                    shuffleOrder = shuffleState.value.toList(),
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { rawIdx ->
+                        val removed = com.vplayer.core.player.engine.QueueOrderOperations.removeAtQueueIndex(
+                            items = queueState.value,
+                            currentIndex = 0,
+                            isShuffleEnabled = true,
+                            shuffleOrder = shuffleState.value,
+                            removeIndex = rawIdx,
+                        )
+                        queueState.value = removed.items
+                        shuffleState.value = removed.shuffleOrder
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, shufflePos ->
+                        restoredCall = Triple(restoredTrack.id, rawIndex, shufflePos)
+                        val restored = com.vplayer.core.player.engine.QueueOrderOperations.restoreItemAtPosition(
+                            items = queueState.value,
+                            currentIndex = 0,
+                            isShuffleEnabled = true,
+                            shuffleOrder = shuffleState.value,
+                            item = restoredTrack,
+                            rawIndex = rawIndex,
+                            shuffleDisplayPos = shufflePos,
+                        )
+                        queueState.value = restored.items
+                        shuffleState.value = restored.shuffleOrder
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swipe display item 2 (Track 4, raw index 3) from left to right in RTL
+        composeRule.onNodeWithTag("queue_swipe_2").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.2f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(width * 0.7f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(1L, 2L, 3L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_undo_banner").assertIsDisplayed()
+
+        // Undo restores Track 4 to exact rawIndex 3 and shuffleDisplayPos 2
+        composeRule.onNodeWithTag("queue_undo_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(Triple(4L, 3, 2), restoredCall)
+        assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+        assertTrue(initialShuffle.contentEquals(shuffleState.value))
+    }
+
+    @Test
+    fun `undo banner remains visible after removing final track and restores it`() {
+        val single = listOf(track(9L, "الأخيرة"))
+        val queueState = androidx.compose.runtime.mutableStateOf(single)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull(),
+                    isPlaying = false,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, _ ->
+                        queueState.value = queueState.value.toMutableList().apply {
+                            add(rawIndex.coerceIn(0, size), restoredTrack)
+                        }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("queue_swipe_0").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.8f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.7f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertTrue(queueState.value.isEmpty())
+        composeRule.onNodeWithTag("queue_undo_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_undo_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(9L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun `now playing repeat button opens same counter panel above button with editable count`() {
+        val sampleTrack = track(1L, "تراك تجربة")
+        val repeatCount = androidx.compose.runtime.mutableStateOf(3)
+        var setCalls = mutableListOf<Int>()
+        var incCalls = 0
+        var decCalls = 0
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                NowPlayingScreen(
+                    uiState = PlayerScreenUiState(
+                        playerState = PlayerUiState(
+                            currentTrack = sampleTrack,
+                            queue = listOf(sampleTrack),
+                            isPlaying = true,
+                            positionMs = 15_000L,
+                            durationMs = 180_000L,
+                            trackRepeatCount = repeatCount.value,
+                        ),
+                    ),
+                    onDismiss = {},
+                    onSeekTo = {},
+                    onSeekForward15s = {},
+                    onSeekBackward15s = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSelectSpeed = {},
+                    onToggleHalftone = {},
+                    onToggleFavorite = {},
+                    onShareTrack = {},
+                    onToggleEqEnabled = {},
+                    onSelectEqPreset = {},
+                    onSetEqBandLevel = { _, _ -> },
+                    onSetBassBoost = {},
+                    onStartSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onPlayQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onRemoveQueueItem = {},
+                    onIncrementRepeatCount = {
+                        incCalls++
+                        repeatCount.value += 1
+                    },
+                    onDecrementRepeatCount = {
+                        decCalls++
+                        repeatCount.value -= 1
+                    },
+                    onSetRepeatCount = { value ->
+                        setCalls.add(value)
+                        repeatCount.value = value
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("np_repeat_counter_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("np_repeat_button").performClick()
+        composeRule.waitForIdle()
+
+        val panelBounds = composeRule.onNodeWithTag("np_repeat_counter_panel").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val repeatBtnBounds = composeRule.onNodeWithTag("np_repeat_button").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Repeat panel should appear above the Repeat button",
+            panelBounds.bottom <= repeatBtnBounds.top,
+        )
+
+        // Tap number to open numeric input alongside - and + buttons
+        composeRule.onNodeWithTag("np_repeat_count_value_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_repeat_count_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_repeat_decrement").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_repeat_increment").assertIsDisplayed()
+
+        // Enter Arabic-Indic digits "١٢" -> normalized to 12
+        composeRule.onNodeWithTag("np_repeat_count_input").performTextReplacement("١٢")
+        composeRule.onNodeWithTag("np_repeat_count_confirm").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(12), setCalls)
+        composeRule.onNodeWithTag("np_repeat_count_value", useUnmergedTree = true).assertTextEquals("12")
+
+        // Pressing +/- while editing exits edit mode cleanly and updates count
+        composeRule.onNodeWithTag("np_repeat_count_value_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_repeat_decrement").performClick()
+        composeRule.onNodeWithTag("np_repeat_increment").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, decCalls)
+        assertEquals(1, incCalls)
+        composeRule.onNodeWithTag("np_repeat_count_input").assertDoesNotExist()
+
+        // Close button dismisses panel
+        composeRule.onNodeWithTag("np_repeat_counter_close").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_repeat_counter_panel").assertDoesNotExist()
+    }
+
+    @Test
+    fun `queue repeat counter allows typing zero for infinite repeat`() {
+        val sampleTrack = track(1L, "Queue Track")
+        val repeatCount = androidx.compose.runtime.mutableStateOf(2)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = listOf(sampleTrack),
+                    currentTrack = sampleTrack,
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = repeatCount.value,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onSetRepeatCount = { repeatCount.value = it },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("queue_mode_repeat").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_repeat_count_value_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_repeat_count_input").performTextReplacement("0")
+        composeRule.onNodeWithTag("queue_repeat_count_confirm").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, repeatCount.value)
+        composeRule.onNodeWithTag("queue_repeat_count_value", useUnmergedTree = true).assertTextEquals("∞")
     }
 }

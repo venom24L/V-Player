@@ -341,4 +341,349 @@ class QueueOrderOperationsTest {
         assertEquals(-1, result.nextActiveIndex)
         assertEquals(0, result.state.shuffleOrder.size)
     }
+
+    // -------- Task 1/6: Queue History Display & Centering --------
+
+    @Test
+    fun `buildDisplayOrderWithHistory keeps played tracks above active and upcoming below in shuffle mode`() {
+        val queue = listOf(track(1), track(2), track(3), track(4), track(5), track(6))
+        // Shuffle order: [4, 2, 6, 1, 5, 3]
+        val shuffleOrder = listOf(3, 1, 5, 0, 4, 2)
+
+        val display = QueueOrderOperations.buildDisplayOrderWithHistory(
+            queue = queue,
+            currentTrackId = 1L, // at display pos 3 (after played 4, 2, 6)
+            isShuffleEnabled = true,
+            shuffleOrder = shuffleOrder,
+        )
+
+        assertEquals(listOf(4L, 2L, 6L, 1L, 5L, 3L), display.map { it.value.id })
+        assertEquals(listOf(3, 1, 5, 0, 4, 2), display.map { it.index })
+    }
+
+    @Test
+    fun `buildDisplayOrderWithHistory in sequential mode keeps history above active track`() {
+        val queue = listOf(track(1), track(2), track(3), track(4), track(5))
+
+        val display = QueueOrderOperations.buildDisplayOrderWithHistory(
+            queue = queue,
+            currentTrackId = 4L,
+            isShuffleEnabled = false,
+            shuffleOrder = emptyList(),
+        )
+
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), display.map { it.value.id })
+        assertEquals(listOf(0, 1, 2, 3, 4), display.map { it.index })
+    }
+
+    @Test
+    fun `computeCenteredScrollPosition centers active item accurately and never returns negative offset`() {
+        // viewport = 600px, item = 100px, extra header = 40px, active = index 10
+        // desiredTop = (600 - 100)/2 = 250px
+        // activeTop = 10 * 100 + 40 = 1040px
+        // desiredScroll = 1040 - 250 = 790px
+        // item 0 height = 140px; afterFirst = 650px -> 6 additional items (index 7), offset = 50px
+        val (idx, offset) = QueueOrderOperations.computeCenteredScrollPosition(
+            activeDisplayIndex = 10,
+            viewportHeightPx = 600,
+            itemHeightPx = 100,
+            extraHeightBeforeActivePx = 40,
+        )
+        assertEquals(7, idx)
+        assertEquals(50, offset)
+        assertTrue(offset >= 0)
+    }
+
+    @Test
+    fun `computeCenteredScrollPosition handles top edge, zero header, and invalid viewport safely`() {
+        assertEquals(0 to 0, QueueOrderOperations.computeCenteredScrollPosition(0, 600, 100, 0))
+        assertEquals(0 to 0, QueueOrderOperations.computeCenteredScrollPosition(-1, 600, 100, 0))
+        // Near top: active = 1, desiredTop = 250, activeTop = 100 -> clamped to (0, 0)
+        assertEquals(0 to 0, QueueOrderOperations.computeCenteredScrollPosition(1, 600, 100, 0))
+        // Scroll inside item 0: active = 3, extra = 40, activeTop = 340, desiredScroll = 90 < 140
+        assertEquals(0 to 90, QueueOrderOperations.computeCenteredScrollPosition(3, 600, 100, 40))
+        // Invalid viewport / item dimensions fall back safely with zero offset
+        assertEquals(5 to 0, QueueOrderOperations.computeCenteredScrollPosition(5, 0, 100, 40))
+        assertEquals(5 to 0, QueueOrderOperations.computeCenteredScrollPosition(5, 600, 0, 40))
+    }
+
+    // -------- Task 2/6: Drag-to-Reorder Helpers --------
+
+    @Test
+    fun `buildStableDragKeys keeps unique track keys stable across reorder and deduplicates repeats`() {
+        val original = listOf(track(10), track(20), track(30), track(40))
+        val reordered = listOf(track(10), track(40), track(20), track(30))
+
+        val originalKeys = QueueOrderOperations.buildStableDragKeys(original)
+        val reorderedKeys = QueueOrderOperations.buildStableDragKeys(reordered)
+
+        assertEquals(listOf("10#0", "20#0", "30#0", "40#0"), originalKeys)
+        assertEquals(listOf("10#0", "40#0", "20#0", "30#0"), reorderedKeys)
+
+        val repeated = listOf(track(5), track(7), track(5), track(5))
+        assertEquals(listOf("5#0", "7#0", "5#1", "5#2"), QueueOrderOperations.buildStableDragKeys(repeated))
+    }
+
+    @Test
+    fun `computeDragAutoScrollDelta scrolls near edges, stops at bounds, and returns zero in middle`() {
+        // Middle band -> 0
+        assertEquals(
+            0f,
+            QueueOrderOperations.computeDragAutoScrollDelta(
+                pointerY = 300f,
+                viewportTopY = 0f,
+                viewportBottomY = 600f,
+                edgeZonePx = 100f,
+                maxStepPx = 20f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+            0.001f,
+        )
+        // Top edge halfway -> -10f
+        assertEquals(
+            -10f,
+            QueueOrderOperations.computeDragAutoScrollDelta(
+                pointerY = 50f,
+                viewportTopY = 0f,
+                viewportBottomY = 600f,
+                edgeZonePx = 100f,
+                maxStepPx = 20f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+            0.001f,
+        )
+        // Bottom edge beyond viewport -> clamped +20f
+        assertEquals(
+            20f,
+            QueueOrderOperations.computeDragAutoScrollDelta(
+                pointerY = 640f,
+                viewportTopY = 0f,
+                viewportBottomY = 600f,
+                edgeZonePx = 100f,
+                maxStepPx = 20f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+            0.001f,
+        )
+        // Cannot scroll further -> 0f
+        assertEquals(
+            0f,
+            QueueOrderOperations.computeDragAutoScrollDelta(
+                pointerY = 10f,
+                viewportTopY = 0f,
+                viewportBottomY = 600f,
+                edgeZonePx = 100f,
+                maxStepPx = 20f,
+                canScrollBackward = false,
+                canScrollForward = true,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            QueueOrderOperations.computeDragAutoScrollDelta(
+                pointerY = 590f,
+                viewportTopY = 0f,
+                viewportBottomY = 600f,
+                edgeZonePx = 100f,
+                maxStepPx = 20f,
+                canScrollBackward = true,
+                canScrollForward = false,
+            ),
+            0.001f,
+        )
+    }
+
+    // -------- Task 3/6: Swipe-to-Remove & Exact-Position Undo --------
+
+    @Test
+    fun `resolveNextActiveAfterRemoval advances to next effective track including wrap and empty queue`() {
+        // Sequential middle: [0, 1, 2, 3], remove active 1 -> old next 2 maps to 1
+        assertEquals(
+            1,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 4,
+                currentIndex = 1,
+                isShuffleEnabled = false,
+                shuffleOrder = IntArray(0),
+                removeIndex = 1,
+            ),
+        )
+        // Sequential last wrap: [0, 1, 2, 3], remove active 3 -> old next 0 stays 0
+        assertEquals(
+            0,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 4,
+                currentIndex = 3,
+                isShuffleEnabled = false,
+                shuffleOrder = IntArray(0),
+                removeIndex = 3,
+            ),
+        )
+        // Shuffle middle: effective order [4, 1, 3, 0, 2], active = 1 (pos 1) -> next = 3 (mapped 2)
+        assertEquals(
+            2,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 5,
+                currentIndex = 1,
+                isShuffleEnabled = true,
+                shuffleOrder = intArrayOf(4, 1, 3, 0, 2),
+                removeIndex = 1,
+            ),
+        )
+        // Shuffle last wrap: effective order [4, 1, 3, 0, 2], active = 2 (pos 4) -> next = 4 (mapped 3)
+        assertEquals(
+            3,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 5,
+                currentIndex = 2,
+                isShuffleEnabled = true,
+                shuffleOrder = intArrayOf(4, 1, 3, 0, 2),
+                removeIndex = 2,
+            ),
+        )
+        // Non-active removed before current shifts current down by 1
+        assertEquals(
+            2,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 5,
+                currentIndex = 3,
+                isShuffleEnabled = true,
+                shuffleOrder = intArrayOf(4, 1, 3, 0, 2),
+                removeIndex = 0,
+            ),
+        )
+        // Non-active removed after current keeps current index unchanged
+        assertEquals(
+            1,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 5,
+                currentIndex = 1,
+                isShuffleEnabled = true,
+                shuffleOrder = intArrayOf(4, 1, 3, 0, 2),
+                removeIndex = 4,
+            ),
+        )
+        // Removing final remaining item returns -1
+        assertEquals(
+            -1,
+            QueueOrderOperations.resolveNextActiveAfterRemoval(
+                size = 1,
+                currentIndex = 0,
+                isShuffleEnabled = true,
+                shuffleOrder = intArrayOf(0),
+                removeIndex = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun `restoreItemAtPosition restores exact raw list and shuffleOrder permutation bit-for-bit`() {
+        val original = listOf(track(1), track(2), track(3), track(4), track(5))
+        // Effective shuffle order: [4, 1, 5, 2, 3]
+        val initialShuffle = intArrayOf(3, 0, 4, 1, 2)
+        val initialCurrent = 2 // track 3 playing
+
+        // Remove track 1 (rawIndex = 0, shuffleDisplayPos = 1)
+        val removed = QueueOrderOperations.removeAtQueueIndex(
+            items = original,
+            currentIndex = initialCurrent,
+            isShuffleEnabled = true,
+            shuffleOrder = initialShuffle,
+            removeIndex = 0,
+        )
+        assertEquals(4, removed.items.size)
+        assertEquals(listOf(4L, 5L, 2L, 3L), effectiveIds(removed, isShuffleEnabled = true))
+
+        // Undo restoring track 1 back to (rawIndex = 0, shuffleDisplayPos = 1)
+        val restored = QueueOrderOperations.restoreItemAtPosition(
+            items = removed.items,
+            currentIndex = removed.currentIndex,
+            isShuffleEnabled = true,
+            shuffleOrder = removed.shuffleOrder,
+            item = original[0],
+            rawIndex = 0,
+            shuffleDisplayPos = 1,
+        )
+        assertEquals(original.map { it.id }, restored.items.map { it.id })
+        assertTrue(initialShuffle.contentEquals(restored.shuffleOrder))
+        assertEquals(initialCurrent, restored.currentIndex)
+        assertEquals(listOf(4L, 1L, 5L, 2L, 3L), effectiveIds(restored, isShuffleEnabled = true))
+    }
+
+    @Test
+    fun `restoreItemAtPosition handles sequential undo, active-removed undo, and empty queue`() {
+        val original = listOf(track(10), track(20), track(30), track(40))
+
+        // Sequential remove + undo at rawIndex = 2
+        val seqRemoved = QueueOrderOperations.removeAtQueueIndex(
+            items = original,
+            currentIndex = 1,
+            isShuffleEnabled = false,
+            shuffleOrder = IntArray(0),
+            removeIndex = 2,
+        )
+        val seqRestored = QueueOrderOperations.restoreItemAtPosition(
+            items = seqRemoved.items,
+            currentIndex = seqRemoved.currentIndex,
+            isShuffleEnabled = false,
+            shuffleOrder = seqRemoved.shuffleOrder,
+            item = original[2],
+            rawIndex = 2,
+            shuffleDisplayPos = -1,
+        )
+        assertEquals(original.map { it.id }, seqRestored.items.map { it.id })
+        assertEquals(1, seqRestored.currentIndex)
+        assertEquals(0, seqRestored.shuffleOrder.size)
+
+        // Removing active track 2 (rawIndex = 1, shuffleDisplayPos = 1) in shuffle, then undoing
+        val shuffle = intArrayOf(3, 1, 0, 2) // [40, 20, 10, 30]
+        val nextActive = QueueOrderOperations.resolveNextActiveAfterRemoval(
+            size = 4,
+            currentIndex = 1,
+            isShuffleEnabled = true,
+            shuffleOrder = shuffle,
+            removeIndex = 1,
+        )
+        val afterRemoveActive = QueueOrderOperations.removeAtQueueIndex(
+            items = original,
+            currentIndex = 1,
+            isShuffleEnabled = true,
+            shuffleOrder = shuffle,
+            removeIndex = 1,
+        ).copy(currentIndex = nextActive)
+        // Track 10 (old index 0) is now playing
+        assertEquals(10L, afterRemoveActive.items[afterRemoveActive.currentIndex].id)
+
+        val afterUndoActive = QueueOrderOperations.restoreItemAtPosition(
+            items = afterRemoveActive.items,
+            currentIndex = afterRemoveActive.currentIndex,
+            isShuffleEnabled = true,
+            shuffleOrder = afterRemoveActive.shuffleOrder,
+            item = original[1],
+            rawIndex = 1,
+            shuffleDisplayPos = 1,
+        )
+        assertEquals(original.map { it.id }, afterUndoActive.items.map { it.id })
+        assertTrue(shuffle.contentEquals(afterUndoActive.shuffleOrder))
+        // Newly playing track 10 stays active (shifted right to raw index 0)
+        assertEquals(10L, afterUndoActive.items[afterUndoActive.currentIndex].id)
+
+        // Restoring into empty queue
+        val restoredEmpty = QueueOrderOperations.restoreItemAtPosition(
+            items = emptyList(),
+            currentIndex = -1,
+            isShuffleEnabled = true,
+            shuffleOrder = IntArray(0),
+            item = original[0],
+            rawIndex = 0,
+            shuffleDisplayPos = 0,
+        )
+        assertEquals(listOf(10L), restoredEmpty.items.map { it.id })
+        assertEquals(0, restoredEmpty.currentIndex)
+        assertTrue(intArrayOf(0).contentEquals(restoredEmpty.shuffleOrder))
+    }
 }

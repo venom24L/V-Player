@@ -19,11 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +51,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +66,7 @@ import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
@@ -208,7 +209,7 @@ fun LyricsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         NothingIconButton(
-                            icon = Icons.Rounded.Edit,
+                            painter = painterResource(VPlayerUiIcons.Edit),
                             contentDescription = stringResource(DsR.string.lyrics_cd_edit),
                             visualSize = 40.dp,
                             iconSize = 18.dp,
@@ -220,7 +221,7 @@ fun LyricsSheet(
                             testTag = "lyrics_edit_button",
                         )
                         NothingIconButton(
-                            icon = Icons.Rounded.DeleteOutline,
+                            painter = painterResource(VPlayerUiIcons.Trash),
                             contentDescription = stringResource(DsR.string.lyrics_cd_delete),
                             visualSize = 40.dp,
                             iconSize = 18.dp,
@@ -511,12 +512,25 @@ private fun EmptyLyricsState(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = stringResource(DsR.string.lyrics_empty_title),
-                    tint = VPlayerThemeExtras.colors.textMuted,
-                    modifier = Modifier.size(30.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(VPlayerUiIcons.MusicNote),
+                        contentDescription = stringResource(DsR.string.lyrics_empty_title),
+                        tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
                 Text(
                     text = stringResource(DsR.string.lyrics_empty_title),
                     style = MaterialTheme.typography.labelLarge.copy(

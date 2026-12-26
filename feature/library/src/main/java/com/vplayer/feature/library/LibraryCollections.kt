@@ -20,17 +20,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Deselect
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -105,7 +98,7 @@ internal fun ArtistsContent(
 
     if (artists.isEmpty()) {
         CenteredStateCard(
-            icon = Icons.Rounded.Person,
+            iconPainter = painterResource(VPlayerUiIcons.Artist),
             title = stringResource(DsR.string.lib_state_artists_empty_title),
             subtitle = stringResource(DsR.string.lib_state_artists_empty_subtitle),
             testTag = "library_state_artists_empty",
@@ -199,7 +192,7 @@ internal fun AlbumsContent(
 
     if (albums.isEmpty()) {
         CenteredStateCard(
-            icon = Icons.Rounded.Album,
+            iconPainter = painterResource(VPlayerUiIcons.Disc),
             title = stringResource(DsR.string.lib_state_albums_empty_title),
             subtitle = stringResource(DsR.string.lib_state_albums_empty_subtitle),
             testTag = "library_state_albums_empty",
@@ -341,9 +334,10 @@ internal fun CollectionDetailContent(
                 modifier = Modifier.testTag("${testTagPrefix}_back_button"),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    painter = painterResource(VPlayerUiIcons.Back),
                     contentDescription = backContentDescription,
                     tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(22.dp),
                 )
             }
             AlbumArtThumbnail(
@@ -386,7 +380,7 @@ internal fun CollectionDetailContent(
             if (onToggleSelectAllTracks != null && tracks.isNotEmpty()) {
                 val allSelected = tracks.all { it.id in selectedTrackIds }
                 NothingIconButton(
-                    icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                    painter = painterResource(if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll),
                     contentDescription = stringResource(
                         if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                     ),
@@ -451,7 +445,7 @@ internal fun CollectionDetailContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Add,
+                        painter = painterResource(VPlayerUiIcons.Add),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )

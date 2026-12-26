@@ -191,12 +191,14 @@ fun PlayerRoute(
         onCancelSleepTimer = viewModel::cancelSleepTimer,
         onPlayQueueIndex = viewModel::playQueueIndex,
         onMoveQueueItem = { from, to ->
-            viewModel.moveQueueItemInEffectiveOrder(from, to, rotateFromCurrent = true)
+            viewModel.moveQueueItemInEffectiveOrder(from, to, rotateFromCurrent = false)
         },
         onRemoveQueueItem = viewModel::removeQueueItem,
+        onRestoreQueueItem = viewModel::restoreQueueItem,
         onSetShuffleEnabled = viewModel::setShuffleEnabled,
         onIncrementRepeatCount = viewModel::incrementTrackRepeatCount,
         onDecrementRepeatCount = viewModel::decrementTrackRepeatCount,
+        onSetRepeatCount = viewModel::setTrackRepeatCount,
         onPickManualLrc = {
             // Broad MIME filter ensures .lrc and .txt files remain selectable across all OEM file pickers.
             lyricsFileLauncher.launch(arrayOf("*/*"))

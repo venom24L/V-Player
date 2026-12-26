@@ -20,14 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -43,9 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +52,7 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 
 /**
@@ -134,17 +131,28 @@ fun PermissionsWelcomeScreen(
             ) {
                 Spacer(modifier = Modifier.height(8.dp))
 
+                val heroAccent = MaterialTheme.colorScheme.primary
                 Surface(
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    border = BorderStroke(1.dp, heroAccent.copy(alpha = 0.30f)),
                     modifier = Modifier.size(64.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    heroAccent.copy(alpha = 0.18f),
+                                    MaterialTheme.colorScheme.surface,
+                                ),
+                            ),
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
+                            painter = painterResource(VPlayerUiIcons.Equalizer),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
                             modifier = Modifier.size(32.dp),
                         )
                     }
@@ -170,21 +178,21 @@ fun PermissionsWelcomeScreen(
 
                 NothingSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                     WelcomePermissionRow(
-                        icon = Icons.Rounded.LibraryMusic,
+                        painter = painterResource(VPlayerUiIcons.MusicLibrary),
                         title = stringResource(DsR.string.welcome_perm_audio_title),
                         description = stringResource(DsR.string.welcome_perm_audio_desc),
                         granted = hasAudioPermission,
                     )
                     DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     WelcomePermissionRow(
-                        icon = Icons.Rounded.VideoLibrary,
+                        painter = painterResource(VPlayerUiIcons.VideoLibrary),
                         title = stringResource(DsR.string.welcome_perm_video_title),
                         description = stringResource(DsR.string.welcome_perm_video_desc),
                         granted = hasVideoPermission,
                     )
                     DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     WelcomePermissionRow(
-                        icon = Icons.Rounded.NotificationsActive,
+                        painter = painterResource(VPlayerUiIcons.Bell),
                         title = stringResource(DsR.string.welcome_perm_notif_title),
                         description = stringResource(DsR.string.welcome_perm_notif_desc),
                         granted = hasNotificationPermission,
@@ -199,7 +207,7 @@ fun PermissionsWelcomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Info,
+                        painter = painterResource(VPlayerUiIcons.Info),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
@@ -262,7 +270,7 @@ fun PermissionsWelcomeScreen(
 
 @Composable
 private fun WelcomePermissionRow(
-    icon: ImageVector,
+    painter: Painter,
     title: String,
     description: String,
     granted: Boolean,
@@ -274,23 +282,35 @@ private fun WelcomePermissionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (granted) Icons.Rounded.CheckCircle else icon,
-                contentDescription = null,
-                tint = if (granted) {
-                    VPlayerThemeExtras.colors.readableAccentOnSurface
+        Surface(
+            shape = CircleShape,
+            color = if (granted) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            } else {
+                MaterialTheme.colorScheme.background
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (granted) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
                 },
-                modifier = Modifier.size(20.dp),
-            )
+            ),
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = if (granted) painterResource(VPlayerUiIcons.Check) else painter,
+                    contentDescription = null,
+                    tint = if (granted) {
+                        VPlayerThemeExtras.colors.readableAccentOnSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
         Column(
             modifier = Modifier.weight(1f),

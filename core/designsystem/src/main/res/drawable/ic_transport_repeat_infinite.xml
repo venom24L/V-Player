@@ -4,32 +4,33 @@
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:autoMirrored="false">
+    <!-- Master Repeat loop + smooth tangent-continuous symmetric infinity lemniscate -->
     <path
-        android:pathData="M4,9.8A3.6,3.6 0,0 1,7.6 6.2L18.8,6.2"
+        android:pathData="M4.0,10.3A3.8,3.8 0,0 1,7.8 6.5L18.3,6.5"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.8"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:pathData="M16.7,4.9L19.1,6.2L16.7,7.5"
+        android:pathData="M16.5,4.4L18.9,6.5L16.5,8.6"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.8"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:pathData="M20,14.2A3.6,3.6 0,0 1,16.4 17.8L5.2,17.8"
+        android:pathData="M20.0,13.7A3.8,3.8 0,0 1,16.2 17.5L5.7,17.5"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.8"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:pathData="M7.3,16.5L4.9,17.8L7.3,19.1"
+        android:pathData="M7.5,15.4L5.1,17.5L7.5,19.6"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.8"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:pathData="M12,12C10.9,10.5 9.6,10 8.6,10.8C7.8,11.5 7.8,12.5 8.6,13.2C9.6,14 10.9,13.5 12,12C13.1,10.5 14.4,10 15.4,10.8C16.2,11.5 16.2,12.5 15.4,13.2C14.4,14 13.1,13.5 12,12Z"
+        android:pathData="M12.0,12.0C11.15,10.75 10.35,10.15 9.55,10.15C8.65,10.15 8.15,10.95 8.15,12.0C8.15,13.05 8.65,13.85 9.55,13.85C10.35,13.85 11.15,13.25 12.0,12.0C12.85,10.75 13.65,10.15 14.45,10.15C15.35,10.15 15.85,10.95 15.85,12.0C15.85,13.05 15.35,13.85 14.45,13.85C13.65,13.85 12.85,13.25 12.0,12.0Z"
         android:strokeColor="#FFFFFF"
         android:strokeWidth="1.5"
         android:strokeLineCap="round"

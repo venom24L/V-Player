@@ -34,20 +34,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ColorLens
-import androidx.compose.material.icons.rounded.FormatSize
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RoundedCorner
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -71,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -97,6 +82,7 @@ import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerCornerStyle
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -115,11 +101,10 @@ import kotlin.math.roundToInt
 private enum class ThemeTab(
     val key: String,
     @param:StringRes val labelRes: Int,
-    val icon: ImageVector,
 ) {
-    COLORS("colors", DsR.string.theme_tab_colors, Icons.Rounded.Palette),
-    SHAPE_FONT("shape_font", DsR.string.theme_tab_shape_font, Icons.Rounded.FormatSize),
-    BACKGROUND("background", DsR.string.theme_tab_background, Icons.Rounded.Wallpaper),
+    COLORS("colors", DsR.string.theme_tab_colors),
+    SHAPE_FONT("shape_font", DsR.string.theme_tab_shape_font),
+    BACKGROUND("background", DsR.string.theme_tab_background),
 }
 
 private enum class ColorTarget(
@@ -313,7 +298,7 @@ fun ThemeSettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NothingIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        painter = painterResource(VPlayerUiIcons.Back),
                         contentDescription = stringResource(DsR.string.theme_cd_back),
                         visualSize = 40.dp,
                         iconSize = 20.dp,
@@ -329,7 +314,7 @@ fun ThemeSettingsScreen(
                         modifier = Modifier.weight(1f),
                     )
                     NothingIconButton(
-                        icon = Icons.Rounded.Refresh,
+                        painter = painterResource(VPlayerUiIcons.Refresh),
                         contentDescription = stringResource(DsR.string.theme_reset_default),
                         visualSize = 40.dp,
                         iconSize = 20.dp,
@@ -402,7 +387,7 @@ fun ThemeSettingsScreen(
                                 item(key = "theme_presets") {
                                     SettingsGroupCard(
                                         title = stringResource(DsR.string.theme_presets_title),
-                                        icon = Icons.Rounded.ColorLens,
+                                        iconPainter = painterResource(VPlayerUiIcons.Presets),
                                         testTag = "theme_group_presets",
                                     ) {
                                         Row(
@@ -457,7 +442,7 @@ fun ThemeSettingsScreen(
 
                                     SettingsGroupCard(
                                         title = stringResource(DsR.string.theme_custom_colors_title),
-                                        icon = Icons.Rounded.Palette,
+                                        iconPainter = painterResource(VPlayerUiIcons.Theme),
                                         testTag = "theme_group_colors",
                                     ) {
                                         Column(
@@ -510,7 +495,7 @@ fun ThemeSettingsScreen(
                                     SettingsGroupCard(
                                         title = stringResource(DsR.string.theme_direction_section),
                                         subtitle = stringResource(DsR.string.settings_direction_subtitle),
-                                        icon = Icons.Rounded.SwapHoriz,
+                                        iconPainter = painterResource(VPlayerUiIcons.Direction),
                                         testTag = "settings_group_direction",
                                     ) {
                                         SettingsOptionRow(
@@ -534,7 +519,7 @@ fun ThemeSettingsScreen(
                                 item(key = "theme_corners") {
                                     SettingsGroupCard(
                                         title = stringResource(DsR.string.theme_corners_title),
-                                        icon = Icons.Rounded.RoundedCorner,
+                                        iconPainter = painterResource(VPlayerUiIcons.Corners),
                                         testTag = "theme_group_corners",
                                     ) {
                                         Row(
@@ -559,7 +544,7 @@ fun ThemeSettingsScreen(
                                 item(key = "theme_font_scale") {
                                     SettingsGroupCard(
                                         title = stringResource(DsR.string.theme_font_scale_title),
-                                        icon = Icons.Rounded.FormatSize,
+                                        iconPainter = painterResource(VPlayerUiIcons.FontScale),
                                         testTag = "theme_group_font_scale",
                                     ) {
                                         Column(
@@ -616,7 +601,7 @@ fun ThemeSettingsScreen(
                                     SettingsGroupCard(
                                         title = stringResource(DsR.string.theme_background_title),
                                         subtitle = stringResource(DsR.string.theme_background_subtitle),
-                                        icon = Icons.Rounded.Image,
+                                        iconPainter = painterResource(VPlayerUiIcons.Image),
                                         testTag = "theme_group_background_photo",
                                     ) {
                                         Column(
@@ -649,7 +634,7 @@ fun ThemeSettingsScreen(
                                                         ),
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Rounded.Image,
+                                                            painter = painterResource(VPlayerUiIcons.Image),
                                                             contentDescription = null,
                                                             tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
                                                             modifier = Modifier.size(18.dp),
@@ -683,7 +668,7 @@ fun ThemeSettingsScreen(
                                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                         ) {
                                                             Icon(
-                                                                imageVector = Icons.Rounded.Close,
+                                                                painter = painterResource(VPlayerUiIcons.Close),
                                                                 contentDescription = null,
                                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                                 modifier = Modifier.size(16.dp),
@@ -768,7 +753,7 @@ fun ThemeSettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Refresh,
+                                        painter = painterResource(VPlayerUiIcons.Refresh),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(18.dp),
@@ -853,7 +838,7 @@ private fun ThemePreviewCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MusicNote,
+                                painter = painterResource(VPlayerUiIcons.MusicNote),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp),
@@ -967,7 +952,7 @@ private fun ThemePresetChip(
             )
             if (isSelected) {
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    painter = painterResource(VPlayerUiIcons.Check),
                     contentDescription = null,
                     tint = preset.accent,
                     modifier = Modifier.size(16.dp),
@@ -1032,7 +1017,7 @@ private fun ColorSwatchGrid(
                             if (isSelected) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Check,
+                                        painter = painterResource(VPlayerUiIcons.Check),
                                         contentDescription = null,
                                         tint = bestReadableInk(color),
                                         modifier = Modifier.size(16.dp),

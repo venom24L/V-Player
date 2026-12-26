@@ -23,11 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +51,7 @@ import com.vplayer.core.data.model.MostPlayedTrack
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
@@ -114,7 +110,7 @@ internal fun MostPlayedPlaylistCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                    painter = painterResource(VPlayerUiIcons.Trending),
                     contentDescription = stringResource(DsR.string.most_played_playlist_title),
                     tint = MaterialTheme.colorScheme.background,
                     modifier = Modifier.size(24.dp),
@@ -156,10 +152,10 @@ internal fun MostPlayedPlaylistCard(
             Spacer(modifier = Modifier.width(8.dp))
 
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                painter = painterResource(VPlayerUiIcons.ChevronRight),
                 contentDescription = null,
                 tint = accentColor,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -201,9 +197,10 @@ internal fun MostPlayedDetailContent(
                 modifier = Modifier.testTag("most_played_back_button"),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    painter = painterResource(VPlayerUiIcons.Back),
                     contentDescription = stringResource(DsR.string.most_played_cd_back),
                     tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
@@ -274,7 +271,7 @@ internal fun MostPlayedDetailContent(
 
         if (items.isEmpty()) {
             CenteredStateCard(
-                icon = Icons.AutoMirrored.Rounded.TrendingUp,
+                iconPainter = painterResource(VPlayerUiIcons.Trending),
                 title = stringResource(DsR.string.most_played_empty_title),
                 subtitle = stringResource(DsR.string.most_played_empty_subtitle),
                 testTag = "most_played_empty_state",
@@ -468,10 +465,10 @@ private fun MostPlayedFeaturedCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
+                            painter = painterResource(VPlayerTransportIcons.Play),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.background,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                         Text(
                             text = playsLabel,

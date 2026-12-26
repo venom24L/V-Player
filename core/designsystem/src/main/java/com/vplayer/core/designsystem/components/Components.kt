@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.AlertDialog
@@ -810,7 +808,7 @@ private fun NothingIconButtonRtlPreview() {
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Rounded.GraphicEq,
+                    painter = painterResource(VPlayerUiIcons.Equalizer),
                     contentDescription = "معادل الصوت",
                     enabled = false,
                     onClick = {},
@@ -848,7 +846,7 @@ private fun NothingIconButtonLtrPreview() {
                     onClick = {},
                 )
                 NothingIconButton(
-                    icon = Icons.Rounded.GraphicEq,
+                    painter = painterResource(VPlayerUiIcons.Equalizer),
                     contentDescription = "Equalizer",
                     enabled = false,
                     onClick = {},

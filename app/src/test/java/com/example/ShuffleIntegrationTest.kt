@@ -226,4 +226,536 @@ class ShuffleIntegrationTest {
             serviceController.destroy()
         }
     }
+
+    @Test
+    fun `shuffle order remains unchanged across 5 songs via next previous queue tap and wrap`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !predicate()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        try {
+            val tracks = sampleTracks(app, 5)
+            controller.playTrack(tracks[0], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            val session: MediaSession = service.sessions.first()
+            val player = session.player
+
+            controller.enableOrReshuffle()
+            waitUntil {
+                player.shuffleModeEnabled &&
+                    session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.size == tracks.size
+            }
+            val initialOrder = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)!!.copyOf()
+            assertEquals("Initial shuffle order starts at track 0", 0, initialOrder[0])
+
+            // Advance through 5 songs using next, queue tap, previous, next, next (including cycle wrap)
+            controller.skipToNext()
+            waitUntil { player.currentMediaItemIndex == initialOrder[1] }
+            assertTrue(
+                "Order must not change after skipToNext #1",
+                initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)),
+            )
+
+            controller.skipToNext()
+            waitUntil { player.currentMediaItemIndex == initialOrder[2] }
+            assertTrue(
+                "Order must not change after skipToNext #2",
+                initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)),
+            )
+
+            // Tap a track inside the queue directly — must NOT reorder
+            controller.playQueueIndex(initialOrder[4])
+            waitUntil { player.currentMediaItemIndex == initialOrder[4] }
+            assertEquals(
+                "playQueueIndex must land on initialOrder[4] (order=${initialOrder.toList()}, logs=${AppErrorLog.logText.value})",
+                initialOrder[4],
+                player.currentMediaItemIndex,
+            )
+            Thread.sleep(120L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "Order must not change after selecting a track from inside the queue",
+                initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)),
+            )
+
+            // Wrap past the end of the 5-track cycle via skipToNext — must NOT auto-reshuffle
+            controller.skipToNext()
+            waitUntil { player.currentMediaItemIndex == initialOrder[0] }
+            assertEquals(
+                "skipToNext wrap must land on initialOrder[0] (order=${initialOrder.toList()}, repeat=${player.repeatMode})",
+                initialOrder[0],
+                player.currentMediaItemIndex,
+            )
+            Thread.sleep(120L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "Order must not change after wrapping cycle back to index 0",
+                initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)),
+            )
+
+            // Move back with skipToPrevious — must stay on initialOrder[4] without reordering
+            controller.skipToPrevious()
+            waitUntil { player.currentMediaItemIndex == initialOrder[4] }
+            assertEquals(
+                "skipToPrevious wrap must land on initialOrder[4] (order=${initialOrder.toList()}, repeat=${player.repeatMode})",
+                initialOrder[4],
+                player.currentMediaItemIndex,
+            )
+            Thread.sleep(120L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "Order must not change after skipToPrevious",
+                initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)),
+            )
+
+            // Explicit shuffle button DOES reorder around current track (initialOrder[4])
+            controller.enableOrReshuffle()
+            waitUntil {
+                session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.firstOrNull() == initialOrder[4]
+            }
+            val afterShuffleBtn = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)
+            assertNotNull(afterShuffleBtn)
+            assertEquals(
+                "enableOrReshuffle must start at current=${initialOrder[4]} (curIdx=${player.currentMediaItemIndex}, after=${afterShuffleBtn?.toList()}, initial=${initialOrder.toList()})",
+                initialOrder[4],
+                afterShuffleBtn!![0],
+            )
+
+            // Selecting a track from the library DOES reorder around the newly selected track
+            val libraryPickedIdx = initialOrder[2]
+            controller.playTrack(tracks[libraryPickedIdx], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                player.currentMediaItemIndex == libraryPickedIdx &&
+                    session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.firstOrNull() == libraryPickedIdx
+            }
+            val afterLibraryPick = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)
+            assertNotNull(afterLibraryPick)
+            assertEquals(libraryPickedIdx, afterLibraryPick!![0])
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `reordering queue under shuffle updates Media3 next track without interrupting playback and persists order`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = com.vplayer.core.player.engine.PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.clear()
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+            playbackSessionStore = sessionStore,
+        )
+
+        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !predicate()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        try {
+            val tracks = sampleTracks(app, 6)
+            controller.playTrack(tracks[0], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            val session: MediaSession = service.sessions.first()
+            val player = session.player
+
+            controller.enableOrReshuffle()
+            waitUntil {
+                player.shuffleModeEnabled &&
+                    session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.size == tracks.size &&
+                    controller.uiState.value.shuffleOrder.size == tracks.size
+            }
+            val beforeOrder = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)!!.copyOf()
+            val activeRawIdx = player.currentMediaItemIndex
+            val activeDisplayPos = beforeOrder.indexOf(activeRawIdx)
+            val movedFromPos = beforeOrder.lastIndex
+            val movedToPos = activeDisplayPos + 1
+            val expectedNextRawIdx = beforeOrder[movedFromPos]
+            val wasPlayWhenReady = player.playWhenReady
+
+            // Move the last item in the visible shuffled queue to immediately follow the active track
+            controller.moveQueueItemInEffectiveOrder(
+                fromDisplayPos = movedFromPos,
+                toDisplayPos = movedToPos,
+                rotateFromCurrent = false,
+            )
+
+            waitUntil {
+                session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.getOrNull(movedToPos) == expectedNextRawIdx
+            }
+
+            // Playback must NOT be interrupted
+            assertEquals("Active media item must remain unchanged", activeRawIdx, player.currentMediaItemIndex)
+            assertEquals("playWhenReady must remain unchanged", wasPlayWhenReady, player.playWhenReady)
+
+            // Media3 timeline next window MUST match the new visible order
+            val updatedOrder = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)!!
+            assertEquals(expectedNextRawIdx, updatedOrder[movedToPos])
+            assertEquals(
+                "Media3 timeline next window must match reordered visible next track",
+                expectedNextRawIdx,
+                player.currentTimeline.getNextWindowIndex(activeRawIdx, Player.REPEAT_MODE_OFF, true),
+            )
+
+            // Persisted session snapshot MUST contain the updated shuffleOrder
+            waitUntil {
+                runBlocking { sessionStore.getSnapshot().shuffleOrder } == updatedOrder.toList()
+            }
+            val persisted = runBlocking { sessionStore.getSnapshot() }
+            assertEquals(updatedOrder.toList(), persisted.shuffleOrder)
+
+            // Skipping next MUST play the exact track moved to right after current
+            controller.skipToNext()
+            waitUntil { player.currentMediaItemIndex == expectedNextRawIdx }
+            assertEquals(expectedNextRawIdx, player.currentMediaItemIndex)
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `reordering queue in sequential mode updates Media3 next track without interrupting playback and persists order`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = com.vplayer.core.player.engine.PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.clear()
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+            playbackSessionStore = sessionStore,
+        )
+
+        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !predicate()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        try {
+            val tracks = sampleTracks(app, 5)
+            controller.playTrack(tracks[0], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            val session: MediaSession = service.sessions.first()
+            val player = session.player
+            val activeId = tracks[0].id
+            val movedTrackId = tracks[3].id
+            val wasPlayWhenReady = player.playWhenReady
+
+            // Move track index 3 directly after track index 0
+            controller.moveQueueItemInEffectiveOrder(
+                fromDisplayPos = 3,
+                toDisplayPos = 1,
+                rotateFromCurrent = false,
+            )
+
+            waitUntil {
+                player.mediaItemCount == 5 &&
+                    player.getMediaItemAt(1).mediaId.toLongOrNull() == movedTrackId
+            }
+
+            assertEquals("Active track must keep playing uninterrupted", activeId, player.currentMediaItem?.mediaId?.toLongOrNull())
+            assertEquals(wasPlayWhenReady, player.playWhenReady)
+
+            val expectedIds = listOf(tracks[0].id, tracks[3].id, tracks[1].id, tracks[2].id, tracks[4].id)
+            waitUntil {
+                runBlocking { sessionStore.getSnapshot().queueTrackIds } == expectedIds
+            }
+            assertEquals(expectedIds, runBlocking { sessionStore.getSnapshot().queueTrackIds })
+
+            controller.skipToNext()
+            waitUntil { player.currentMediaItem?.mediaId?.toLongOrNull() == movedTrackId }
+            assertEquals(movedTrackId, player.currentMediaItem?.mediaId?.toLongOrNull())
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `removing active track under shuffle advances to next in shuffleOrder and undo restores exact order`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = com.vplayer.core.player.engine.PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.clear()
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+            playbackSessionStore = sessionStore,
+        )
+
+        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !predicate()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        try {
+            val tracks = sampleTracks(app, 5)
+            controller.playTrack(tracks[0], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            val session: MediaSession = service.sessions.first()
+            val player = session.player
+
+            controller.enableOrReshuffle()
+            waitUntil {
+                player.shuffleModeEnabled &&
+                    session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.size == tracks.size
+            }
+            val initialOrder = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)!!.copyOf()
+            val initialIds = tracks.map { it.id }
+            val activeRawIdx = player.currentMediaItemIndex
+            val activeDisplayPos = initialOrder.indexOf(activeRawIdx)
+            val removedTrack = tracks[activeRawIdx]
+            val expectedNextTrackId = tracks[initialOrder[(activeDisplayPos + 1) % tracks.size]].id
+            val wasPlayWhenReady = player.playWhenReady
+
+            // 1. Remove the currently playing track
+            controller.removeQueueItem(activeRawIdx)
+            waitUntil {
+                player.mediaItemCount == tracks.size - 1 &&
+                    player.currentMediaItem?.mediaId?.toLongOrNull() == expectedNextTrackId
+            }
+            assertEquals(tracks.size - 1, player.mediaItemCount)
+            assertEquals(
+                "Removing active track must advance to exact next track in shuffleOrder",
+                expectedNextTrackId,
+                player.currentMediaItem?.mediaId?.toLongOrNull(),
+            )
+            assertEquals(wasPlayWhenReady, player.playWhenReady)
+
+            // 2. Undo: restore track to exact same raw index and shuffle position
+            controller.restoreQueueItem(
+                track = removedTrack,
+                rawIndex = activeRawIdx,
+                shuffleDisplayPos = activeDisplayPos,
+            )
+            waitUntil {
+                player.mediaItemCount == tracks.size &&
+                    initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER))
+            }
+            val restoredIds = (0 until player.mediaItemCount).mapNotNull {
+                player.getMediaItemAt(it).mediaId.toLongOrNull()
+            }
+            assertEquals(initialIds, restoredIds)
+            assertTrue(
+                "Shuffle order must match bit-for-bit after undo",
+                initialOrder.contentEquals(session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)),
+            )
+            assertEquals(
+                "Next track playback must remain active and uninterrupted after undo",
+                expectedNextTrackId,
+                player.currentMediaItem?.mediaId?.toLongOrNull(),
+            )
+
+            // Persisted snapshot reflects restored queue and shuffleOrder
+            waitUntil {
+                val snap = runBlocking { sessionStore.getSnapshot() }
+                snap.queueTrackIds == initialIds && snap.shuffleOrder == initialOrder.toList()
+            }
+            val snap = runBlocking { sessionStore.getSnapshot() }
+            assertEquals(initialIds, snap.queueTrackIds)
+            assertEquals(initialOrder.toList(), snap.shuffleOrder)
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `removing and restoring track in sequential mode restores exact queue order and persists`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = com.vplayer.core.player.engine.PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.clear()
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+            playbackSessionStore = sessionStore,
+        )
+
+        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !predicate()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        try {
+            val tracks = sampleTracks(app, 4)
+            val initialIds = tracks.map { it.id }
+            controller.playTrack(tracks[0], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            val session: MediaSession = service.sessions.first()
+            val player = session.player
+
+            // Remove index 2 (Track 3)
+            controller.removeQueueItem(2)
+            waitUntil { player.mediaItemCount == 3 }
+            assertEquals(listOf(tracks[0].id, tracks[1].id, tracks[3].id), (0 until 3).map { player.getMediaItemAt(it).mediaId.toLong() })
+
+            // Undo restoring index 2 (Track 3)
+            controller.restoreQueueItem(track = tracks[2], rawIndex = 2, shuffleDisplayPos = -1)
+            waitUntil {
+                player.mediaItemCount == 4 &&
+                    player.getMediaItemAt(2).mediaId.toLongOrNull() == tracks[2].id
+            }
+            val restoredIds = (0 until player.mediaItemCount).mapNotNull {
+                player.getMediaItemAt(it).mediaId.toLongOrNull()
+            }
+            assertEquals(initialIds, restoredIds)
+
+            waitUntil { runBlocking { sessionStore.getSnapshot().queueTrackIds } == initialIds }
+            assertEquals(initialIds, runBlocking { sessionStore.getSnapshot().queueTrackIds })
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+        }
+    }
 }

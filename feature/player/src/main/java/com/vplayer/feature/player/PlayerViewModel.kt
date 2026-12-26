@@ -382,6 +382,8 @@ class PlayerViewModel @Inject constructor(
     ) = playerController.moveQueueItemInEffectiveOrder(fromDisplayPos, toDisplayPos, rotateFromCurrent)
     fun playQueueIndex(index: Int) = playerController.playQueueIndex(index)
     fun removeQueueItem(index: Int) = playerController.removeQueueItem(index)
+    fun restoreQueueItem(track: MediaTrack, rawIndex: Int, shuffleDisplayPos: Int = -1) =
+        playerController.restoreQueueItem(track, rawIndex, shuffleDisplayPos)
 
     // Visual & track actions
     fun toggleHalftoneFilter() {

@@ -22,12 +22,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -57,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -73,9 +68,11 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import com.vplayer.core.player.model.EqualizerPreset
 import com.vplayer.core.player.model.EqualizerUiState
 import com.vplayer.core.player.model.SUPPORTED_PLAYBACK_SPEEDS
@@ -142,9 +139,10 @@ fun EqualizerBottomSheet(
                     modifier = Modifier.padding(vertical = 12.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
+                        painter = painterResource(VPlayerUiIcons.Equalizer),
                         contentDescription = stringResource(DsR.string.eq_title),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
                     )
                     Text(
                         text = stringResource(DsR.string.eq_unsupported),
@@ -363,13 +361,14 @@ fun SleepTimerBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.NightlightRound,
+                    painter = painterResource(VPlayerUiIcons.Sleep),
                     contentDescription = stringResource(DsR.string.sleep_title),
                     tint = if (sleepTimerState.isActive) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onBackground
                     },
+                    modifier = Modifier.size(24.dp),
                 )
                 Text(
                     text = stringResource(DsR.string.sleep_title),
@@ -668,7 +667,7 @@ fun QueueBottomSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.DragHandle,
+                                    painter = painterResource(VPlayerUiIcons.DragHandle),
                                     contentDescription = stringResource(DsR.string.queue_cd_drag, track.title),
                                     tint = if (isDragging) {
                                         MaterialTheme.colorScheme.primary
@@ -703,9 +702,11 @@ fun QueueBottomSheet(
                                             size = 7.dp,
                                         )
                                     }
+                                    val defaultSheetFont = MaterialTheme.typography.titleMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
                                     Text(
                                         text = track.title,
                                         style = MaterialTheme.typography.titleMedium.copy(
+                                            fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultSheetFont),
                                             textDirection = TextDirection.ContentOrRtl,
                                         ),
                                         color = if (isActive) {
@@ -733,7 +734,7 @@ fun QueueBottomSheet(
                                 modifier = Modifier.testTag("queue_remove_$index"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    painter = painterResource(VPlayerUiIcons.Close),
                                     contentDescription = stringResource(DsR.string.queue_cd_remove, track.title),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),

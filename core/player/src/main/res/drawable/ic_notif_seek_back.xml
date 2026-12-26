@@ -2,8 +2,13 @@
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:viewportHeight="24"
+    android:autoMirrored="false">
+    <!-- Twin rounded-corner left-pointing triangles with crisp gap -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M11,18L11,6l-8.5,6 8.5,6zM11.5,12l8.5,6L20,6l-8.5,6z" />
+        android:pathData="M11.4,7.35L11.4,16.65Q11.4,18.3 10.06,17.34L3.94,12.96Q2.6,12.0 3.94,11.04L10.06,6.66Q11.4,5.7 11.4,7.35Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M20.8,7.35L20.8,16.65Q20.8,18.3 19.46,17.34L13.34,12.96Q12.0,12.0 13.34,11.04L19.46,6.66Q20.8,5.7 20.8,7.35Z" />
 </vector>

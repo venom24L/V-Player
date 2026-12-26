@@ -23,6 +23,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.designsystem.theme.DefaultArtworkUiState
@@ -30,6 +34,9 @@ import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
+import com.vplayer.core.player.service.PlaybackService
+import com.vplayer.core.player.util.BatteryOptimizationHelper
+import com.vplayer.feature.library.BackgroundPlaybackDialog
 import com.vplayer.feature.library.HiddenFilesRoute
 import com.vplayer.feature.library.LibraryRoute
 import com.vplayer.feature.library.LibraryViewModel
@@ -40,7 +47,6 @@ import com.vplayer.feature.library.ThemeSettingsRoute
 import com.vplayer.feature.library.toThemeSpec
 import com.vplayer.feature.player.PlayerRoute
 import com.vplayer.feature.player.PlayerViewModel
-import com.vplayer.core.player.service.PlaybackService
 import com.vplayer.feature.video.VideoPlayerRoute
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -115,9 +121,35 @@ class MainActivity : ComponentActivity() {
                 var showRecentlyDeleted by rememberSaveable { mutableStateOf(false) }
                 // Held as a URI string only; zero video player/surface resources exist until non-null.
                 var activeVideoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var isIgnoringBatteryOpt by remember {
+                    mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity))
+                }
+                var hasNotifPerm by remember {
+                    mutableStateOf(MediaPermissionHelper.hasNotificationPermission(this@MainActivity))
+                }
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            isIgnoringBatteryOpt =
+                                BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity)
+                            hasNotifPerm =
+                                MediaPermissionHelper.hasNotificationPermission(this@MainActivity)
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 val needsWelcome = preferencesLoaded &&
                     !appPreferences.onboardingPermissionsCompleted &&
                     !MediaPermissionHelper.hasAllRuntimePermissions(this@MainActivity)
+                val shouldShowBatteryOptDialog = preferencesLoaded &&
+                    !needsWelcome &&
+                    appPreferences.onboardingPermissionsCompleted &&
+                    hasNotifPerm &&
+                    !isIgnoringBatteryOpt &&
+                    !appPreferences.batteryOptimizationPromptDismissed &&
+                    activeVideoUri == null
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     LibraryRoute(
@@ -144,7 +176,22 @@ class MainActivity : ComponentActivity() {
                     ) {
                         PermissionsWelcomeRoute(
                             onFinished = { audioGranted ->
+                                hasNotifPerm = MediaPermissionHelper.hasNotificationPermission(this@MainActivity)
+                                isIgnoringBatteryOpt =
+                                    BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity)
                                 libraryViewModel.onOnboardingPermissionsFinished(audioGranted)
+                            },
+                        )
+                    }
+
+                    if (shouldShowBatteryOptDialog) {
+                        BackgroundPlaybackDialog(
+                            onAllowExemption = {
+                                libraryViewModel.setBatteryOptimizationPromptDismissed(true)
+                                BatteryOptimizationHelper.launchRequestExemption(this@MainActivity)
+                            },
+                            onDismiss = {
+                                libraryViewModel.setBatteryOptimizationPromptDismissed(true)
                             },
                         )
                     }

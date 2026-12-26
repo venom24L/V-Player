@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Minimalist precision 6-tooth gear / nut emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.14"
+        android:pathData="M12.0,6.2A5.8,5.8 0,1 1,6.2 12.0A5.8,5.8 0,0 1,12.0 6.2Z" />
+    <path
+        android:pathData="M10.4,3.4L13.6,3.4L14.2,5.3C14.9,5.5 15.6,5.9 16.2,6.4L18.1,5.7L19.7,8.5L18.1,9.9C18.3,10.6 18.4,11.3 18.4,12.0C18.4,12.7 18.3,13.4 18.1,14.1L19.7,15.5L18.1,18.3L16.2,17.6C15.6,18.1 14.9,18.5 14.2,18.7L13.6,20.6L10.4,20.6L9.8,18.7C9.1,18.5 8.4,18.1 7.8,17.6L5.9,18.3L4.3,15.5L5.9,14.1C5.7,13.4 5.6,12.7 5.6,12.0C5.6,11.3 5.7,10.6 5.9,9.9L4.3,8.5L5.9,5.7L7.8,6.4C8.4,5.9 9.1,5.5 9.8,5.3Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M12.0,9.1A2.9,2.9 0,1 1,9.1 12.0A2.9,2.9 0,0 1,12.0 9.1Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.75" />
+</vector>

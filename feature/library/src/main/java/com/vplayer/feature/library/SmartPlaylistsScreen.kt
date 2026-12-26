@@ -2,6 +2,7 @@ package com.vplayer.feature.library
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,11 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,6 +37,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -56,6 +53,7 @@ import com.vplayer.core.data.model.MostPlayedTrack
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -67,7 +65,8 @@ import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
  */
 @Composable
 internal fun SmartPlaylistEntryCard(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    iconPainter: Painter? = null,
     title: String,
     emptySubtitle: String,
     trackCount: Int,
@@ -114,17 +113,26 @@ internal fun SmartPlaylistEntryCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(46.dp)
                     .clip(badgeShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(accentColor.copy(alpha = 0.12f))
+                    .border(1.dp, accentColor.copy(alpha = 0.28f), badgeShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = accentColor,
-                    modifier = Modifier.size(22.dp),
-                )
+                when {
+                    iconPainter != null -> Icon(
+                        painter = iconPainter,
+                        contentDescription = title,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    icon != null -> Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(14.dp))
@@ -162,10 +170,10 @@ internal fun SmartPlaylistEntryCard(
             Spacer(modifier = Modifier.width(8.dp))
 
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                painter = painterResource(VPlayerUiIcons.ChevronRight),
                 contentDescription = null,
                 tint = accentColor,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -233,7 +241,7 @@ internal fun WithLyricsDetailContent(
 
         if (tracks.isEmpty()) {
             CenteredStateCard(
-                icon = Icons.Rounded.Lyrics,
+                iconPainter = painterResource(VPlayerUiIcons.Lyrics),
                 title = stringResource(DsR.string.with_lyrics_empty_title),
                 subtitle = stringResource(DsR.string.with_lyrics_empty_subtitle),
                 testTag = "with_lyrics_empty_state",
@@ -328,7 +336,7 @@ internal fun RecentlyPlayedDetailContent(
 
         if (items.isEmpty()) {
             CenteredStateCard(
-                icon = Icons.Rounded.History,
+                iconPainter = painterResource(VPlayerUiIcons.History),
                 title = stringResource(DsR.string.recently_played_empty_title),
                 subtitle = stringResource(DsR.string.recently_played_empty_subtitle),
                 testTag = "recently_played_empty_state",
@@ -393,9 +401,10 @@ private fun SmartPlaylistDetailHeader(
             modifier = Modifier.testTag(backTestTag),
         ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                painter = painterResource(VPlayerUiIcons.Back),
                 contentDescription = backContentDescription,
                 tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(22.dp),
             )
         }
         Spacer(modifier = Modifier.width(4.dp))

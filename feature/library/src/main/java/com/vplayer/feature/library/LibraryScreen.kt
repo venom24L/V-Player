@@ -41,29 +41,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Deselect
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -99,7 +77,9 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -970,7 +950,7 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         NothingIconButton(
-                            icon = Icons.Rounded.Refresh,
+                            painter = painterResource(VPlayerUiIcons.Refresh),
                             contentDescription = stringResource(DsR.string.lib_cd_refresh),
                             visualSize = 40.dp,
                             iconSize = 20.dp,
@@ -978,7 +958,7 @@ fun LibraryScreen(
                             testTag = "library_refresh_button",
                         )
                         NothingIconButton(
-                            icon = Icons.Rounded.Settings,
+                            painter = painterResource(VPlayerUiIcons.Settings),
                             contentDescription = stringResource(DsR.string.settings_cd_open),
                             visualSize = 40.dp,
                             iconSize = 20.dp,
@@ -1084,7 +1064,7 @@ fun LibraryScreen(
                             modifier = Modifier.weight(1f),
                         )
                         NothingIconButton(
-                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            painter = painterResource(VPlayerUiIcons.Sort),
                             contentDescription = stringResource(DsR.string.lib_cd_sort),
                             visualSize = 44.dp,
                             iconSize = 20.dp,
@@ -1094,7 +1074,9 @@ fun LibraryScreen(
                         if (currentVisibleTracks.isNotEmpty()) {
                             val allTracksSelected = selectedTracks.size == currentVisibleTracks.size
                             NothingIconButton(
-                                icon = if (allTracksSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                                painter = painterResource(
+                                    if (allTracksSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll,
+                                ),
                                 contentDescription = stringResource(
                                     if (allTracksSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                                 ),
@@ -1146,9 +1128,10 @@ fun LibraryScreen(
                                 modifier = Modifier.testTag("playlist_selection_clear_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    painter = painterResource(VPlayerUiIcons.Close),
                                     contentDescription = stringResource(DsR.string.lib_cd_clear_selection),
                                     tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             Text(
@@ -1170,15 +1153,14 @@ fun LibraryScreen(
                                 modifier = Modifier.testTag("playlist_selection_toggle_all_button"),
                             ) {
                                 Icon(
-                                    imageVector = if (allPlaylistsSelected) {
-                                        Icons.Rounded.Deselect
-                                    } else {
-                                        Icons.Rounded.SelectAll
-                                    },
+                                    painter = painterResource(
+                                        if (allPlaylistsSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll,
+                                    ),
                                     contentDescription = stringResource(
                                         if (allPlaylistsSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                                     ),
                                     tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             IconButton(
@@ -1186,9 +1168,10 @@ fun LibraryScreen(
                                 modifier = Modifier.testTag("selection_delete_playlists_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    painter = painterResource(VPlayerUiIcons.Trash),
                                     contentDescription = stringResource(DsR.string.lib_cd_delete_selected_playlists),
                                     tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
@@ -1218,9 +1201,10 @@ fun LibraryScreen(
                                 modifier = Modifier.testTag("selection_clear_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    painter = painterResource(VPlayerUiIcons.Close),
                                     contentDescription = stringResource(DsR.string.lib_cd_clear_selection),
                                     tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             Text(
@@ -1242,15 +1226,14 @@ fun LibraryScreen(
                                 modifier = Modifier.testTag("selection_toggle_all_button"),
                             ) {
                                 Icon(
-                                    imageVector = if (allSelected) {
-                                        Icons.Rounded.Deselect
-                                    } else {
-                                        Icons.Rounded.SelectAll
-                                    },
+                                    painter = painterResource(
+                                        if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll,
+                                    ),
                                     contentDescription = stringResource(
                                         if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                                     ),
                                     tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             IconButton(
@@ -1258,9 +1241,10 @@ fun LibraryScreen(
                                 modifier = Modifier.testTag("selection_actions_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    painter = painterResource(VPlayerUiIcons.More),
                                     contentDescription = stringResource(DsR.string.lib_cd_selection_actions),
                                     tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
@@ -1820,9 +1804,10 @@ private fun FoldersContent(
                     modifier = Modifier.testTag("folder_detail_back_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        painter = painterResource(VPlayerUiIcons.Back),
                         contentDescription = stringResource(DsR.string.lib_cd_back_folders),
                         tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 Text(
@@ -1836,7 +1821,9 @@ private fun FoldersContent(
                 if (onToggleSelectAllTracks != null && folderTracks.isNotEmpty()) {
                     val allSelected = folderTracks.all { it.id in selectedTrackIds }
                     NothingIconButton(
-                        icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                        painter = painterResource(
+                            if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll,
+                        ),
                         contentDescription = stringResource(
                             if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                         ),
@@ -1864,7 +1851,7 @@ private fun FoldersContent(
 
     if (folders.isEmpty()) {
         CenteredStateCard(
-            icon = Icons.Rounded.FolderOpen,
+            iconPainter = painterResource(VPlayerUiIcons.Folder),
             title = stringResource(DsR.string.lib_state_folders_empty_title),
             subtitle = stringResource(DsR.string.lib_state_folders_empty_subtitle),
         )
@@ -1888,16 +1875,29 @@ private fun FoldersContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenFolder(folder) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                         .testTag("folder_row_${folder.path}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = folder.name,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                RoundedCornerShape(10.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(VPlayerUiIcons.Folder),
+                            contentDescription = folder.name,
+                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -2049,7 +2049,7 @@ private fun PlaylistsContent(
             addTracksLabel = stringResource(DsR.string.lib_playlist_add_tracks),
             emptyContent = {
                 CenteredStateCard(
-                    icon = Icons.Rounded.Favorite,
+                    iconPainter = painterResource(VPlayerUiIcons.HeartFilled),
                     title = stringResource(DsR.string.favorites_playlist_empty_title),
                     subtitle = stringResource(DsR.string.favorites_playlist_empty_subtitle),
                     testTag = "favorites_playlist_detail_empty",
@@ -2091,7 +2091,7 @@ private fun PlaylistsContent(
             addTracksLabel = stringResource(DsR.string.lib_playlist_add_tracks),
             emptyContent = {
                 CenteredStateCard(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    iconPainter = painterResource(VPlayerUiIcons.Queue),
                     title = stringResource(DsR.string.lib_playlist_empty_title),
                     subtitle = stringResource(DsR.string.lib_playlist_empty_subtitle),
                     testTag = "playlist_detail_empty",
@@ -2127,7 +2127,9 @@ private fun PlaylistsContent(
                 if (onToggleSelectAllPlaylists != null && playlists.isNotEmpty()) {
                     val allSelected = playlists.all { it.id in selectedPlaylistIds }
                     NothingIconButton(
-                        icon = if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                        painter = painterResource(
+                            if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll,
+                        ),
                         contentDescription = stringResource(
                             if (allSelected) DsR.string.lib_deselect_all else DsR.string.lib_select_all,
                         ),
@@ -2139,7 +2141,7 @@ private fun PlaylistsContent(
                     )
                 }
                 NothingIconButton(
-                    icon = Icons.Rounded.Add,
+                    painter = painterResource(VPlayerUiIcons.Add),
                     contentDescription = stringResource(DsR.string.lib_cd_create_playlist),
                     isActive = true,
                     visualSize = 40.dp,
@@ -2179,7 +2181,7 @@ private fun PlaylistsContent(
                     contentType = "recently_played_playlist",
                 ) {
                     SmartPlaylistEntryCard(
-                        icon = Icons.Rounded.History,
+                        iconPainter = painterResource(VPlayerUiIcons.History),
                         title = stringResource(DsR.string.recently_played_playlist_title),
                         emptySubtitle = stringResource(DsR.string.recently_played_playlist_subtitle),
                         trackCount = recentlyPlayedTracks.size,
@@ -2194,7 +2196,7 @@ private fun PlaylistsContent(
                     contentType = "with_lyrics_playlist",
                 ) {
                     SmartPlaylistEntryCard(
-                        icon = Icons.Rounded.Lyrics,
+                        iconPainter = painterResource(VPlayerUiIcons.Lyrics),
                         title = stringResource(DsR.string.with_lyrics_playlist_title),
                         emptySubtitle = stringResource(DsR.string.with_lyrics_playlist_subtitle),
                         trackCount = tracksWithLyrics.size,
@@ -2230,7 +2232,7 @@ private fun PlaylistsContent(
                         contentType = "playlists_empty_cta",
                     ) {
                         CenteredStateCard(
-                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            iconPainter = painterResource(VPlayerUiIcons.Queue),
                             title = stringResource(DsR.string.lib_state_playlists_empty_title),
                             subtitle = stringResource(DsR.string.lib_state_playlists_empty_subtitle),
                             actionLabel = stringResource(DsR.string.lib_state_playlists_empty_action),
@@ -2277,33 +2279,35 @@ private fun PlaylistsContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (selectionMode) {
-                                Icon(
-                                    imageVector = if (isSelected) {
-                                        Icons.Rounded.CheckCircle
-                                    } else {
-                                        Icons.Rounded.RadioButtonUnchecked
-                                    },
+                                SelectableCheckBadge(
+                                    isSelected = isSelected,
                                     contentDescription = if (isSelected) {
                                         stringResource(DsR.string.lib_deselect_all)
                                     } else {
                                         stringResource(DsR.string.lib_select_all)
                                     },
-                                    tint = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .testTag("playlist_select_badge_${playlist.id}"),
+                                    modifier = Modifier.testTag("playlist_select_badge_${playlist.id}"),
                                 )
                             } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                    contentDescription = playlist.name,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                            RoundedCornerShape(10.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(VPlayerUiIcons.Queue),
+                                        contentDescription = playlist.name,
+                                        tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -2387,7 +2391,7 @@ private fun FavoritesPlaylistCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Favorite,
+                    painter = painterResource(VPlayerUiIcons.HeartFilled),
                     contentDescription = stringResource(DsR.string.favorites_playlist_title),
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(24.dp),
@@ -2440,10 +2444,10 @@ private fun FavoritesPlaylistCard(
             Spacer(modifier = Modifier.width(8.dp))
 
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                painter = painterResource(VPlayerUiIcons.ChevronRight),
                 contentDescription = null,
                 tint = accentColor,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -2478,7 +2482,7 @@ private fun LoadingStateView() {
 @Composable
 private fun PermissionDeniedStateView(onGrantClick: () -> Unit) {
     CenteredStateCard(
-        icon = Icons.Rounded.Lock,
+        iconPainter = painterResource(VPlayerUiIcons.Lock),
         title = stringResource(DsR.string.lib_state_permission_title),
         subtitle = stringResource(DsR.string.lib_state_permission_subtitle),
         actionLabel = stringResource(DsR.string.lib_state_permission_action),
@@ -2490,7 +2494,7 @@ private fun PermissionDeniedStateView(onGrantClick: () -> Unit) {
 @Composable
 private fun EmptyLibraryStateView(onRefreshClick: () -> Unit) {
     CenteredStateCard(
-        icon = Icons.Rounded.MusicNote,
+        iconPainter = painterResource(VPlayerUiIcons.MusicNote),
         title = stringResource(DsR.string.lib_state_empty_title),
         subtitle = stringResource(DsR.string.lib_state_empty_subtitle),
         actionLabel = stringResource(DsR.string.lib_state_empty_action),
@@ -2505,7 +2509,7 @@ private fun NoSearchResultsStateView(
     onClearSearch: () -> Unit,
 ) {
     CenteredStateCard(
-        icon = Icons.Rounded.SearchOff,
+        iconPainter = painterResource(VPlayerUiIcons.SearchOff),
         title = stringResource(DsR.string.lib_state_no_results_title),
         subtitle = stringResource(DsR.string.lib_state_no_results_subtitle, query),
         actionLabel = stringResource(DsR.string.lib_cd_clear_search),
@@ -2520,7 +2524,7 @@ private fun ErrorStateView(
     onRetry: () -> Unit,
 ) {
     CenteredStateCard(
-        icon = Icons.Rounded.Refresh,
+        iconPainter = painterResource(VPlayerUiIcons.Refresh),
         title = stringResource(DsR.string.lib_state_error_title),
         subtitle = message,
         actionLabel = stringResource(DsR.string.ui_retry),
@@ -2534,7 +2538,7 @@ private fun VideosComingSoonStateView(
     onPickLocalVideo: () -> Unit = {},
 ) {
     CenteredStateCard(
-        icon = Icons.Rounded.Videocam,
+        iconPainter = painterResource(VPlayerUiIcons.Videocam),
         title = stringResource(DsR.string.lib_state_videos_title),
         subtitle = stringResource(DsR.string.lib_state_videos_subtitle),
         actionLabel = stringResource(DsR.string.video_open_local_button),
@@ -2545,7 +2549,8 @@ private fun VideosComingSoonStateView(
 
 @Composable
 internal fun CenteredStateCard(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    iconPainter: Painter? = null,
     title: String,
     subtitle: String,
     actionLabel: String? = null,
@@ -2570,12 +2575,33 @@ internal fun CenteredStateCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(32.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        iconPainter != null -> Icon(
+                            painter = iconPainter,
+                            contentDescription = title,
+                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        icon != null -> Icon(
+                            imageVector = icon,
+                            contentDescription = title,
+                            tint = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,

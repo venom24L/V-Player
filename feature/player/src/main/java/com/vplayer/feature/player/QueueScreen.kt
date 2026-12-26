@@ -12,10 +12,13 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,19 +38,21 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material.icons.rounded.FormatListNumbered
-import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -58,25 +63,41 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -84,7 +105,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
@@ -110,8 +130,18 @@ import com.vplayer.core.designsystem.theme.LocalDefaultArtwork
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.pressScale
+import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import com.vplayer.core.player.engine.QueueOrderOperations
 import com.vplayer.core.player.engine.TrackRepeatController
+import kotlinx.coroutines.delay
+
+private data class QueueUndoEntry(
+    val track: MediaTrack,
+    val rawIndex: Int,
+    val shuffleDisplayPos: Int,
+)
+
+private const val QUEUE_UNDO_TIMEOUT_MS = 5_000L
 
 /**
  * Full-screen queue view replacing the old half-screen bottom sheet:
@@ -138,11 +168,16 @@ fun QueueScreen(
     modifier: Modifier = Modifier,
     shuffleOrder: List<Int> = emptyList(),
     onReshuffle: () -> Unit = { onSetShuffleEnabled(true) },
+    onRestoreItem: ((track: MediaTrack, rawIndex: Int, shuffleDisplayPos: Int) -> Unit)? = null,
+    onSetRepeatCount: (Int) -> Unit = {},
 ) {
     BackHandler(onBack = onDismiss)
 
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val itemStepPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val autoScrollEdgeZonePx = remember(density) { with(density) { 72.dp.toPx() } }
+    val autoScrollMaxStepPx = remember(density) { with(density) { 14.dp.toPx() } }
     val normalizedRepeatCount = remember(trackRepeatCount) {
         TrackRepeatController.normalize(trackRepeatCount)
     }
@@ -150,19 +185,32 @@ fun QueueScreen(
     val animationsEnabled = LocalAnimationsEnabled.current
     var draggingIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragPointerRootY by remember { mutableFloatStateOf(0f) }
+    var listViewportTopRootY by remember { mutableFloatStateOf(0f) }
+    var listViewportBottomRootY by remember { mutableFloatStateOf(0f) }
     var showRepeatCounter by remember { mutableStateOf(false) }
+    var pendingUndo by remember { mutableStateOf<QueueUndoEntry?>(null) }
+    LaunchedEffect(pendingUndo) {
+        if (pendingUndo != null) {
+            delay(QUEUE_UNDO_TIMEOUT_MS)
+            pendingUndo = null
+        }
+    }
 
     val currentRealIndex = remember(queue, currentTrack?.id) {
         currentTrack?.id?.let { id -> queue.indexOfFirst { it.id == id } } ?: -1
     }
 
     val displayEntries = remember(queue, currentTrack?.id, isShuffleEnabled, shuffleOrder) {
-        QueueOrderOperations.buildDisplayOrderFromCurrent(
+        QueueOrderOperations.buildDisplayOrderWithHistory(
             queue = queue,
             currentTrackId = currentTrack?.id,
             isShuffleEnabled = isShuffleEnabled,
             shuffleOrder = shuffleOrder,
         )
+    }
+    val stableDragKeys = remember(displayEntries) {
+        QueueOrderOperations.buildStableDragKeys(displayEntries.map { it.value })
     }
 
     val activeDisplayIndex = remember(displayEntries, currentRealIndex) {
@@ -170,27 +218,34 @@ fun QueueScreen(
         else displayEntries.indexOfFirst { it.index == currentRealIndex }
     }
 
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = activeDisplayIndex.coerceAtLeast(0),
-    )
-    var lastFollowedKey by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(currentRealIndex, activeDisplayIndex, currentTrack?.id) {
-        val activeId = currentTrack?.id ?: return@LaunchedEffect
-        if (activeDisplayIndex < 0) return@LaunchedEffect
-        val followKey = "${activeId}#${currentRealIndex}"
-        if (lastFollowedKey == followKey) return@LaunchedEffect
-        if (!listState.isScrollInProgress && draggingIndex == null) {
-            if (animationsEnabled && lastFollowedKey != null) {
-                listState.animateScrollToItem(activeDisplayIndex)
-            } else {
-                listState.scrollToItem(activeDisplayIndex)
-            }
-        }
-        lastFollowedKey = followKey
+    val playedCount = activeDisplayIndex.coerceAtLeast(0)
+    val upcomingCount = if (activeDisplayIndex >= 0) {
+        (displayEntries.size - activeDisplayIndex - 1).coerceAtLeast(0)
+    } else {
+        displayEntries.size
     }
+    val rowHeightEstimatePx = remember(density) { with(density) { 67.dp.toPx().toInt() } }
+    val playedHeaderHeightPx = remember(density) { with(density) { 28.dp.toPx().toInt() } }
+    val playedStateLabel = stringResource(DsR.string.queue_state_played)
+    val nowPlayingStateLabel = stringResource(DsR.string.queue_state_now_playing)
 
     val latestQueueSize by rememberUpdatedState(displayEntries.size)
     val latestOnMoveItem by rememberUpdatedState(onMoveItem)
+    val latestOnRemoveIndex by rememberUpdatedState(onRemoveIndex)
+    val latestIsShuffleEnabled by rememberUpdatedState(isShuffleEnabled)
+    val latestOnRestoreItem by rememberUpdatedState(onRestoreItem)
+    val swipeRemoveLabel = stringResource(DsR.string.queue_swipe_remove_label)
+    val triggerRemove: (MediaTrack, Int, Int) -> Unit = { track, realIndex, displayIndex ->
+        if (latestOnRestoreItem != null) {
+            pendingUndo = QueueUndoEntry(
+                track = track,
+                rawIndex = realIndex,
+                shuffleDisplayPos = if (latestIsShuffleEnabled) displayIndex else -1,
+            )
+        }
+        latestOnRemoveIndex(realIndex)
+    }
+    val latestTriggerRemove by rememberUpdatedState(triggerRemove)
 
     Box(
         modifier = modifier
@@ -252,203 +307,440 @@ fun QueueScreen(
                     )
                 }
             } else {
-                LazyColumn(
-                    state = listState,
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("queue_lazy_column"),
-                    contentPadding = PaddingValues(bottom = 8.dp),
+                        .fillMaxWidth(),
                 ) {
-                    itemsIndexed(
-                        items = displayEntries,
-                        key = { _, entry -> "${entry.value.id}#${entry.index}" },
-                        contentType = { _, _ -> "queue_item" },
-                    ) { index, entry ->
-                        val realIndex = entry.index
-                        val track = entry.value
-                        val entryKey = "${track.id}#$realIndex"
-                        val isActive = currentRealIndex >= 0 && realIndex == currentRealIndex
-                        val isDragging = draggingIndex == index
-                        val latestIndex by rememberUpdatedState(index)
-                        val effectiveArtUri = if (isActive && currentTrack != null) {
-                            currentTrack.albumArtUri
-                        } else {
-                            track.albumArtUri
-                        }
-                        val effectiveCoverPath = if (isActive && currentTrack != null) {
-                            currentTrack.coverPath
-                        } else {
-                            track.coverPath
-                        }
-                        val resolvedArtUri = remember(
-                            track.id,
-                            track.dateModifiedSec,
-                            track.contentUri,
-                            effectiveArtUri,
-                            effectiveCoverPath,
-                            track.mediaType,
-                        ) {
-                            when (
-                                val resolved = ArtworkResolver.resolveForFields(
-                                    trackId = track.id,
-                                    dateModifiedSec = track.dateModifiedSec,
-                                    contentUri = track.contentUri,
-                                    albumArtUri = effectiveArtUri,
-                                    coverPath = effectiveCoverPath,
-                                    isAudio = track.mediaType == MediaType.AUDIO,
-                                )
-                            ) {
-                                is ResolvedArtwork.CustomCover -> resolved.uri
-                                is ResolvedArtwork.FileArtwork -> resolved.uri
-                                else -> null
+                    val viewportHeightPx = with(density) { maxHeight.toPx().toInt() }
+                    val initialCenter = remember(viewportHeightPx) {
+                        QueueOrderOperations.computeCenteredScrollPosition(
+                            activeDisplayIndex = activeDisplayIndex,
+                            viewportHeightPx = viewportHeightPx,
+                            itemHeightPx = rowHeightEstimatePx,
+                            extraHeightBeforeActivePx = if (playedCount > 0) playedHeaderHeightPx else 0,
+                        )
+                    }
+                    val listState = rememberLazyListState(
+                        initialFirstVisibleItemIndex = initialCenter.first,
+                        initialFirstVisibleItemScrollOffset = initialCenter.second,
+                    )
+                    var lastFollowedKey by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(currentRealIndex, activeDisplayIndex, currentTrack?.id) {
+                        val activeId = currentTrack?.id ?: return@LaunchedEffect
+                        if (activeDisplayIndex < 0) return@LaunchedEffect
+                        val followKey = "${activeId}#${currentRealIndex}"
+                        if (lastFollowedKey == followKey) return@LaunchedEffect
+                        val target = QueueOrderOperations.computeCenteredScrollPosition(
+                            activeDisplayIndex = activeDisplayIndex,
+                            viewportHeightPx = viewportHeightPx,
+                            itemHeightPx = rowHeightEstimatePx,
+                            extraHeightBeforeActivePx = if (playedCount > 0) playedHeaderHeightPx else 0,
+                        )
+                        if (!listState.isScrollInProgress && draggingIndex == null) {
+                            if (animationsEnabled && lastFollowedKey != null) {
+                                listState.animateScrollToItem(target.first, target.second)
+                            } else {
+                                listState.scrollToItem(target.first, target.second)
                             }
                         }
+                        lastFollowedKey = followKey
+                    }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .zIndex(if (isDragging) 1f else 0f)
-                                .graphicsLayer {
-                                    translationY = if (isDragging) dragOffsetY else 0f
-                                    alpha = if (isDragging) 0.92f else 1f
-                                }
-                                .background(
-                                    when {
-                                        isDragging -> MaterialTheme.colorScheme.surface
-                                        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                        else -> Color.Transparent
-                                    },
-                                )
-                                .heightIn(min = 58.dp)
-                                .clickable { onPlayIndex(realIndex) }
-                                .padding(vertical = 4.dp, horizontal = 4.dp)
-                                .testTag("queue_item_$index"),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .height(34.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .pointerInput(entryKey) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggingIndex = latestIndex
-                                                dragOffsetY = 0f
-                                            },
-                                            onDragEnd = {
-                                                draggingIndex = null
-                                                dragOffsetY = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingIndex = null
-                                                dragOffsetY = 0f
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffsetY += dragAmount.y
-                                                val current = draggingIndex
-                                                    ?: return@detectDragGesturesAfterLongPress
-                                                val lastIdx = latestQueueSize - 1
-                                                if (dragOffsetY > itemStepPx && current < lastIdx) {
-                                                    latestOnMoveItem(current, current + 1)
-                                                    draggingIndex = current + 1
-                                                    dragOffsetY -= itemStepPx
-                                                } else if (dragOffsetY < -itemStepPx && current > 0) {
-                                                    latestOnMoveItem(current, current - 1)
-                                                    draggingIndex = current - 1
-                                                    dragOffsetY += itemStepPx
-                                                }
-                                            },
-                                        )
-                                    }
-                                    .testTag("queue_drag_$index"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DragHandle,
-                                    contentDescription = stringResource(DsR.string.queue_cd_drag, track.title),
-                                    tint = if (isDragging) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                    val applyDragSwapIfNeeded: () -> Unit = {
+                        var current = draggingIndex
+                        val lastIdx = latestQueueSize - 1
+                        while (current != null && dragOffsetY > itemStepPx && current < lastIdx) {
+                            pendingUndo = null
+                            latestOnMoveItem(current, current + 1)
+                            current += 1
+                            draggingIndex = current
+                            dragOffsetY -= itemStepPx
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        while (current != null && dragOffsetY < -itemStepPx && current > 0) {
+                            pendingUndo = null
+                            latestOnMoveItem(current, current - 1)
+                            current -= 1
+                            draggingIndex = current
+                            dragOffsetY += itemStepPx
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
 
-                            QueueTrackThumbnail(
-                                artUri = resolvedArtUri,
-                                contentDescription = null,
-                                size = 48.dp,
-                                modifier = Modifier.testTag("queue_art_$index"),
+                    val isDraggingActive = draggingIndex != null
+                    LaunchedEffect(isDraggingActive) {
+                        if (!isDraggingActive) return@LaunchedEffect
+                        while (draggingIndex != null) {
+                            withFrameNanos { }
+                            val delta = QueueOrderOperations.computeDragAutoScrollDelta(
+                                pointerY = dragPointerRootY,
+                                viewportTopY = listViewportTopRootY,
+                                viewportBottomY = listViewportBottomRootY,
+                                edgeZonePx = autoScrollEdgeZonePx,
+                                maxStepPx = autoScrollMaxStepPx,
+                                canScrollBackward = listState.canScrollBackward,
+                                canScrollForward = listState.canScrollForward,
                             )
+                            if (delta != 0f) {
+                                val scrolled = listState.scrollBy(delta)
+                                if (scrolled != 0f) {
+                                    dragOffsetY += scrolled
+                                    applyDragSwapIfNeeded()
+                                }
+                            }
+                        }
+                    }
 
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { coords ->
+                                val bounds = coords.boundsInRoot()
+                                listViewportTopRootY = bounds.top
+                                listViewportBottomRootY = bounds.bottom
+                            }
+                            .testTag("queue_lazy_column"),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = displayEntries,
+                            key = { index, entry -> stableDragKeys.getOrNull(index) ?: "${entry.value.id}#${entry.index}" },
+                            contentType = { _, _ -> "queue_item" },
+                        ) { index, entry ->
+                            val realIndex = entry.index
+                            val track = entry.value
+                            val entryKey = stableDragKeys.getOrNull(index) ?: "${track.id}#$realIndex"
+                            val isActive = currentRealIndex >= 0 && realIndex == currentRealIndex
+                            val isPlayed = activeDisplayIndex > 0 && index < activeDisplayIndex
+                            val showPlayedHeader = playedCount > 0 && index == 0
+                            val showUpNextHeader = activeDisplayIndex >= 0 && upcomingCount > 0 && index == activeDisplayIndex + 1
+                            val isDragging = draggingIndex == index
+                            val latestIndex by rememberUpdatedState(index)
+                            val effectiveArtUri = if (isActive && currentTrack != null) {
+                                currentTrack.albumArtUri
+                            } else {
+                                track.albumArtUri
+                            }
+                            val effectiveCoverPath = if (isActive && currentTrack != null) {
+                                currentTrack.coverPath
+                            } else {
+                                track.coverPath
+                            }
+                            val resolvedArtUri = remember(
+                                track.id,
+                                track.dateModifiedSec,
+                                track.contentUri,
+                                effectiveArtUri,
+                                effectiveCoverPath,
+                                track.mediaType,
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                when (
+                                    val resolved = ArtworkResolver.resolveForFields(
+                                        trackId = track.id,
+                                        dateModifiedSec = track.dateModifiedSec,
+                                        contentUri = track.contentUri,
+                                        albumArtUri = effectiveArtUri,
+                                        coverPath = effectiveCoverPath,
+                                        isAudio = track.mediaType == MediaType.AUDIO,
+                                    )
                                 ) {
-                                    if (isActive) {
-                                        NothingStatusDot(
-                                            isActive = true,
-                                            contentDescription = track.title,
-                                            size = 7.dp,
-                                        )
-                                    }
-                                    Text(
-                                        text = track.title,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            textDirection = TextDirection.ContentOrRtl,
-                                        ),
-                                        color = if (isActive) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onBackground
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    is ResolvedArtwork.CustomCover -> resolved.uri
+                                    is ResolvedArtwork.FileArtwork -> resolved.uri
+                                    else -> null
+                                }
+                            }
+                            val itemTitleColor = when {
+                                isActive -> MaterialTheme.colorScheme.primary
+                                isPlayed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                                else -> MaterialTheme.colorScheme.onBackground
+                            }
+                            val itemSubtitleColor = if (isPlayed) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.50f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val itemIconTint = when {
+                                isDragging -> MaterialTheme.colorScheme.primary
+                                isPlayed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.50f)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (showPlayedHeader) {
+                                    QueueSectionHeader(
+                                        title = stringResource(DsR.string.queue_section_played),
+                                        count = playedCount,
+                                        testTag = "queue_played_header",
                                     )
                                 }
-                                Text(
-                                    text = "${track.artist} · ${formatDurationMs(track.durationMs)}",
-                                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
-                                        textDirection = TextDirection.ContentOrRtl,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                                if (showUpNextHeader) {
+                                    QueueSectionHeader(
+                                        title = stringResource(DsR.string.queue_section_up_next),
+                                        count = upcomingCount,
+                                        testTag = "queue_up_next_header",
+                                    )
+                                }
 
-                            IconButton(
-                                onClick = { onRemoveIndex(realIndex) },
-                                modifier = Modifier.testTag("queue_remove_$index"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(DsR.string.queue_cd_remove, track.title),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
+                                val latestTrack by rememberUpdatedState(track)
+                                val latestRealIndex by rememberUpdatedState(realIndex)
+                                var swipeRemoveDispatched by remember(entryKey) { mutableStateOf(false) }
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    initialValue = SwipeToDismissBoxValue.Settled,
+                                    confirmValueChange = { targetValue ->
+                                        if (targetValue == SwipeToDismissBoxValue.StartToEnd ||
+                                            targetValue == SwipeToDismissBoxValue.EndToStart
+                                        ) {
+                                            if (draggingIndex != null) {
+                                                false
+                                            } else {
+                                                if (!swipeRemoveDispatched) {
+                                                    swipeRemoveDispatched = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    latestTriggerRemove(latestTrack, latestRealIndex, latestIndex)
+                                                }
+                                                true
+                                            }
+                                        } else {
+                                            true
+                                        }
+                                    },
                                 )
-                            }
-                        }
 
-                        if (index < displayEntries.lastIndex) {
-                            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = true,
+                                    enableDismissFromEndToStart = true,
+                                    gesturesEnabled = draggingIndex == null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .zIndex(if (isDragging) 1f else 0f)
+                                        .testTag("queue_swipe_$index"),
+                                    backgroundContent = {
+                                        val direction = dismissState.dismissDirection
+                                        val isDismissing = direction == SwipeToDismissBoxValue.StartToEnd ||
+                                            direction == SwipeToDismissBoxValue.EndToStart
+                                        val bgColor by animateColorAsState(
+                                            targetValue = if (isDismissing) {
+                                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+                                            label = "queue_swipe_bg",
+                                        )
+                                        val alignment = if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                                            Alignment.CenterStart
+                                        } else {
+                                            Alignment.CenterEnd
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(bgColor)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = alignment,
+                                        ) {
+                                            if (isDismissing) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                                                        Icon(
+                                                            painter = painterResource(VPlayerUiIcons.RemoveCircle),
+                                                            contentDescription = swipeRemoveLabel,
+                                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                        Text(
+                                                            text = swipeRemoveLabel,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = swipeRemoveLabel,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                                        )
+                                                        Icon(
+                                                            painter = painterResource(VPlayerUiIcons.RemoveCircle),
+                                                            contentDescription = swipeRemoveLabel,
+                                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                ) {
+                                val isRowSwiping = dismissState.dismissDirection != SwipeToDismissBoxValue.Settled
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationY = if (isDragging) dragOffsetY else 0f
+                                            alpha = if (isDragging) 0.92f else 1f
+                                        }
+                                        .background(
+                                            when {
+                                                isDragging -> MaterialTheme.colorScheme.surface
+                                                isRowSwiping -> MaterialTheme.colorScheme.background
+                                                else -> Color.Transparent
+                                            },
+                                        )
+                                        .background(
+                                            if (isActive && !isDragging) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        )
+                                        .heightIn(min = 58.dp)
+                                        .clickable { onPlayIndex(realIndex) }
+                                        .semantics {
+                                            if (isActive) {
+                                                stateDescription = nowPlayingStateLabel
+                                            } else if (isPlayed) {
+                                                stateDescription = playedStateLabel
+                                            }
+                                        }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                        .testTag("queue_item_$index"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (isActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(34.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary),
+                                        )
+                                    }
+                                    var handleRootTopY by remember { mutableFloatStateOf(0f) }
+                                    val latestHandleRootTopY by rememberUpdatedState(handleRootTopY)
+                                    val dragHandleCd = stringResource(DsR.string.queue_cd_drag, track.title)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .onGloballyPositioned { coords ->
+                                                handleRootTopY = coords.boundsInRoot().top
+                                            }
+                                            .pointerInput(entryKey) {
+                                                detectVerticalDragGestures(
+                                                    onDragStart = { startOffset ->
+                                                        draggingIndex = latestIndex
+                                                        dragOffsetY = 0f
+                                                        dragPointerRootY = latestHandleRootTopY + startOffset.y
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    },
+                                                    onDragEnd = {
+                                                        draggingIndex = null
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragCancel = {
+                                                        draggingIndex = null
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onVerticalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragOffsetY += dragAmount
+                                                        dragPointerRootY += dragAmount
+                                                        applyDragSwapIfNeeded()
+                                                    },
+                                                )
+                                            }
+                                            .semantics { contentDescription = dragHandleCd }
+                                            .testTag("queue_drag_$index"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        TwoLineDragHandle(
+                                            tint = itemIconTint,
+                                            modifier = Modifier.size(width = 20.dp, height = 14.dp),
+                                        )
+                                    }
+
+                                    QueueTrackThumbnail(
+                                        artUri = resolvedArtUri,
+                                        contentDescription = null,
+                                        size = 48.dp,
+                                        modifier = Modifier
+                                            .graphicsLayer { alpha = if (isPlayed) 0.52f else 1f }
+                                            .testTag("queue_art_$index"),
+                                    )
+
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (isActive) {
+                                                NothingStatusDot(
+                                                    isActive = true,
+                                                    contentDescription = track.title,
+                                                    size = 7.dp,
+                                                )
+                                            }
+                                            val defaultRowFont = MaterialTheme.typography.titleMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
+                                            Text(
+                                                text = track.title,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultRowFont),
+                                                    textDirection = TextDirection.ContentOrRtl,
+                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = itemTitleColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${track.artist} · ${formatDurationMs(track.durationMs)}",
+                                            style = VPlayerThemeExtras.textStyles.monoDetail.copy(
+                                                textDirection = TextDirection.ContentOrRtl,
+                                            ),
+                                            color = itemSubtitleColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            if (!swipeRemoveDispatched) {
+                                                swipeRemoveDispatched = true
+                                                triggerRemove(track, realIndex, index)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("queue_remove_$index"),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(VPlayerUiIcons.Close),
+                                            contentDescription = stringResource(DsR.string.queue_cd_remove, track.title),
+                                            tint = if (isPlayed) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.50f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                }
+
+                                if (index < displayEntries.lastIndex && index != activeDisplayIndex) {
+                                    DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -478,8 +770,87 @@ fun QueueScreen(
                     repeatCount = normalizedRepeatCount,
                     onDecrement = onDecrementRepeatCount,
                     onIncrement = onIncrementRepeatCount,
+                    onSetCount = onSetRepeatCount,
                     onClose = { showRepeatCounter = false },
                 )
+            }
+
+            // 3b. Compact Undo banner after removing a track from the queue
+            AnimatedVisibility(
+                visible = pendingUndo != null && onRestoreItem != null,
+                enter = fadeIn(VPlayerMotion.stateFloatSpec(animationsEnabled)) +
+                    expandVertically(
+                        animationSpec = if (animationsEnabled) {
+                            tween(durationMillis = VPlayerMotion.STATE_DURATION_MS)
+                        } else {
+                            snap()
+                        },
+                    ),
+                exit = fadeOut(VPlayerMotion.stateFloatSpec(animationsEnabled)) +
+                    shrinkVertically(
+                        animationSpec = if (animationsEnabled) {
+                            tween(durationMillis = VPlayerMotion.STATE_DURATION_MS)
+                        } else {
+                            snap()
+                        },
+                    ),
+            ) {
+                val entry = pendingUndo
+                if (entry != null && onRestoreItem != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("queue_undo_banner"),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(DsR.string.queue_removed_message, entry.track.title),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    onRestoreItem.invoke(
+                                        entry.track,
+                                        entry.rawIndex,
+                                        entry.shuffleDisplayPos,
+                                    )
+                                    pendingUndo = null
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_undo_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(DsR.string.queue_undo_action),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             DottedDivider()
@@ -490,8 +861,14 @@ fun QueueScreen(
                 repeatCount = normalizedRepeatCount,
                 isRepeatPanelOpen = showRepeatCounter,
                 onRepeatClick = { showRepeatCounter = !showRepeatCounter },
-                onSequentialClick = { onSetShuffleEnabled(false) },
-                onShuffleClick = onReshuffle,
+                onSequentialClick = {
+                    pendingUndo = null
+                    onSetShuffleEnabled(false)
+                },
+                onShuffleClick = {
+                    pendingUndo = null
+                    onReshuffle()
+                },
             )
         }
     }
@@ -558,9 +935,11 @@ private fun QueueNowPlayingBar(
             modifier = Modifier.testTag("queue_now_playing_art"),
         )
 
+        val defaultBarFont = MaterialTheme.typography.titleMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = resolveTrackTitleFontFamily(currentTrack?.fontKey, defaultBarFont),
                 textDirection = TextDirection.ContentOrRtl,
                 fontWeight = FontWeight.SemiBold,
             ),
@@ -703,25 +1082,51 @@ internal fun QueueTrackThumbnail(
 }
 
 @Composable
-private fun RepeatCounterPanel(
+internal fun RepeatCounterPanel(
     repeatCount: Int,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
     onClose: () -> Unit,
+    onSetCount: (Int) -> Unit = {},
+    tagPrefix: String = "queue_repeat",
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    modifier: Modifier = Modifier,
 ) {
     val isRepeatActive = repeatCount != TrackRepeatController.DEFAULT_COUNT
     val displayValue = TrackRepeatController.formatDisplay(repeatCount)
+    var isEditingNumber by remember { mutableStateOf(false) }
+    var draftValue by remember { mutableStateOf(TextFieldValue("")) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val editCountCd = stringResource(DsR.string.queue_repeat_cd_edit_count)
+
+    val commitEdit: () -> Unit = {
+        val raw = normalizeAsciiDigits(draftValue.text)
+        val parsed = raw.toIntOrNull()
+        if (parsed != null) {
+            onSetCount(TrackRepeatController.normalize(parsed))
+        }
+        keyboardController?.hide()
+        isEditingNumber = false
+    }
+
+    LaunchedEffect(isEditingNumber) {
+        if (isEditingNumber) {
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag("queue_repeat_counter_panel"),
+            .padding(horizontal = horizontalPadding, vertical = 8.dp)
+            .testTag("${tagPrefix}_counter_panel"),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isRepeatActive) {
+            color = if (isRepeatActive || isEditingNumber) {
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
             } else {
                 MaterialTheme.colorScheme.outline
@@ -743,13 +1148,31 @@ private fun RepeatCounterPanel(
                     text = stringResource(DsR.string.queue_repeat_counter_title),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
                 )
+                if (isEditingNumber) {
+                    IconButton(
+                        onClick = commitEdit,
+                        modifier = Modifier.testTag("${tagPrefix}_count_confirm"),
+                    ) {
+                        Icon(
+                            painter = painterResource(VPlayerUiIcons.Check),
+                            contentDescription = stringResource(DsR.string.queue_repeat_cd_confirm_count),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.testTag("queue_repeat_counter_close"),
+                    onClick = {
+                        keyboardController?.hide()
+                        isEditingNumber = false
+                        onClose()
+                    },
+                    modifier = Modifier.testTag("${tagPrefix}_counter_close"),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        painter = painterResource(VPlayerUiIcons.Close),
                         contentDescription = stringResource(DsR.string.ui_close),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
@@ -757,7 +1180,7 @@ private fun RepeatCounterPanel(
                 }
             }
 
-            // Strictly LTR: `-` on the left, number in center, `+` on the right
+            // Strictly LTR: `-` on the left, tappable/editable number in center, `+` on the right
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(
                     modifier = Modifier
@@ -767,46 +1190,131 @@ private fun RepeatCounterPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RepeatStepButton(
-                        icon = Icons.Rounded.Remove,
+                        painter = painterResource(VPlayerUiIcons.Minus),
                         contentDescription = stringResource(DsR.string.queue_repeat_cd_decrease),
-                        onClick = onDecrement,
-                        testTag = "queue_repeat_decrement",
+                        onClick = {
+                            if (isEditingNumber) {
+                                keyboardController?.hide()
+                                isEditingNumber = false
+                            }
+                            onDecrement()
+                        },
+                        testTag = "${tagPrefix}_decrement",
                     )
 
-                    Spacer(modifier = Modifier.width(28.dp))
+                    Spacer(modifier = Modifier.width(24.dp))
 
-                    Box(
-                        modifier = Modifier
-                            .width(72.dp)
-                            .heightIn(min = 48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = displayValue,
-                            style = (if (repeatCount == TrackRepeatController.INFINITE_COUNT) {
-                                MaterialTheme.typography.headlineMedium
-                            } else {
-                                MaterialTheme.typography.headlineSmall
-                            }).copy(
-                                fontWeight = FontWeight.Bold,
+                    if (isEditingNumber) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .width(84.dp)
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            ) {
+                                BasicTextField(
+                                    value = draftValue,
+                                    onValueChange = { incoming ->
+                                        val cleaned = normalizeAsciiDigits(incoming.text)
+                                            .filter { it.isDigit() }
+                                            .take(3)
+                                        draftValue = incoming.copy(
+                                            text = cleaned,
+                                            selection = TextRange(cleaned.length),
+                                        )
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        textAlign = TextAlign.Center,
+                                        textDirection = TextDirection.Ltr,
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { commitEdit() },
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(focusRequester)
+                                        .testTag("${tagPrefix}_count_input"),
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.background.copy(alpha = 0.5f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isRepeatActive) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                                },
                             ),
-                            color = if (isRepeatActive) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onBackground
+                            onClick = {
+                                val initial = if (repeatCount == TrackRepeatController.INFINITE_COUNT) {
+                                    "0"
+                                } else {
+                                    repeatCount.toString()
+                                }
+                                draftValue = TextFieldValue(
+                                    text = initial,
+                                    selection = TextRange(0, initial.length),
+                                )
+                                isEditingNumber = true
                             },
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.testTag("queue_repeat_count_value"),
-                        )
+                            modifier = Modifier
+                                .width(84.dp)
+                                .heightIn(min = 48.dp)
+                                .semantics { this.contentDescription = editCountCd }
+                                .testTag("${tagPrefix}_count_value_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = displayValue,
+                                    style = (if (repeatCount == TrackRepeatController.INFINITE_COUNT) {
+                                        MaterialTheme.typography.headlineMedium
+                                    } else {
+                                        MaterialTheme.typography.headlineSmall
+                                    }).copy(
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = if (isRepeatActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    },
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("${tagPrefix}_count_value"),
+                                )
+                            }
+                        }
                     }
 
-                    Spacer(modifier = Modifier.width(28.dp))
+                    Spacer(modifier = Modifier.width(24.dp))
 
                     RepeatStepButton(
-                        icon = Icons.Rounded.Add,
+                        painter = painterResource(VPlayerUiIcons.Add),
                         contentDescription = stringResource(DsR.string.queue_repeat_cd_increase),
-                        onClick = onIncrement,
-                        testTag = "queue_repeat_increment",
+                        onClick = {
+                            if (isEditingNumber) {
+                                keyboardController?.hide()
+                                isEditingNumber = false
+                            }
+                            onIncrement()
+                        },
+                        testTag = "${tagPrefix}_increment",
                     )
                 }
             }
@@ -824,9 +1332,20 @@ private fun RepeatCounterPanel(
     }
 }
 
+private fun normalizeAsciiDigits(input: String): String =
+    buildString(input.length) {
+        input.forEach { ch ->
+            when (ch) {
+                in '٠'..'٩' -> append('0' + (ch - '٠'))
+                in '۰'..'۹' -> append('0' + (ch - '۰'))
+                else -> append(ch)
+            }
+        }
+    }
+
 @Composable
 private fun RepeatStepButton(
-    icon: ImageVector,
+    painter: Painter,
     contentDescription: String,
     onClick: () -> Unit,
     testTag: String,
@@ -851,7 +1370,7 @@ private fun RepeatStepButton(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = icon,
+                painter = painter,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.size(22.dp),
@@ -899,8 +1418,8 @@ private fun QueueBottomModeBar(
                 modifier = Modifier.weight(1f),
             )
             QueueModeSegment(
-                painter = null,
-                icon = Icons.Rounded.FormatListNumbered,
+                painter = painterResource(VPlayerUiIcons.QueueOrder),
+                icon = null,
                 label = stringResource(DsR.string.queue_mode_sequential),
                 badgeText = null,
                 isActive = !isShuffleEnabled,
@@ -1024,5 +1543,65 @@ private fun QueueModeSegment(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+@Composable
+private fun QueueSectionHeader(
+    title: String,
+    count: Int,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 28.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = count.toString(),
+            style = VPlayerThemeExtras.textStyles.monoDetail,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TwoLineDragHandle(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val strokePx = 2.dp.toPx()
+        val halfStroke = strokePx / 2f
+        val topY = (size.height * 0.30f).coerceAtLeast(halfStroke)
+        val bottomY = (size.height * 0.70f).coerceAtMost(size.height - halfStroke)
+        drawLine(
+            color = tint,
+            start = Offset(halfStroke, topY),
+            end = Offset(size.width - halfStroke, topY),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = Offset(halfStroke, bottomY),
+            end = Offset(size.width - halfStroke, bottomY),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
     }
 }

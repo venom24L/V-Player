@@ -28,12 +28,15 @@ import com.vplayer.core.data.local.db.toDomainWithOverride
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.designsystem.components.EditTrackInfoDialog
-import com.vplayer.core.designsystem.theme.CairoFontFamily
+import com.vplayer.core.designsystem.theme.AmiriFontFamily
+import com.vplayer.core.designsystem.theme.ArefRuqaaFontFamily
+import com.vplayer.core.designsystem.theme.BebasNeueFontFamily
 import com.vplayer.core.designsystem.theme.DotMatrixFont
-import com.vplayer.core.designsystem.theme.SpaceGroteskFontFamily
-import com.vplayer.core.designsystem.theme.TajawalFontFamily
+import com.vplayer.core.designsystem.theme.LalezarFontFamily
+import com.vplayer.core.designsystem.theme.PacificoFontFamily
+import com.vplayer.core.designsystem.theme.PlayfairDisplayFontFamily
+import com.vplayer.core.designsystem.theme.ReemKufiFontFamily
 import com.vplayer.core.designsystem.theme.TrackTitleFontOption
-import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import com.vplayer.core.player.model.PlayerUiState
@@ -83,7 +86,7 @@ class EditTrackInfoAndFontsTest {
                 trackId = 42L,
                 fingerprint = TrackFingerprint.fromTrack(track),
                 customTitle = "أغنية مخصصة",
-                fontKey = TrackTitleFontOption.CAIRO.key,
+                fontKey = TrackTitleFontOption.AMIRI.key,
             ),
         )
 
@@ -114,7 +117,7 @@ class EditTrackInfoAndFontsTest {
         val mapped = byOld.first().toDomainWithOverride(override)
         assertEquals("أغنية مخصصة", mapped.title)
         assertEquals("Original Track Name", mapped.originalTitle)
-        assertEquals("cairo", mapped.fontKey)
+        assertEquals("amiri", mapped.fontKey)
     }
 
     @Test
@@ -132,7 +135,7 @@ class EditTrackInfoAndFontsTest {
                 trackId = 77L,
                 fingerprint = TrackFingerprint.fromTrack(track),
                 customTitle = "لحن الغروب",
-                fontKey = TrackTitleFontOption.TAJAWAL.key,
+                fontKey = TrackTitleFontOption.LALEZAR.key,
                 coverPath = "/data/user/0/custom_cover.jpg",
                 edgeSoftness = 0.6f,
             ),
@@ -147,7 +150,7 @@ class EditTrackInfoAndFontsTest {
 
         val restoredOverride = db2.trackOverrideDao().getByTrackId(77L)
         assertEquals("لحن الغروب", restoredOverride?.customTitle)
-        assertEquals("tajawal", restoredOverride?.fontKey)
+        assertEquals("lalezar", restoredOverride?.fontKey)
         assertEquals("/data/user/0/custom_cover.jpg", restoredOverride?.coverPath)
         assertEquals(0.6f, restoredOverride?.edgeSoftness)
 
@@ -161,20 +164,38 @@ class EditTrackInfoAndFontsTest {
     }
 
     @Test
-    fun `font option resolver maps all bundled fonts and falls back cleanly`() {
+    fun `font option resolver maps all 7 distinct bundled fonts and falls back cleanly`() {
         assertEquals(TrackTitleFontOption.DEFAULT, TrackTitleFontOption.fromKey(null))
         assertEquals(TrackTitleFontOption.DEFAULT, TrackTitleFontOption.fromKey(""))
         assertEquals(TrackTitleFontOption.DEFAULT, TrackTitleFontOption.fromKey("unknown_font"))
+        // Legacy removed font keys fall back gracefully to DEFAULT
+        assertEquals(TrackTitleFontOption.DEFAULT, TrackTitleFontOption.fromKey("cairo"))
+        assertEquals(TrackTitleFontOption.DEFAULT, TrackTitleFontOption.fromKey("tajawal"))
 
-        assertEquals(SpaceGroteskFontFamily, resolveTrackTitleFontFamily("space_grotesk", DotMatrixFont))
-        assertEquals(VPlayerArabicFontFamily, resolveTrackTitleFontFamily("ibm_plex_sans_arabic", DotMatrixFont))
-        assertEquals(CairoFontFamily, resolveTrackTitleFontFamily("cairo", DotMatrixFont))
-        assertEquals(TajawalFontFamily, resolveTrackTitleFontFamily("tajawal", DotMatrixFont))
+        assertEquals(AmiriFontFamily, resolveTrackTitleFontFamily("amiri", DotMatrixFont))
+        assertEquals(ReemKufiFontFamily, resolveTrackTitleFontFamily("reem_kufi", DotMatrixFont))
+        assertEquals(LalezarFontFamily, resolveTrackTitleFontFamily("lalezar", DotMatrixFont))
+        assertEquals(ArefRuqaaFontFamily, resolveTrackTitleFontFamily("aref_ruqaa", DotMatrixFont))
+        assertEquals(PlayfairDisplayFontFamily, resolveTrackTitleFontFamily("playfair_display", DotMatrixFont))
+        assertEquals(BebasNeueFontFamily, resolveTrackTitleFontFamily("bebas_neue", DotMatrixFont))
+        assertEquals(PacificoFontFamily, resolveTrackTitleFontFamily("pacifico", DotMatrixFont))
         assertEquals(DotMatrixFont, resolveTrackTitleFontFamily("does_not_exist", DotMatrixFont))
+
+        // Every selectable non-default font must be a distinct FontFamily instance
+        val families = listOf(
+            AmiriFontFamily,
+            ReemKufiFontFamily,
+            LalezarFontFamily,
+            ArefRuqaaFontFamily,
+            PlayfairDisplayFontFamily,
+            BebasNeueFontFamily,
+            PacificoFontFamily,
+        )
+        assertEquals(7, families.toSet().size)
     }
 
     @Test
-    fun `edit info dialog shows live preview, all bundled fonts, saves selection, and supports reset`() {
+    fun `full screen edit info displays all controls and 2x4 font preview grid without scrolling on A06`() {
         var savedTitle: String? = null
         var savedFontKey: String? = null
         var wasReset = false
@@ -189,7 +210,7 @@ class EditTrackInfoAndFontsTest {
                     currentDisplayTitle = "Original Title",
                     originalTitle = "Original Title",
                     currentFontKey = null,
-                    onSave = { title, fontKey, applyToFile ->
+                    onSave = { title, fontKey, _ ->
                         savedTitle = title
                         savedFontKey = fontKey
                     },
@@ -200,29 +221,50 @@ class EditTrackInfoAndFontsTest {
         }
         composeRule.waitForIdle()
 
-        // All 4 bundled fonts + default are listed
-        composeRule.onNodeWithTag("edit_info_font_default").assertExists()
-        composeRule.onNodeWithTag("edit_info_font_space_grotesk").assertExists()
-        composeRule.onNodeWithTag("edit_info_font_ibm_plex_sans_arabic").assertExists()
-        composeRule.onNodeWithTag("edit_info_font_cairo").assertExists()
-        composeRule.onNodeWithTag("edit_info_font_tajawal").assertExists()
+        // Full-screen root and every major control must be visible WITHOUT scrolling on 360x800dp
+        composeRule.onNodeWithTag("edit_info_fullscreen_root").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_dialog_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_title_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_preview_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_default").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_amiri").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_reem_kufi").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_lalezar").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_aref_ruqaa").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_playfair_display").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_bebas_neue").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_font_pacifico").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_pick_cover_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_cover_preview_dark").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_cover_preview_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_edge_softness_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_apply_to_file_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_save_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_reset_button").assertIsDisplayed()
 
-        // Edit display name and verify live preview updates immediately
+        // Edit display name and verify BOTH live preview and font preview grid update immediately
         composeRule.onNodeWithTag("edit_info_title_input").performTextClearance()
         composeRule.onNodeWithTag("edit_info_title_input").performTextInput("الاسم الجديد")
         composeRule.onNodeWithTag("edit_info_preview_text").assertTextEquals("الاسم الجديد")
+        composeRule.onNodeWithTag("edit_info_font_sample_amiri", useUnmergedTree = true)
+            .assertTextEquals("الاسم الجديد")
+        composeRule.onNodeWithTag("edit_info_font_sample_lalezar", useUnmergedTree = true)
+            .assertTextEquals("الاسم الجديد")
+        composeRule.onNodeWithTag("edit_info_font_sample_pacifico", useUnmergedTree = true)
+            .assertTextEquals("الاسم الجديد")
 
-        // Select Cairo font and save
-        composeRule.onNodeWithTag("edit_info_font_cairo").performScrollTo().performClick()
+        // Select Amiri font and save without scrolling
+        composeRule.onNodeWithTag("edit_info_font_amiri").performClick()
         composeRule.onNodeWithTag("edit_info_save_button").performClick()
 
         composeRule.runOnIdle {
             assertEquals("الاسم الجديد", savedTitle)
-            assertEquals("cairo", savedFontKey)
+            assertEquals("amiri", savedFontKey)
         }
 
-        // Reset button invokes onReset
-        composeRule.onNodeWithTag("edit_info_reset_button").performScrollTo().performClick()
+        // Reset button invokes onReset without scrolling
+        composeRule.onNodeWithTag("edit_info_reset_button").performClick()
         composeRule.runOnIdle {
             assertTrue(wasReset)
             assertNull(TrackTitleFontOption.DEFAULT.fontFamily)
@@ -293,10 +335,10 @@ class EditTrackInfoAndFontsTest {
         composeRule.onNodeWithTag("np_menu_edit_info_item").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // Change name & pick Space Grotesk -> save
+        // Change name & pick Aref Ruqaa -> save
         composeRule.onNodeWithTag("edit_info_title_input").performTextClearance()
         composeRule.onNodeWithTag("edit_info_title_input").performTextInput("عنوان معدل")
-        composeRule.onNodeWithTag("edit_info_font_space_grotesk").performScrollTo().performClick()
+        composeRule.onNodeWithTag("edit_info_font_aref_ruqaa").performClick()
         composeRule.onNodeWithTag("edit_info_save_button").performClick()
         composeRule.waitForIdle()
 
@@ -307,7 +349,7 @@ class EditTrackInfoAndFontsTest {
         composeRule.onNodeWithTag("np_quick_menu_button").performClick()
         composeRule.onNodeWithTag("np_menu_edit_info_item").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("edit_info_reset_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("edit_info_reset_button").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("np_track_title").assertTextEquals("Dawn Track")

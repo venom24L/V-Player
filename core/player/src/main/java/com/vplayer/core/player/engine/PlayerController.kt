@@ -45,6 +45,7 @@ interface PlayerController {
     fun playNext(tracks: List<MediaTrack>) {}
     fun playQueueIndex(index: Int)
     fun removeQueueItem(index: Int)
+    fun restoreQueueItem(track: MediaTrack, rawIndex: Int, shuffleDisplayPos: Int = -1) {}
     fun removeTracksFromQueue(trackIds: Set<Long>) {}
 
     /**

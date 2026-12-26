@@ -94,6 +94,7 @@ data class AppPreferences(
     val showMiniPlayerTotalDuration: Boolean = false,
     val defaultArtworkUri: String? = null,
     val defaultArtworkVersion: Long = 0L,
+    val batteryOptimizationPromptDismissed: Boolean = false,
 ) {
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
@@ -167,6 +168,7 @@ class AppPreferencesStore @Inject constructor(
                 showMiniPlayerTotalDuration = prefs[KEY_MINI_PLAYER_SHOW_TOTAL_DURATION] ?: false,
                 defaultArtworkUri = prefs[KEY_DEFAULT_ARTWORK_URI]?.trim()?.takeIf { it.isNotEmpty() },
                 defaultArtworkVersion = (prefs[KEY_DEFAULT_ARTWORK_VERSION] ?: 0L).coerceAtLeast(0L),
+                batteryOptimizationPromptDismissed = prefs[KEY_BATTERY_OPT_PROMPT_DISMISSED] ?: false,
             )
         }
         .flowOn(ioDispatcher)
@@ -186,6 +188,12 @@ class AppPreferencesStore @Inject constructor(
     suspend fun setOnboardingPermissionsCompleted(completed: Boolean): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_ONBOARDING_PERMISSIONS_COMPLETED] = completed
+        }
+    }
+
+    suspend fun setBatteryOptimizationPromptDismissed(dismissed: Boolean): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_BATTERY_OPT_PROMPT_DISMISSED] = dismissed
         }
     }
 
@@ -373,5 +381,6 @@ class AppPreferencesStore @Inject constructor(
         val KEY_MINI_PLAYER_SHOW_TOTAL_DURATION = booleanPreferencesKey("mini_player_show_total_duration")
         val KEY_DEFAULT_ARTWORK_URI = stringPreferencesKey("default_artwork_uri")
         val KEY_DEFAULT_ARTWORK_VERSION = longPreferencesKey("default_artwork_version")
+        val KEY_BATTERY_OPT_PROMPT_DISMISSED = booleanPreferencesKey("battery_opt_prompt_dismissed")
     }
 }

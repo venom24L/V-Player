@@ -532,4 +532,193 @@ object QueueOrderOperations {
         )
         return orderIndices.map { realIndex -> IndexedValue(realIndex, queue[realIndex]) }
     }
+
+    /**
+     * UI helper returning `IndexedValue(realQueueIndex, track)` in the **unrotated** effective
+     * playback order so previously played tracks appear above the current track (history),
+     * followed by the active track, followed by upcoming tracks.
+     */
+    fun buildDisplayOrderWithHistory(
+        queue: List<MediaTrack>,
+        currentTrackId: Long?,
+        isShuffleEnabled: Boolean,
+        shuffleOrder: List<Int>,
+    ): List<IndexedValue<MediaTrack>> {
+        if (queue.isEmpty()) return emptyList()
+        val currentRealIndex = currentTrackId?.let { id ->
+            queue.indexOfFirst { it.id == id }
+        } ?: -1
+        val orderIndices = buildEffectiveQueueIndices(
+            size = queue.size,
+            currentIndex = currentRealIndex,
+            isShuffleEnabled = isShuffleEnabled,
+            shuffleOrder = shuffleOrder.toIntArray(),
+            rotateFromCurrent = false,
+        )
+        return orderIndices.map { realIndex -> IndexedValue(realIndex, queue[realIndex]) }
+    }
+
+    /**
+     * Computes a guaranteed non-negative `(firstVisibleItemIndex, firstVisibleItemScrollOffset)`
+     * pair that positions [activeDisplayIndex] at the vertical center of a list viewport.
+     */
+    fun computeCenteredScrollPosition(
+        activeDisplayIndex: Int,
+        viewportHeightPx: Int,
+        itemHeightPx: Int,
+        extraHeightBeforeActivePx: Int = 0,
+    ): Pair<Int, Int> {
+        if (activeDisplayIndex <= 0) return 0 to 0
+        if (viewportHeightPx <= 0 || itemHeightPx <= 0) return activeDisplayIndex to 0
+
+        val desiredTopPx = ((viewportHeightPx - itemHeightPx) / 2f).coerceAtLeast(0f)
+        val extra = extraHeightBeforeActivePx.coerceAtLeast(0)
+        val activeTopFromStartPx = activeDisplayIndex * itemHeightPx + extra
+        val desiredScrollPx = (activeTopFromStartPx - desiredTopPx).coerceAtLeast(0f)
+        if (desiredScrollPx <= 0f) return 0 to 0
+
+        val firstItemTotalHeight = itemHeightPx + extra
+        return if (desiredScrollPx < firstItemTotalHeight) {
+            0 to desiredScrollPx.toInt().coerceAtLeast(0)
+        } else {
+            val afterFirst = desiredScrollPx - firstItemTotalHeight
+            val additionalItems = (afterFirst / itemHeightPx).toInt()
+            val index = (1 + additionalItems).coerceAtMost(activeDisplayIndex)
+            val offset = (afterFirst - additionalItems * itemHeightPx).toInt().coerceAtLeast(0)
+            index to offset
+        }
+    }
+
+    /**
+     * Generates stable, collision-free keys for a `LazyColumn` of queue tracks.
+     * Unique track IDs keep the exact same key (`"<id>#0"`) across sequential drags so
+     * Compose does not dispose the dragged row and cancel the active pointer gesture.
+     * Repeated track IDs receive distinct occurrence suffixes (`#0`, `#1`, ...).
+     */
+    fun buildStableDragKeys(tracks: List<MediaTrack>): List<String> {
+        if (tracks.isEmpty()) return emptyList()
+        val seenCounts = HashMap<Long, Int>(tracks.size)
+        return tracks.map { track ->
+            val occurrence = seenCounts[track.id] ?: 0
+            seenCounts[track.id] = occurrence + 1
+            "${track.id}#$occurrence"
+        }
+    }
+
+    /**
+     * Computes the per-frame auto-scroll delta (px) while dragging a queue item near the top or
+     * bottom edge of the viewport. Returns negative values to scroll up, positive to scroll down,
+     * and `0f` when inside the neutral middle band or unable to scroll in that direction.
+     */
+    fun computeDragAutoScrollDelta(
+        pointerY: Float,
+        viewportTopY: Float,
+        viewportBottomY: Float,
+        edgeZonePx: Float,
+        maxStepPx: Float,
+        canScrollBackward: Boolean,
+        canScrollForward: Boolean,
+    ): Float {
+        if (edgeZonePx <= 0f || maxStepPx <= 0f || viewportBottomY <= viewportTopY) return 0f
+        val topThreshold = viewportTopY + edgeZonePx
+        val bottomThreshold = viewportBottomY - edgeZonePx
+        return when {
+            pointerY < topThreshold && canScrollBackward -> {
+                val intensity = ((topThreshold - pointerY) / edgeZonePx).coerceIn(0f, 1f)
+                -maxStepPx * intensity
+            }
+            pointerY > bottomThreshold && canScrollForward -> {
+                val intensity = ((pointerY - bottomThreshold) / edgeZonePx).coerceIn(0f, 1f)
+                maxStepPx * intensity
+            }
+            else -> 0f
+        }
+    }
+
+    /**
+     * Resolves the post-removal index (in the shortened list of size `size - 1`) that should
+     * become active when removing [removeIndex] from a queue of [size] items.
+     *
+     * When [removeIndex] is the currently playing item, this advances to the NEXT track in the
+     * effective playback order (wrapping around if needed) so shuffle and sequential queues both
+     * play the exact expected next song. Returns `-1` when removing the last remaining item.
+     */
+    fun resolveNextActiveAfterRemoval(
+        size: Int,
+        currentIndex: Int,
+        isShuffleEnabled: Boolean,
+        shuffleOrder: IntArray,
+        removeIndex: Int,
+    ): Int {
+        if (size <= 1 || removeIndex !in 0 until size) {
+            return if (size <= 1) -1 else currentIndex.coerceIn(0, size - 1)
+        }
+        val newSize = size - 1
+        if (currentIndex !in 0 until size) return 0
+        if (removeIndex != currentIndex) {
+            return if (removeIndex < currentIndex) currentIndex - 1 else currentIndex
+        }
+        val effectiveOldOrder = if (isShuffleEnabled && isPermutation(shuffleOrder, size)) {
+            shuffleOrder
+        } else {
+            IntArray(size) { it }
+        }
+        val activeEffPos = effectiveOldOrder.indexOf(currentIndex).coerceAtLeast(0)
+        val nextOldIndex = effectiveOldOrder[(activeEffPos + 1) % size]
+        val mapped = if (nextOldIndex > removeIndex) nextOldIndex - 1 else nextOldIndex
+        return mapped.coerceIn(0, newSize - 1)
+    }
+
+    /**
+     * Restores a previously removed queue item back to its exact original raw position
+     * [rawIndex] and (when [isShuffleEnabled] is `true`) its exact original shuffle position
+     * [shuffleDisplayPos] without disturbing the currently playing track or relative order of
+     * any other item.
+     */
+    fun <T> restoreItemAtPosition(
+        items: List<T>,
+        currentIndex: Int,
+        isShuffleEnabled: Boolean,
+        shuffleOrder: IntArray,
+        item: T,
+        rawIndex: Int,
+        shuffleDisplayPos: Int,
+    ): QueueOrderState<T> {
+        val insertRawIndex = rawIndex.coerceIn(0, items.size)
+        val newItems = items.toMutableList().apply { add(insertRawIndex, item) }
+        val newCurrentIndex = when {
+            items.isEmpty() -> insertRawIndex
+            currentIndex < 0 -> insertRawIndex
+            insertRawIndex <= currentIndex -> (currentIndex + 1).coerceAtMost(newItems.lastIndex)
+            else -> currentIndex.coerceAtMost(newItems.lastIndex)
+        }
+        if (!isShuffleEnabled) {
+            return QueueOrderState(
+                items = newItems,
+                shuffleOrder = IntArray(0),
+                currentIndex = newCurrentIndex,
+            )
+        }
+        val shiftedOrder = if (items.isEmpty()) {
+            ArrayList<Int>(1)
+        } else {
+            val baseOrder = normalizedShuffleOrder(items.size, shuffleOrder)
+            ArrayList<Int>(newItems.size).apply {
+                for (oldIdx in baseOrder) {
+                    add(if (oldIdx >= insertRawIndex) oldIdx + 1 else oldIdx)
+                }
+            }
+        }
+        val insertShufflePos = if (shuffleDisplayPos >= 0) {
+            shuffleDisplayPos.coerceIn(0, shiftedOrder.size)
+        } else {
+            insertRawIndex.coerceIn(0, shiftedOrder.size)
+        }
+        shiftedOrder.add(insertShufflePos, insertRawIndex)
+        return QueueOrderState(
+            items = newItems,
+            shuffleOrder = shiftedOrder.toIntArray(),
+            currentIndex = newCurrentIndex,
+        )
+    }
 }

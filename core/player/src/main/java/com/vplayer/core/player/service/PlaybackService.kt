@@ -34,6 +34,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.vplayer.core.player.R as PlayerR
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.logging.AppErrorLog
@@ -152,6 +153,8 @@ class PlaybackService : MediaSessionService() {
     private var lastShuffleTrackId: Long? = null
     private var activeShuffleOrder: IntArray = IntArray(0)
     private var lastQueueSignature: List<Long> = emptyList()
+    private var lastRequestedPlaybackSource: PlaybackSource? = null
+    private var pendingRestoredShuffleOrder: IntArray? = null
 
     @Volatile
     private var currentSeekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS
@@ -176,6 +179,7 @@ class PlaybackService : MediaSessionService() {
         val exoPlayer = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setPauseAtEndOfMediaItems(!trackRepeatController.shouldRepeatCurrentTrack)
             .setSeekBackIncrementMs(currentSeekIntervalSeconds * 1_000L)
             .setSeekForwardIncrementMs(currentSeekIntervalSeconds * 1_000L)
@@ -494,6 +498,7 @@ class PlaybackService : MediaSessionService() {
                     mediaType = sessionSnapshot.mediaType,
                     positionMs = effectivePosMs,
                     queueTrackIds = sessionSnapshot.queueTrackIds,
+                    shuffleOrder = sessionSnapshot.shuffleOrder,
                 )
             }
         } else {
@@ -686,6 +691,7 @@ class PlaybackService : MediaSessionService() {
                 )
             } else {
                 shuffleJob?.cancel()
+                pendingRestoredShuffleOrder = null
                 activeShuffleOrder = IntArray(0)
                 publishShuffleOrderToSession(IntArray(0))
             }
@@ -815,25 +821,48 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
-            // Recompute SmartShuffle only for genuinely new playlists or cycle wraps (never in-place edits).
+            // Recompute SmartShuffle only when selecting from library/new playlist or pressing shuffle.
+            // Never reorder on next/previous, natural cycle wraps, queue taps, or in-place edits.
             val exo = exoPlayerInstance
-            val isNaturalAutoAdvance = isDelayedAuto || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
             if (exo != null && exo.shuffleModeEnabled && !isMutatingQueueInPlace) {
-                val wrappedCycle = isNaturalAutoAdvance &&
-                    previousTrackId != null &&
-                    previousTrackId == lastShuffleTrackId
                 if (!isDelayedAuto && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
-                    scheduleSmartShuffle(
-                        exoPlayer = exo,
-                        currentTrackId = newTrackId,
-                        lastPlayedInPreviousCycleId = lastShuffleTrackId,
-                    )
-                } else if (wrappedCycle) {
-                    scheduleSmartShuffle(
-                        exoPlayer = exo,
-                        currentTrackId = newTrackId,
-                        lastPlayedInPreviousCycleId = previousTrackId,
-                    )
+                    val queueIds = snapshotMediaIds(exo)
+                    val hasValidExistingOrder =
+                        activeShuffleOrder.size == queueIds.size &&
+                            QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
+                    val requestedSource = lastRequestedPlaybackSource
+                    lastRequestedPlaybackSource = null
+                    val restoredOrder = pendingRestoredShuffleOrder
+                    pendingRestoredShuffleOrder = null
+                    val isRestoreOrQueueSource =
+                        requestedSource == PlaybackSource.QUEUE || requestedSource == PlaybackSource.RESTORE
+                    val preserveExistingOrder = hasValidExistingOrder &&
+                        queueIds == lastQueueSignature &&
+                        isRestoreOrQueueSource
+                    val canApplyRestoredOrder = isRestoreOrQueueSource &&
+                        restoredOrder != null &&
+                        restoredOrder.size == queueIds.size &&
+                        QueueOrderOperations.isPermutation(restoredOrder, queueIds.size)
+                    when {
+                        preserveExistingOrder -> Unit
+                        canApplyRestoredOrder -> {
+                            val appliedOrder = restoredOrder.copyOf()
+                            exo.setShuffleOrder(
+                                ShuffleOrder.DefaultShuffleOrder(appliedOrder, Random.nextLong()),
+                            )
+                            activeShuffleOrder = appliedOrder
+                            lastQueueSignature = queueIds
+                            lastShuffleTrackId = appliedOrder.lastOrNull()?.let { queueIds.getOrNull(it) }
+                            publishShuffleOrderToSession(appliedOrder)
+                        }
+                        else -> {
+                            scheduleSmartShuffle(
+                                exoPlayer = exo,
+                                currentTrackId = newTrackId,
+                                lastPlayedInPreviousCycleId = lastShuffleTrackId,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -924,17 +953,6 @@ class PlaybackService : MediaSessionService() {
                 exo.seekTo(nextIndex, 0L)
                 if (exo.playbackState == Player.STATE_IDLE) {
                     exo.prepare()
-                }
-                if (exo.shuffleModeEnabled &&
-                    !isMutatingQueueInPlace &&
-                    finishedTrackId != null &&
-                    finishedTrackId == lastShuffleTrackId
-                ) {
-                    scheduleSmartShuffle(
-                        exoPlayer = exo,
-                        currentTrackId = finishedTrackId,
-                        lastPlayedInPreviousCycleId = finishedTrackId,
-                    )
                 }
                 lastKnownPositionMs = 0L
                 countedPlayForTrackId = null
@@ -1126,6 +1144,7 @@ class PlaybackService : MediaSessionService() {
             activeShuffleOrder = computedOrder
             lastShuffleTrackId = snapshotIds.getOrNull(computedOrder.last())
             publishShuffleOrderToSession(computedOrder)
+            persistQueueOrderAsync(currentExo)
         }
     }
 
@@ -1263,6 +1282,14 @@ class PlaybackService : MediaSessionService() {
             mediaType = resolveMediaType(player) ?: MediaType.AUDIO,
             positionMs = posMs,
             queueTrackIds = queueIds,
+            shuffleOrder = if (player.shuffleModeEnabled &&
+                activeShuffleOrder.size == queueIds.size &&
+                QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
+            ) {
+                activeShuffleOrder.toList()
+            } else {
+                emptyList()
+            },
         )
     }
 
@@ -1300,6 +1327,7 @@ class PlaybackService : MediaSessionService() {
                     mediaType = snapshot.mediaType,
                     positionMs = effectivePosMs,
                     queueTrackIds = snapshot.queueTrackIds,
+                    shuffleOrder = snapshot.shuffleOrder,
                 )
             }
         }
@@ -1309,9 +1337,22 @@ class PlaybackService : MediaSessionService() {
         if (!this::playbackSessionStore.isInitialized) return
         val queueIds = snapshotMediaIds(player).filter { it >= 0L }
         val activeId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: activeTrackId
+        val shuffleToPersist = if (
+            player.shuffleModeEnabled &&
+            activeShuffleOrder.size == queueIds.size &&
+            QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
+        ) {
+            activeShuffleOrder.toList()
+        } else {
+            emptyList()
+        }
         serviceScope.launch(ioDispatcher) {
             runCatching {
-                playbackSessionStore.updateQueue(queueTrackIds = queueIds, activeTrackId = activeId)
+                playbackSessionStore.updateQueue(
+                    queueTrackIds = queueIds,
+                    activeTrackId = activeId,
+                    shuffleOrder = shuffleToPersist,
+                )
             }
         }
     }
@@ -1551,6 +1592,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_RESHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_PLAY_NEXT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_REMOVE_QUEUE_ITEM, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_RESTORE_QUEUE_ITEM, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_REMOVE_TRACKS_BY_ID, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_MOVE_QUEUE_ITEM, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_REGISTER_PLAYBACK_SOURCE, Bundle.EMPTY))
@@ -1749,6 +1791,74 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        @OptIn(UnstableApi::class)
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            serviceScope.launch {
+                try {
+                    val result = withContext(ioDispatcher) {
+                        val snapshot = if (this@PlaybackService::playbackSessionStore.isInitialized) {
+                            runCatching { playbackSessionStore.getSnapshot() }.getOrNull()
+                        } else {
+                            null
+                        } ?: return@withContext null
+                        val fallback = snapshot.toFallbackMediaTrack() ?: return@withContext null
+                        val idsToLoad = if (snapshot.queueTrackIds.isNotEmpty()) {
+                            if (fallback.id in snapshot.queueTrackIds) snapshot.queueTrackIds
+                            else listOf(fallback.id) + snapshot.queueTrackIds
+                        } else {
+                            listOf(fallback.id)
+                        }
+                        val dbTracks = if (this@PlaybackService::mediaLibraryRepository.isInitialized) {
+                            runCatching { mediaLibraryRepository.getTracksByIds(idsToLoad) }
+                                .getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                        val queueTracks = if (dbTracks.isNotEmpty()) {
+                            if (dbTracks.any { it.id == fallback.id }) dbTracks else listOf(fallback) + dbTracks
+                        } else {
+                            listOf(fallback)
+                        }
+                        val startIndex = queueTracks.indexOfFirst { it.id == fallback.id }.coerceAtLeast(0)
+                        val startPosMs = snapshot.resolveRestoredPositionMs()
+                        Triple(queueTracks, startIndex to startPosMs, snapshot.shuffleOrder)
+                    }
+                    if (result == null) {
+                        future.setException(IllegalStateException("No saved playback session to resume"))
+                        return@launch
+                    }
+                    val (queueTracks, startPair, savedShuffleOrder) = result
+                    val (startIndex, startPosMs) = startPair
+                    val items = queueTracks.map { it.toServiceMediaItem() }
+                    pendingRestoredShuffleOrder = if (
+                        savedShuffleOrder.size == items.size &&
+                        QueueOrderOperations.isPermutation(savedShuffleOrder.toIntArray(), items.size)
+                    ) {
+                        savedShuffleOrder.toIntArray()
+                    } else {
+                        null
+                    }
+                    AppErrorLog.info(
+                        tag = "PlaybackService.onPlaybackResumption",
+                        message = "Resuming saved session: items=${items.size} startIndex=$startIndex posMs=$startPosMs",
+                    )
+                    future.set(MediaSession.MediaItemsWithStartPosition(items, startIndex, startPosMs))
+                } catch (t: Throwable) {
+                    AppErrorLog.record(
+                        tag = "PlaybackService.onPlaybackResumption",
+                        message = "Failed restoring saved playback session",
+                        throwable = t,
+                    )
+                    future.setException(t)
+                }
+            }
+            return future
+        }
+
         override fun onCustomCommand(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1851,6 +1961,18 @@ class PlaybackService : MediaSessionService() {
                         val source = runCatching {
                             if (rawSource != null) PlaybackSource.valueOf(rawSource) else PlaybackSource.UNKNOWN
                         }.getOrDefault(PlaybackSource.UNKNOWN)
+                        lastRequestedPlaybackSource = source
+                        val requestedOrder = args.getIntArray(EXTRA_SHUFFLE_ORDER)
+                        pendingRestoredShuffleOrder = if (
+                            (source == PlaybackSource.RESTORE || source == PlaybackSource.QUEUE) &&
+                            requestedOrder != null &&
+                            requestedOrder.isNotEmpty() &&
+                            QueueOrderOperations.isPermutation(requestedOrder, requestedOrder.size)
+                        ) {
+                            requestedOrder.copyOf()
+                        } else {
+                            null
+                        }
                         if (trackId >= 0L) {
                             manualPlayCountTracker.onPlayRequested(trackId, source)
                         } else {
@@ -1870,6 +1992,7 @@ class PlaybackService : MediaSessionService() {
                     }
 
                     COMMAND_RESHUFFLE -> {
+                        pendingRestoredShuffleOrder = null
                         val wasAlreadyShuffled = player.shuffleModeEnabled
                         serviceScope.launch(ioDispatcher) {
                             runCatching { appPreferencesStore.setShuffleEnabled(true) }
@@ -1909,6 +2032,15 @@ class PlaybackService : MediaSessionService() {
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
+                    COMMAND_RESTORE_QUEUE_ITEM -> {
+                        val exo = exoPlayerInstance
+                        if (exo != null) {
+                            applyRestoreQueueItemCommand(exo, args)
+                            persistQueueOrderAsync(exo)
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
                     COMMAND_REMOVE_TRACKS_BY_ID -> {
                         val exo = exoPlayerInstance
                         val rawIds = args.getLongArray(EXTRA_REMOVE_TRACK_IDS)
@@ -1924,7 +2056,14 @@ class PlaybackService : MediaSessionService() {
                             val fromPos = args.getInt(EXTRA_MOVE_FROM, -1)
                             val toPos = args.getInt(EXTRA_MOVE_TO, -1)
                             val rotateFromCurrent = args.getBoolean(EXTRA_ROTATE_FROM_CURRENT, false)
-                            applyMoveQueueItemCommand(exo, fromPos, toPos, rotateFromCurrent)
+                            val requestedShuffleOrder = args.getIntArray(EXTRA_SHUFFLE_ORDER)
+                            applyMoveQueueItemCommand(
+                                exo = exo,
+                                fromPos = fromPos,
+                                toPos = toPos,
+                                rotateFromCurrent = rotateFromCurrent,
+                                requestedShuffleOrder = requestedShuffleOrder,
+                            )
                             persistQueueOrderAsync(exo)
                         }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -2273,6 +2412,15 @@ class PlaybackService : MediaSessionService() {
 
         val isShuffled = exo.shuffleModeEnabled
         val currentIdx = exo.currentMediaItemIndex
+        val removedActive = removeIndex == currentIdx
+        val wasPlaying = exo.isPlaying || exo.playWhenReady
+        val nextActiveIndex = QueueOrderOperations.resolveNextActiveAfterRemoval(
+            size = count,
+            currentIndex = currentIdx,
+            isShuffleEnabled = isShuffled,
+            shuffleOrder = activeShuffleOrder,
+            removeIndex = removeIndex,
+        )
         val placeholderItems = List(count) { it }
         val mutated = QueueOrderOperations.removeAtQueueIndex(
             items = placeholderItems,
@@ -2285,6 +2433,9 @@ class PlaybackService : MediaSessionService() {
         shuffleJob?.cancel()
         isMutatingQueueInPlace = true
         try {
+            if (removedActive) {
+                cancelAutoTransitionGap(clearBoundary = true)
+            }
             exo.removeMediaItem(removeIndex)
             val newIds = snapshotMediaIds(exo)
             lastQueueSignature = newIds
@@ -2297,6 +2448,96 @@ class PlaybackService : MediaSessionService() {
             } else {
                 activeShuffleOrder = IntArray(0)
                 publishShuffleOrderToSession(IntArray(0))
+            }
+            if (removedActive) {
+                if (newIds.isNotEmpty() && nextActiveIndex in newIds.indices) {
+                    resetTrackRepeatAndSync(exo)
+                    if (exo.currentMediaItemIndex != nextActiveIndex) {
+                        exo.seekToDefaultPosition(nextActiveIndex)
+                    }
+                    if (wasPlaying) {
+                        if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) {
+                            exo.prepare()
+                        }
+                        exo.playWhenReady = true
+                        exo.play()
+                    }
+                } else {
+                    activeTrackId = null
+                    lastKnownPositionMs = 0L
+                }
+            }
+        } finally {
+            isMutatingQueueInPlace = false
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun applyRestoreQueueItemCommand(exo: ExoPlayer, args: Bundle) {
+        val id = args.getLong(EXTRA_TRACK_ID, -1L)
+        val contentUri = args.getString(EXTRA_CONTENT_URI).orEmpty()
+        if (id < 0L || contentUri.isBlank()) return
+        val uri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return
+        val extras = Bundle().apply {
+            putLong(EXTRA_TRACK_ID, id)
+            putString(EXTRA_CONTENT_URI, contentUri)
+            putLong(EXTRA_DATE_MODIFIED_SEC, args.getLong(EXTRA_DATE_MODIFIED_SEC, 0L))
+            putString(EXTRA_MEDIA_TYPE, args.getString(EXTRA_MEDIA_TYPE) ?: MediaType.AUDIO.name)
+        }
+        val safeArtUri = args.getString(EXTRA_ALBUM_ART_URI)
+            ?.takeIf { !it.startsWith("content://media/external/audio/albumart") }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(id.toString())
+            .setUri(uri)
+            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(args.getString(EXTRA_TRACK_TITLE).orEmpty())
+                    .setArtist(args.getString(EXTRA_TRACK_ARTIST).orEmpty())
+                    .setAlbumTitle(args.getString(EXTRA_TRACK_ALBUM).orEmpty())
+                    .setArtworkUri(safeArtUri)
+                    .setExtras(extras)
+                    .build(),
+            )
+            .build()
+
+        val oldCount = exo.mediaItemCount
+        val oldCurrentIdx = if (oldCount > 0) exo.currentMediaItemIndex else -1
+        val rawIndex = args.getInt(EXTRA_RESTORE_RAW_INDEX, oldCount).coerceIn(0, oldCount)
+        val shuffleDisplayPos = args.getInt(EXTRA_RESTORE_SHUFFLE_POS, -1)
+        val isShuffled = exo.shuffleModeEnabled
+
+        shuffleJob?.cancel()
+        isMutatingQueueInPlace = true
+        try {
+            val restoredOrderState = QueueOrderOperations.restoreItemAtPosition(
+                items = List(oldCount) { it },
+                currentIndex = oldCurrentIdx,
+                isShuffleEnabled = isShuffled,
+                shuffleOrder = activeShuffleOrder,
+                item = -1,
+                rawIndex = rawIndex,
+                shuffleDisplayPos = shuffleDisplayPos,
+            )
+            exo.addMediaItem(rawIndex, mediaItem)
+            val newIds = snapshotMediaIds(exo)
+            lastQueueSignature = newIds
+            if (isShuffled) {
+                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(
+                    newIds.size,
+                    restoredOrderState.shuffleOrder,
+                )
+                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
+                activeShuffleOrder = finalOrder
+                lastShuffleTrackId = finalOrder.lastOrNull()?.let { newIds.getOrNull(it) }
+                publishShuffleOrderToSession(finalOrder)
+            } else {
+                activeShuffleOrder = IntArray(0)
+                publishShuffleOrderToSession(IntArray(0))
+            }
+            if (oldCount == 0 && exo.playbackState == Player.STATE_IDLE) {
+                exo.prepare()
             }
         } finally {
             isMutatingQueueInPlace = false
@@ -2395,6 +2636,7 @@ class PlaybackService : MediaSessionService() {
         fromPos: Int,
         toPos: Int,
         rotateFromCurrent: Boolean,
+        requestedShuffleOrder: IntArray? = null,
     ) {
         val count = exo.mediaItemCount
         if (count <= 1 || fromPos == toPos || fromPos !in 0 until count || toPos !in 0 until count) return
@@ -2419,16 +2661,25 @@ class PlaybackService : MediaSessionService() {
                 activeShuffleOrder = IntArray(0)
                 publishShuffleOrderToSession(IntArray(0))
             } else {
-                val mutated = QueueOrderOperations.moveInEffectiveOrder(
-                    items = List(count) { it },
-                    currentIndex = currentIdx,
-                    isShuffleEnabled = true,
-                    shuffleOrder = activeShuffleOrder,
-                    fromDisplayPos = fromPos,
-                    toDisplayPos = toPos,
-                    rotateFromCurrent = rotateFromCurrent,
-                )
-                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(count, mutated.shuffleOrder)
+                val hasValidServiceOrder = activeShuffleOrder.size == count &&
+                    QueueOrderOperations.isPermutation(activeShuffleOrder, count)
+                val hasValidClientOrder = requestedShuffleOrder != null &&
+                    requestedShuffleOrder.size == count &&
+                    QueueOrderOperations.isPermutation(requestedShuffleOrder, count)
+                val finalOrder = if (!hasValidServiceOrder && hasValidClientOrder) {
+                    requestedShuffleOrder.copyOf()
+                } else {
+                    val mutated = QueueOrderOperations.moveInEffectiveOrder(
+                        items = List(count) { it },
+                        currentIndex = currentIdx,
+                        isShuffleEnabled = true,
+                        shuffleOrder = activeShuffleOrder,
+                        fromDisplayPos = fromPos,
+                        toDisplayPos = toPos,
+                        rotateFromCurrent = rotateFromCurrent,
+                    )
+                    QueueOrderOperations.normalizedShuffleOrder(count, mutated.shuffleOrder)
+                }
                 exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
                 activeShuffleOrder = finalOrder
                 lastShuffleTrackId = finalOrder.lastOrNull()?.let { snapshotMediaIds(exo).getOrNull(it) }
@@ -2573,6 +2824,8 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_REPEAT_COUNT: String = "com.vplayer.extra.REPEAT_COUNT"
         const val EXTRA_SHUFFLE_ORDER: String = "com.vplayer.extra.SHUFFLE_ORDER"
         const val EXTRA_REMOVE_INDEX: String = "com.vplayer.extra.REMOVE_INDEX"
+        const val EXTRA_RESTORE_RAW_INDEX: String = "com.vplayer.extra.RESTORE_RAW_INDEX"
+        const val EXTRA_RESTORE_SHUFFLE_POS: String = "com.vplayer.extra.RESTORE_SHUFFLE_POS"
         const val EXTRA_REMOVE_TRACK_IDS: String = "com.vplayer.extra.REMOVE_TRACK_IDS"
         const val EXTRA_MOVE_FROM: String = "com.vplayer.extra.MOVE_FROM"
         const val EXTRA_MOVE_TO: String = "com.vplayer.extra.MOVE_TO"
@@ -2597,6 +2850,7 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_RESHUFFLE: String = "com.vplayer.command.RESHUFFLE"
         const val COMMAND_PLAY_NEXT: String = "com.vplayer.command.PLAY_NEXT"
         const val COMMAND_REMOVE_QUEUE_ITEM: String = "com.vplayer.command.REMOVE_QUEUE_ITEM"
+        const val COMMAND_RESTORE_QUEUE_ITEM: String = "com.vplayer.command.RESTORE_QUEUE_ITEM"
         const val COMMAND_REMOVE_TRACKS_BY_ID: String = "com.vplayer.command.REMOVE_TRACKS_BY_ID"
         const val COMMAND_MOVE_QUEUE_ITEM: String = "com.vplayer.command.MOVE_QUEUE_ITEM"
         const val COMMAND_REGISTER_PLAYBACK_SOURCE: String = "com.vplayer.command.REGISTER_PLAYBACK_SOURCE"
