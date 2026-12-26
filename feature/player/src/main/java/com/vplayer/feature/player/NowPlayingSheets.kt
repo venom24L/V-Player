@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
@@ -496,6 +499,21 @@ fun QueueBottomSheet(
     var draggingIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
+    val currentIndex = remember(queue, currentTrackId) {
+        currentTrackId?.let { id -> queue.indexOfFirst { it.id == id } } ?: -1
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0),
+    )
+    LaunchedEffect(currentIndex) {
+        if (currentIndex >= 0 && !listState.isScrollInProgress && draggingIndex == null) {
+            listState.scrollToItem(currentIndex)
+        }
+    }
+
+    val latestQueueSize by rememberUpdatedState(queue.size)
+    val latestOnMoveItem by rememberUpdatedState(onMoveItem)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -553,16 +571,37 @@ fun QueueBottomSheet(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("queue_lazy_column"),
                 ) {
                     itemsIndexed(
                         items = queue,
-                        key = { _, track -> track.id },
+                        key = { index, track -> "${track.id}#$index" },
+                        contentType = { _, _ -> "queue_item" },
                     ) { index, track ->
-                        val isActive = track.id == currentTrackId
+                        val entryKey = "${track.id}#$index"
+                        val isActive = currentIndex >= 0 && index == currentIndex
                         val isDragging = draggingIndex == index
+                        val latestIndex by rememberUpdatedState(index)
+                        val resolvedArtUri = remember(
+                            track.id,
+                            track.dateModifiedSec,
+                            track.contentUri,
+                            track.albumArtUri,
+                            track.coverPath,
+                            track.mediaType,
+                        ) {
+                            EmbeddedTrackArtwork.resolveArtUri(
+                                trackId = track.id,
+                                dateModifiedSec = track.dateModifiedSec,
+                                contentUri = track.contentUri,
+                                albumArtUri = track.albumArtUri,
+                                coverPath = track.coverPath,
+                                isAudio = track.mediaType == MediaType.AUDIO,
+                            )
+                        }
 
                         Row(
                             modifier = Modifier
@@ -588,10 +627,10 @@ fun QueueBottomSheet(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .pointerInput(track.id, queue.size) {
+                                    .pointerInput(entryKey) {
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
-                                                draggingIndex = index
+                                                draggingIndex = latestIndex
                                                 dragOffsetY = 0f
                                             },
                                             onDragEnd = {
@@ -606,12 +645,12 @@ fun QueueBottomSheet(
                                                 change.consume()
                                                 dragOffsetY += dragAmount.y
                                                 val current = draggingIndex ?: return@detectDragGesturesAfterLongPress
-                                                if (dragOffsetY > itemStepPx && current < queue.lastIndex) {
-                                                    onMoveItem(current, current + 1)
+                                                if (dragOffsetY > itemStepPx && current < latestQueueSize - 1) {
+                                                    latestOnMoveItem(current, current + 1)
                                                     draggingIndex = current + 1
                                                     dragOffsetY -= itemStepPx
                                                 } else if (dragOffsetY < -itemStepPx && current > 0) {
-                                                    onMoveItem(current, current - 1)
+                                                    latestOnMoveItem(current, current - 1)
                                                     draggingIndex = current - 1
                                                     dragOffsetY += itemStepPx
                                                 }
@@ -632,6 +671,15 @@ fun QueueBottomSheet(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
+
+                            QueueTrackThumbnail(
+                                artUri = resolvedArtUri,
+                                contentDescription = null,
+                                size = 48.dp,
+                                modifier = Modifier.testTag("queue_art_$index"),
+                            )
+
+                            Spacer(modifier = Modifier.width(10.dp))
 
                             Column(
                                 modifier = Modifier.weight(1f),

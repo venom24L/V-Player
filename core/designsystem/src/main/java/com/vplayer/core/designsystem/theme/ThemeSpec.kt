@@ -316,11 +316,11 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
     val onBackgroundVariant = accessibleVariantInk(background, onBackground, minContrast = 4.6f)
     val onSurfaceVariant = accessibleVariantInk(surface, onSurface, minContrast = 4.6f)
 
-    // Ensure outline, dot grid, and muted captions adapt smoothly to both dark and light extremes.
-    val outline = blendColors(surface, onSurface, if (isLightSurface) 0.22f else 0.18f)
-    val outlineSubtle = blendColors(surface, onSurface, if (isLightSurface) 0.12f else 0.11f)
-    val dotGrid = blendColors(background, onBackground, if (isLightBg) 0.16f else 0.15f)
-    val textMuted = blendColors(background, onBackground, 0.45f)
+    // Ensure outline, dot grid, and muted captions stay crisp across both dark and light themes.
+    val outline = blendColors(surface, onSurface, if (isLightSurface) 0.25f else 0.21f)
+    val outlineSubtle = blendColors(surface, onSurface, if (isLightSurface) 0.14f else 0.12f)
+    val dotGrid = blendColors(background, onBackground, if (isLightBg) 0.18f else 0.17f)
+    val textMuted = blendColors(background, onBackground, if (isLightBg) 0.54f else 0.52f)
 
     // Compute a readable accent variant for text labels placed directly on surface/background.
     val primaryOnSurface = if (contrastRatio(accent, surface) >= 3.0f) accent else onSurface

@@ -61,7 +61,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,14 +81,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.CrossfadePlayPauseIcon
 import com.vplayer.core.designsystem.components.DottedDivider
@@ -98,6 +106,7 @@ import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.pressScale
 import com.vplayer.core.player.engine.QueueOrderOperations
 import com.vplayer.core.player.engine.TrackRepeatController
 
@@ -140,6 +149,10 @@ fun QueueScreen(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var showRepeatCounter by remember { mutableStateOf(false) }
 
+    val currentRealIndex = remember(queue, currentTrack?.id) {
+        currentTrack?.id?.let { id -> queue.indexOfFirst { it.id == id } } ?: -1
+    }
+
     val displayEntries = remember(queue, currentTrack?.id, isShuffleEnabled, shuffleOrder) {
         QueueOrderOperations.buildDisplayOrderFromCurrent(
             queue = queue,
@@ -149,20 +162,28 @@ fun QueueScreen(
         )
     }
 
-    val listState = rememberLazyListState()
-    var lastFollowedTrackId by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(currentTrack?.id, displayEntries.firstOrNull()?.value?.id) {
+    val activeDisplayIndex = remember(displayEntries, currentRealIndex) {
+        if (currentRealIndex < 0) -1
+        else displayEntries.indexOfFirst { it.index == currentRealIndex }
+    }
+
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = activeDisplayIndex.coerceAtLeast(0),
+    )
+    var lastFollowedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentRealIndex, activeDisplayIndex, currentTrack?.id) {
         val activeId = currentTrack?.id ?: return@LaunchedEffect
-        val activeIndex = displayEntries.indexOfFirst { it.value.id == activeId }
-        if (activeIndex < 0 || lastFollowedTrackId == activeId) return@LaunchedEffect
-        if (!listState.isScrollInProgress) {
-            if (animationsEnabled && lastFollowedTrackId != null) {
-                listState.animateScrollToItem(activeIndex)
+        if (activeDisplayIndex < 0) return@LaunchedEffect
+        val followKey = "${activeId}#${currentRealIndex}"
+        if (lastFollowedKey == followKey) return@LaunchedEffect
+        if (!listState.isScrollInProgress && draggingIndex == null) {
+            if (animationsEnabled && lastFollowedKey != null) {
+                listState.animateScrollToItem(activeDisplayIndex)
             } else {
-                listState.scrollToItem(activeIndex)
+                listState.scrollToItem(activeDisplayIndex)
             }
         }
-        lastFollowedTrackId = activeId
+        lastFollowedKey = followKey
     }
 
     val latestQueueSize by rememberUpdatedState(displayEntries.size)
@@ -238,13 +259,42 @@ fun QueueScreen(
                 ) {
                     itemsIndexed(
                         items = displayEntries,
-                        key = { _, entry -> entry.value.id },
+                        key = { _, entry -> "${entry.value.id}#${entry.index}" },
                         contentType = { _, _ -> "queue_item" },
                     ) { index, entry ->
                         val realIndex = entry.index
                         val track = entry.value
-                        val isActive = track.id == currentTrack?.id
+                        val entryKey = "${track.id}#$realIndex"
+                        val isActive = currentRealIndex >= 0 && realIndex == currentRealIndex
                         val isDragging = draggingIndex == index
+                        val latestIndex by rememberUpdatedState(index)
+                        val effectiveArtUri = if (isActive && currentTrack != null) {
+                            currentTrack.albumArtUri
+                        } else {
+                            track.albumArtUri
+                        }
+                        val effectiveCoverPath = if (isActive && currentTrack != null) {
+                            currentTrack.coverPath
+                        } else {
+                            track.coverPath
+                        }
+                        val resolvedArtUri = remember(
+                            track.id,
+                            track.dateModifiedSec,
+                            track.contentUri,
+                            effectiveArtUri,
+                            effectiveCoverPath,
+                            track.mediaType,
+                        ) {
+                            EmbeddedTrackArtwork.resolveArtUri(
+                                trackId = track.id,
+                                dateModifiedSec = track.dateModifiedSec,
+                                contentUri = track.contentUri,
+                                albumArtUri = effectiveArtUri,
+                                coverPath = effectiveCoverPath,
+                                isAudio = track.mediaType == MediaType.AUDIO,
+                            )
+                        }
 
                         Row(
                             modifier = Modifier
@@ -279,10 +329,10 @@ fun QueueScreen(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .pointerInput(track.id) {
+                                    .pointerInput(entryKey) {
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
-                                                draggingIndex = index
+                                                draggingIndex = latestIndex
                                                 dragOffsetY = 0f
                                             },
                                             onDragEnd = {
@@ -325,6 +375,15 @@ fun QueueScreen(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
+
+                            QueueTrackThumbnail(
+                                artUri = resolvedArtUri,
+                                contentDescription = null,
+                                size = 48.dp,
+                                modifier = Modifier.testTag("queue_art_$index"),
+                            )
+
+                            Spacer(modifier = Modifier.width(10.dp))
 
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -436,12 +495,30 @@ private fun QueueNowPlayingBar(
     onTogglePlayPause: () -> Unit,
     onReturnToPlayer: () -> Unit,
 ) {
-    val context = LocalContext.current
     val returnCd = stringResource(DsR.string.queue_cd_return_to_player)
     val playPauseCd = stringResource(
         if (isPlaying) DsR.string.player_cd_pause else DsR.string.player_cd_play,
     )
     val title = currentTrack?.title ?: stringResource(DsR.string.np_no_track_title)
+    val resolvedArtUri = remember(
+        currentTrack?.id,
+        currentTrack?.dateModifiedSec,
+        currentTrack?.contentUri,
+        currentTrack?.albumArtUri,
+        currentTrack?.coverPath,
+        currentTrack?.mediaType,
+    ) {
+        currentTrack?.let { track ->
+            EmbeddedTrackArtwork.resolveArtUri(
+                trackId = track.id,
+                dateModifiedSec = track.dateModifiedSec,
+                contentUri = track.contentUri,
+                albumArtUri = track.albumArtUri,
+                coverPath = track.coverPath,
+                isAudio = track.mediaType == MediaType.AUDIO,
+            )
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -459,32 +536,12 @@ private fun QueueNowPlayingBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(MaterialTheme.shapes.small)
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.Center,
-        ) {
-            val artUri = currentTrack?.albumArtUri
-            var artLoaded by remember(artUri) { mutableStateOf(false) }
-            if (artUri.isNullOrBlank() || !artLoaded) {
-                VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
-            }
-            if (!artUri.isNullOrBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(artUri)
-                        .crossfade(false)
-                        .build(),
-                    contentDescription = currentTrack.title,
-                    contentScale = ContentScale.Crop,
-                    onSuccess = { artLoaded = true },
-                    onError = { artLoaded = false },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+        QueueTrackThumbnail(
+            artUri = resolvedArtUri,
+            contentDescription = currentTrack?.title,
+            size = 40.dp,
+            modifier = Modifier.testTag("queue_now_playing_art"),
+        )
 
         Text(
             text = title,
@@ -509,6 +566,83 @@ private fun QueueNowPlayingBar(
                 contentDescription = playPauseCd,
                 tint = MaterialTheme.colorScheme.onBackground,
                 iconSize = 24.dp,
+            )
+        }
+    }
+}
+
+/**
+ * Downsampled queue artwork thumbnail sized explicitly to its layout slot (`48.dp` matches
+ * `LibraryTrackItemRow` so Coil's memory cache entries are shared with zero extra decode/RAM).
+ * Guards `onSuccess`/`onError` against stale callbacks during fast scrolling in long queues.
+ */
+@Composable
+internal fun QueueTrackThumbnail(
+    artUri: String?,
+    contentDescription: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val targetPx = remember(size, density) {
+        with(density) { size.roundToPx().coerceAtLeast(32) }
+    }
+    val shape = MaterialTheme.shapes.small
+    val borderColor = MaterialTheme.colorScheme.outline
+    var imageLoaded by remember(artUri) { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface)
+            .drawWithCache {
+                val radiusPx = shape.topStart.toPx(this.size, this)
+                val radius = CornerRadius(radiusPx, radiusPx)
+                val stroke = Stroke(width = 1.dp.toPx())
+                onDrawBehind {
+                    drawRoundRect(
+                        color = borderColor,
+                        cornerRadius = radius,
+                        style = stroke,
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (artUri.isNullOrBlank() || !imageLoaded) {
+            VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
+        }
+        if (!artUri.isNullOrBlank()) {
+            val request = remember(artUri, targetPx) {
+                ImageRequest.Builder(context)
+                    .data(artUri)
+                    .size(targetPx, targetPx)
+                    .precision(Precision.INEXACT)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                onLoading = { imageLoaded = false },
+                onSuccess = { state ->
+                    if (state.result.request.data == artUri) {
+                        imageLoaded = true
+                    }
+                },
+                onError = { state ->
+                    if (state.result.request.data == artUri) {
+                        imageLoaded = false
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape),
             )
         }
     }
@@ -643,16 +777,18 @@ private fun RepeatStepButton(
     onClick: () -> Unit,
     testTag: String,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.background,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .size(48.dp)
+            .pressScale(interactionSource = interactionSource)
             .clip(CircleShape)
             .clickable(
                 role = Role.Button,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 onClick = onClick,
             )
@@ -768,16 +904,19 @@ private fun QueueModeSegment(
     )
     val contentColor = MaterialTheme.colorScheme.onBackground
 
+    val interactionSource = remember { MutableInteractionSource() }
+
     Surface(
         shape = MaterialTheme.shapes.small,
         color = containerColor,
         border = BorderStroke(width = if (isActive || isExpanded) 1.5.dp else 1.dp, color = borderColor),
         modifier = modifier
             .heightIn(min = 56.dp)
+            .pressScale(interactionSource = interactionSource)
             .clip(MaterialTheme.shapes.small)
             .clickable(
                 role = Role.Button,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 onClick = onClick,
             )

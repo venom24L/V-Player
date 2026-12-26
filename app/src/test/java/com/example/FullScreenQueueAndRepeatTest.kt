@@ -7,7 +7,9 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.LayoutDirection
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.player.model.PlayerUiState
@@ -343,5 +345,139 @@ class FullScreenQueueAndRepeatTest {
         composeRule.onNodeWithTag("np_shuffle_button").performClick()
         assertEquals(1, reshuffleCalls)
         assertEquals(0, setShuffleCalls)
+    }
+
+    @Test
+    fun `500 item queue with repeated tracks renders thumbnails and fast scrolls without duplicate key crash`() {
+        val uniquePool = (1L..50L).map { id ->
+            track(id, "Track $id").copy(
+                dateModifiedSec = 1_700_000_000L + id,
+                albumArtUri = if (id % 3L == 0L) {
+                    "content://media/external/audio/albumart/$id"
+                } else {
+                    EmbeddedTrackArtwork.buildUri(id, 1_700_000_000L + id, "content://media/external/audio/media/$id")
+                },
+            )
+        }
+        val repeatedQueue = List(500) { idx -> uniquePool[idx % uniquePool.size] }
+        val activeTrack = repeatedQueue[250]
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = repeatedQueue,
+                    currentTrack = activeTrack,
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Opens immediately at the current track (position 0 in rotated effective order) with its thumbnail
+        composeRule.onNodeWithTag("queue_now_playing_art", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_art_0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_now_playing_title", useUnmergedTree = true)
+            .assertTextEquals(activeTrack.title)
+
+        // Fast scroll to the end and back through all 500 items (with repeated track IDs)
+        composeRule.onNodeWithTag("queue_lazy_column").performScrollToIndex(499)
+        composeRule.onNodeWithTag("queue_item_499").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_art_499", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("queue_lazy_column").performScrollToIndex(250)
+        composeRule.onNodeWithTag("queue_art_250", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("queue_lazy_column").performScrollToIndex(0)
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun `embedded artwork resolver replaces shared albumart and preserves custom cover`() {
+        val contentUri = "content://media/external/audio/media/77"
+        val sharedReplaced = EmbeddedTrackArtwork.resolveArtUri(
+            trackId = 77L,
+            dateModifiedSec = 1_700_000_077L,
+            contentUri = contentUri,
+            albumArtUri = "${EmbeddedTrackArtwork.SHARED_ALBUM_ART_PREFIX}/999",
+            isAudio = true,
+        )
+        assertTrue(EmbeddedTrackArtwork.isEmbeddedArtUri(sharedReplaced))
+        assertEquals(77L, EmbeddedTrackArtwork.parseUri(sharedReplaced)?.trackId)
+
+        val customPreserved = EmbeddedTrackArtwork.resolveArtUri(
+            trackId = 77L,
+            dateModifiedSec = 1_700_000_077L,
+            contentUri = contentUri,
+            albumArtUri = sharedReplaced,
+            coverPath = "/data/user/0/com.aistudio.vplayer.ndqkrw/files/track_covers/cover_77.jpg",
+            isAudio = true,
+        )
+        assertEquals(
+            "file:///data/user/0/com.aistudio.vplayer.ndqkrw/files/track_covers/cover_77.jpg",
+            customPreserved,
+        )
+
+        val blankResolved = EmbeddedTrackArtwork.resolveArtUri(
+            trackId = 88L,
+            dateModifiedSec = 123L,
+            contentUri = "content://media/external/audio/media/88",
+            albumArtUri = null,
+            isAudio = true,
+        )
+        assertTrue(EmbeddedTrackArtwork.isEmbeddedArtUri(blankResolved))
+        assertEquals(88L, EmbeddedTrackArtwork.parseUri(blankResolved)?.trackId)
+    }
+
+    @Test
+    fun `repeated track renders cleanly and highlights only a single active row`() {
+        val t1 = track(10L, "Repeated Song")
+        val t2 = track(20L, "Other Song")
+        val queue = listOf(t1, t2, t1, t2, t1)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                QueueScreen(
+                    queue = queue,
+                    currentTrack = t1,
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        for (idx in queue.indices) {
+            composeRule.onNodeWithTag("queue_item_$idx").assertIsDisplayed()
+            composeRule.onNodeWithTag("queue_art_$idx", useUnmergedTree = true).assertIsDisplayed()
+        }
+        // Only the active occurrence inside the queue list displays the active status dot
+        assertEquals(
+            1,
+            composeRule.onAllNodes(
+                androidx.compose.ui.test.hasContentDescription(t1.title) and
+                    androidx.compose.ui.test.hasAnyAncestor(
+                        androidx.compose.ui.test.hasTestTag("queue_lazy_column"),
+                    ),
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().size,
+        )
     }
 }

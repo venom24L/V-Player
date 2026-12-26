@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.IntOffset
  * - Respect system `Settings.Global.ANIMATOR_DURATION_SCALE == 0` globally via [LocalAnimationsEnabled].
  */
 object VPlayerMotion {
-    const val PRESS_DURATION_MS: Int = 100
+    const val PRESS_DURATION_MS: Int = 150
     const val STATE_DURATION_MS: Int = 200
     const val SCREEN_DURATION_MS: Int = 250
     const val WAVE_CYCLE_MS: Int = 900

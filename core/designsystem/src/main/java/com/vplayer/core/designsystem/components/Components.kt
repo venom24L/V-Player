@@ -1,5 +1,6 @@
 package com.vplayer.core.designsystem.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -183,6 +184,17 @@ fun NothingPillTab(
         }
     }
 
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val animatedContainerColor by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "pill_tab_container",
+    )
+    val animatedContentColor by animateColorAsState(
+        targetValue = contentColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "pill_tab_content",
+    )
     val interactionSource = remember { MutableInteractionSource() }
 
     // Touch area is guaranteed >= 48.dp while visual pill sits centered cleanly inside.
@@ -206,8 +218,8 @@ fun NothingPillTab(
     ) {
         Surface(
             shape = CircleShape,
-            color = containerColor,
-            contentColor = contentColor,
+            color = animatedContainerColor,
+            contentColor = animatedContentColor,
             border = borderStroke,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -236,10 +248,10 @@ fun GlyphProgressBar(
     contentDescription: String = stringResource(R.string.np_progress_cd),
     activeColor: Color = MaterialTheme.colorScheme.onBackground,
     indicatorColor: Color = MaterialTheme.colorScheme.primary,
-    inactiveColor: Color = MaterialTheme.colorScheme.outline,
+    inactiveColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
     dotSpacing: Dp = 6.dp,
-    dotRadius: Dp = 2.dp,
-    indicatorRadius: Dp = 4.dp,
+    dotRadius: Dp = 2.2.dp,
+    indicatorRadius: Dp = 4.5.dp,
     onSeekFinished: (() -> Unit)? = null,
     testTag: String = "glyph_progress_bar",
 ) {
@@ -373,6 +385,17 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
     }
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val animatedBorderColor by animateColorAsState(
+        targetValue = borderColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "icon_button_border",
+    )
+    val animatedIconTint by animateColorAsState(
+        targetValue = iconTint,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "icon_button_tint",
+    )
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -394,14 +417,14 @@ fun NothingIconButton(
             modifier = Modifier
                 .size(visualSize)
                 .clip(CircleShape)
-                .border(width = 1.dp, color = borderColor, shape = CircleShape)
+                .border(width = 1.dp, color = animatedBorderColor, shape = CircleShape)
                 .background(Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = iconTint,
+                tint = animatedIconTint,
                 modifier = Modifier.size(iconSize),
             )
         }
@@ -435,6 +458,17 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
     }
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val animatedBorderColor by animateColorAsState(
+        targetValue = borderColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "painter_button_border",
+    )
+    val animatedIconTint by animateColorAsState(
+        targetValue = iconTint,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "painter_button_tint",
+    )
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -456,14 +490,14 @@ fun NothingIconButton(
             modifier = Modifier
                 .size(visualSize)
                 .clip(CircleShape)
-                .border(width = 1.dp, color = borderColor, shape = CircleShape)
+                .border(width = 1.dp, color = animatedBorderColor, shape = CircleShape)
                 .background(Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 painter = painter,
                 contentDescription = contentDescription,
-                tint = iconTint,
+                tint = animatedIconTint,
                 modifier = Modifier.size(iconSize),
             )
         }

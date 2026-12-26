@@ -47,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -556,7 +557,7 @@ fun MiniPlayerBar(
         label = "mini_play_border",
     )
     val cardShape = RoundedCornerShape(20.dp)
-    val progressTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val progressTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     val progressFillColor = MaterialTheme.colorScheme.primary
 
     Box(
@@ -644,6 +645,7 @@ fun MiniPlayerBar(
                             )
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(6.dp))
                                     .semantics { contentDescription = toggleTimeCd }
                                     .clickable(

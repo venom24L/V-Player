@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets
 object EmbeddedTrackArtwork {
 
     const val SCHEME: String = "vplayer-art"
+    const val SHARED_ALBUM_ART_PREFIX: String = "content://media/external/audio/albumart"
     private const val QUERY_VERSION: String = "v"
     private const val QUERY_SOURCE_URI: String = "src"
 
@@ -64,6 +65,41 @@ object EmbeddedTrackArtwork {
 
     fun isEmbeddedArtUri(uriString: String?): Boolean =
         !uriString.isNullOrBlank() && uriString.startsWith("$SCHEME://")
+
+    /**
+     * Resolves the effective artwork URI for a track without ever returning MediaStore's shared
+     * `albumart` URI (which causes unrelated tracks in the same folder to show the wrong cover).
+     */
+    fun resolveArtUri(
+        trackId: Long,
+        dateModifiedSec: Long,
+        contentUri: String,
+        albumArtUri: String?,
+        coverPath: String? = null,
+        isAudio: Boolean = true,
+    ): String? {
+        val trimmedCover = coverPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedCover != null) {
+            return if (trimmedCover.startsWith("file://") || trimmedCover.startsWith("content://")) {
+                trimmedCover
+            } else {
+                Uri.fromFile(File(trimmedCover)).toString()
+            }
+        }
+        return if (isAudio) {
+            if (albumArtUri.isNullOrBlank() || albumArtUri.startsWith(SHARED_ALBUM_ART_PREFIX)) {
+                buildUri(
+                    trackId = trackId,
+                    dateModifiedSec = dateModifiedSec,
+                    contentUri = contentUri,
+                )
+            } else {
+                albumArtUri
+            }
+        } else {
+            albumArtUri
+        }
+    }
 
     fun parseUri(uriString: String?): ArtRequest? {
         if (!isEmbeddedArtUri(uriString)) return null
@@ -244,6 +280,12 @@ object EmbeddedTrackArtwork {
 
     fun invalidateTrack(context: Context, trackId: Long) {
         if (trackId <= 0L) return
+        val keyPrefix = "${trackId}_"
+        synchronized(negativeCache) {
+            negativeCache.snapshot().keys
+                .filter { it.startsWith(keyPrefix) }
+                .forEach { negativeCache.remove(it) }
+        }
         val dir = cacheDir(context)
         synchronized(diskLock) {
             removeStaleEntriesForTrack(dir, trackId, keepKey = "")

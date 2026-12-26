@@ -52,11 +52,14 @@ object HalftoneArtworkHelper {
         dateModifiedSec: Long,
         contentUri: String?,
         coverPath: String? = null,
+        includeHalftone: Boolean = true,
     ): CachedArtworkPair? {
         val normalizedCoverPath = coverPath?.trim()?.takeIf { it.isNotEmpty() }
         if (normalizedCoverPath != null) {
             val customKey = "custom:$normalizedCoverPath"
-            artworkCache.get(customKey)?.let { return it }
+            artworkCache.get(customKey)?.let { cached ->
+                if (!includeHalftone || cached.halftone !== cached.original) return cached
+            }
 
             val customRaw = withContext(Dispatchers.IO) {
                 decodeDownsampledCoverFile(normalizedCoverPath, TARGET_DIMENSION_PX)
@@ -65,12 +68,17 @@ object HalftoneArtworkHelper {
                 val squared = withContext(Dispatchers.Default) {
                     cropAndScaleSquare(customRaw, TARGET_DIMENSION_PX)
                 }
-                val halftoneBitmap = withContext(Dispatchers.Default) {
-                    renderGrayscaleHalftone(squared, HALFTONE_CELL_PX)
+                val originalImage = squared.asImageBitmap()
+                val halftoneImage = if (includeHalftone) {
+                    withContext(Dispatchers.Default) {
+                        renderGrayscaleHalftone(squared, HALFTONE_CELL_PX)
+                    }.asImageBitmap()
+                } else {
+                    originalImage
                 }
                 val pair = CachedArtworkPair(
-                    original = squared.asImageBitmap(),
-                    halftone = halftoneBitmap.asImageBitmap(),
+                    original = originalImage,
+                    halftone = halftoneImage,
                 )
                 artworkCache.put(customKey, pair)
                 return pair
@@ -79,7 +87,9 @@ object HalftoneArtworkHelper {
 
         if (trackId == null || trackId <= 0L || contentUri.isNullOrBlank()) return null
         val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec)
-        artworkCache.get(cacheKey)?.let { return it }
+        artworkCache.get(cacheKey)?.let { cached ->
+            if (!includeHalftone || cached.halftone !== cached.original) return cached
+        }
 
         val raw = withContext(Dispatchers.IO) {
             EmbeddedTrackArtwork.loadBitmap(
@@ -94,13 +104,18 @@ object HalftoneArtworkHelper {
         val squared = withContext(Dispatchers.Default) {
             cropAndScaleSquare(raw, TARGET_DIMENSION_PX)
         }
-        val halftoneBitmap = withContext(Dispatchers.Default) {
-            renderGrayscaleHalftone(squared, HALFTONE_CELL_PX)
+        val originalImage = squared.asImageBitmap()
+        val halftoneImage = if (includeHalftone) {
+            withContext(Dispatchers.Default) {
+                renderGrayscaleHalftone(squared, HALFTONE_CELL_PX)
+            }.asImageBitmap()
+        } else {
+            originalImage
         }
 
         val pair = CachedArtworkPair(
-            original = squared.asImageBitmap(),
-            halftone = halftoneBitmap.asImageBitmap(),
+            original = originalImage,
+            halftone = halftoneImage,
         )
         artworkCache.put(cacheKey, pair)
         return pair

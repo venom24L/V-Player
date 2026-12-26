@@ -261,19 +261,13 @@ data class TrackFolderSummary(
 
 fun TrackEntity.toDomain(): MediaTrack {
     val resolvedType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO)
-    val resolvedArtUri = if (resolvedType == MediaType.AUDIO) {
-        if (albumArtUri.isNullOrBlank() || albumArtUri.startsWith(SHARED_ALBUM_ART_PREFIX)) {
-            com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.buildUri(
-                trackId = id,
-                dateModifiedSec = dateModified,
-                contentUri = uri,
-            )
-        } else {
-            albumArtUri
-        }
-    } else {
-        albumArtUri
-    }
+    val resolvedArtUri = com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.resolveArtUri(
+        trackId = id,
+        dateModifiedSec = dateModified,
+        contentUri = uri,
+        albumArtUri = albumArtUri,
+        isAudio = resolvedType == MediaType.AUDIO,
+    )
     return MediaTrack(
         id = id,
         title = title,
@@ -332,8 +326,6 @@ fun TrackEntity.toDomainWithOverride(override: TrackOverrideEntity?): MediaTrack
         edgeSoftness = resolvedEdgeSoftness,
     )
 }
-
-private const val SHARED_ALBUM_ART_PREFIX = "content://media/external/audio/albumart"
 
 fun TrackFolderSummary.toDomain(): MediaFolder = MediaFolder(
     name = folderName,

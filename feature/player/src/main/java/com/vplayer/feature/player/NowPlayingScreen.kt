@@ -2,6 +2,7 @@ package com.vplayer.feature.player
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -240,6 +241,7 @@ fun NowPlayingScreen(
             dateModifiedSec = track?.dateModifiedSec ?: 0L,
             contentUri = track?.contentUri,
             coverPath = track?.coverPath,
+            includeHalftone = false,
         )
     }
     val displayedArtwork: ImageBitmap? = artworkPair?.original
@@ -493,7 +495,7 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 12.dp)
                     .clipToBounds()
                     .then(topDragGestureModifier)
                     .testTag("np_pull_down_area"),
@@ -514,7 +516,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Track title in selected custom font or default Dot-Matrix font with smooth Marquee
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
@@ -621,7 +623,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             // 3. Progress row (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -639,7 +641,7 @@ fun NowPlayingScreen(
                             .testTag("np_progress_bar"),
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
 
                     // Absorb taps on the time labels row so they can never hit GlyphProgressBar or change track.
                     Row(
@@ -692,14 +694,14 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 4. Transport controls (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     // Compact dynamic -Ns / Bookmark / +Ns controls for stories & podcasts
                     val seekSeconds = playerState.seekIntervalSeconds.coerceIn(1, 600)
@@ -802,9 +804,9 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(18.dp))
             DottedDivider()
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // 5. Bottom toolbar opening the 5 dedicated Bottom Sheets
             Row(
@@ -984,12 +986,17 @@ private fun DottedArtworkFrame(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val dotOutlineColor = if (isPlaying) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val targetDotOutlineColor = if (isPlaying) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
     } else {
         MaterialTheme.colorScheme.outline
     }
-    val animationsEnabled = LocalAnimationsEnabled.current
+    val dotOutlineColor by animateColorAsState(
+        targetValue = targetDotOutlineColor,
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "artwork_frame_border",
+    )
     val innerShape = MaterialTheme.shapes.large
     val clampedSoftness = edgeSoftness.coerceIn(0f, 1f)
     val frameAlpha = (1f - clampedSoftness * 1.4f).coerceIn(0f, 1f)
@@ -1104,9 +1111,19 @@ private fun NothingHeroPlayPauseButton(
     val label = stringResource(
         if (isPlaying) DsR.string.player_cd_pause else DsR.string.player_cd_play,
     )
+    val animationsEnabled = LocalAnimationsEnabled.current
     val accent = MaterialTheme.colorScheme.primary
     val borderColor = MaterialTheme.colorScheme.onBackground
-    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+    val innerFillColor by animateColorAsState(
+        targetValue = if (isPlaying) {
+            accent.copy(alpha = 0.08f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "hero_play_fill",
+    )
     val interactionSource = remember { MutableInteractionSource() }
     val clampedProgress = progress.coerceIn(0f, 1f)
 
@@ -1155,7 +1172,7 @@ private fun NothingHeroPlayPauseButton(
             modifier = Modifier
                 .size(66.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.35f)),
+                .background(innerFillColor),
             contentAlignment = Alignment.Center,
         ) {
             CrossfadePlayPauseIcon(
@@ -1219,22 +1236,35 @@ private fun ManualBookmarkPill(
     } else {
         stringResource(DsR.string.np_cd_bookmark_save)
     }
+    val animationsEnabled = LocalAnimationsEnabled.current
     val interactionSource = remember { MutableInteractionSource() }
-    val containerColor = if (isSaved) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val borderColor = if (isSaved) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline
-    }
-    val contentTint = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-        isSaved -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onBackground
-    }
+    val containerColor by animateColorAsState(
+        targetValue = if (isSaved) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "bookmark_container",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSaved) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "bookmark_border",
+    )
+    val contentTint by animateColorAsState(
+        targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            isSaved -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onBackground
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "bookmark_tint",
+    )
 
     Surface(
         shape = CircleShape,
@@ -1286,7 +1316,26 @@ private fun PlayerToolButton(
     onClick: () -> Unit,
     testTag: String,
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
     val interactionSource = remember { MutableInteractionSource() }
+    val iconTint by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "tool_button_icon_tint",
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.onBackground
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "tool_button_label_color",
+    )
     Column(
         modifier = Modifier
             .widthIn(min = 56.dp)
@@ -1308,11 +1357,7 @@ private fun PlayerToolButton(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (isActive) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                tint = iconTint,
                 modifier = Modifier.size(21.dp),
             )
             if (isActive) {
@@ -1326,11 +1371,7 @@ private fun PlayerToolButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (isActive) {
-                MaterialTheme.colorScheme.onBackground
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            color = labelColor,
             maxLines = 1,
         )
     }
