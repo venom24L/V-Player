@@ -194,9 +194,27 @@ fun ThemeSettingsRoute(
         }
     }
 
+    val defaultArtworkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = viewModel.importDefaultArtwork(uri)
+                val msgRes = if (ok) {
+                    DsR.string.theme_default_artwork_saved
+                } else {
+                    DsR.string.theme_default_artwork_error
+                }
+                snackbarHostState.showSnackbar(context.getString(msgRes))
+            }
+        }
+    }
+
     ThemeSettingsScreen(
         themeSpec = themeSpec,
         isRtl = appPreferences.isRtl,
+        defaultArtworkUri = appPreferences.defaultArtworkUri,
+        defaultArtworkVersion = appPreferences.defaultArtworkVersion,
         snackbarHostState = snackbarHostState,
         onSelectLayoutDirection = viewModel::setLayoutDirection,
         onSelectPreset = viewModel::applyThemePreset,
@@ -212,6 +230,19 @@ fun ThemeSettingsRoute(
         },
         onRemoveBackgroundImage = viewModel::clearThemeBackgroundImage,
         onDimPercentChange = viewModel::setThemeBackgroundDimPercent,
+        onPickDefaultArtwork = {
+            defaultArtworkPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+        },
+        onResetDefaultArtwork = {
+            viewModel.resetDefaultArtwork()
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    context.getString(DsR.string.theme_default_artwork_reset_done),
+                )
+            }
+        },
         onResetToDefault = {
             viewModel.resetThemeToDefault()
             scope.launch {
@@ -227,6 +258,8 @@ fun ThemeSettingsRoute(
 fun ThemeSettingsScreen(
     themeSpec: VPlayerThemeSpec,
     isRtl: Boolean = true,
+    defaultArtworkUri: String? = null,
+    defaultArtworkVersion: Long = 0L,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectLayoutDirection: (Boolean) -> Unit = {},
     onSelectPreset: (String) -> Unit,
@@ -238,6 +271,8 @@ fun ThemeSettingsScreen(
     onPickBackgroundImage: () -> Unit,
     onRemoveBackgroundImage: () -> Unit,
     onDimPercentChange: (Int) -> Unit,
+    onPickDefaultArtwork: () -> Unit = {},
+    onResetDefaultArtwork: () -> Unit = {},
     onResetToDefault: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -703,6 +738,15 @@ fun ThemeSettingsScreen(
                                             }
                                         }
                                     }
+                                }
+
+                                item(key = "theme_default_artwork") {
+                                    DefaultArtworkSettingsCard(
+                                        defaultArtworkUri = defaultArtworkUri,
+                                        defaultArtworkVersion = defaultArtworkVersion,
+                                        onPickDefaultArtwork = onPickDefaultArtwork,
+                                        onResetDefaultArtwork = onResetDefaultArtwork,
+                                    )
                                 }
                             }
                         }

@@ -86,9 +86,13 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import com.vplayer.core.data.local.mediastore.ArtworkResolver
+import com.vplayer.core.data.local.mediastore.DefaultArtworkConfig
+import com.vplayer.core.data.local.mediastore.ResolvedArtwork
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.R as DsR
 import androidx.lifecycle.Lifecycle
@@ -99,6 +103,7 @@ import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
+import com.vplayer.core.designsystem.theme.LocalDefaultArtwork
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.pressScale
@@ -192,7 +197,8 @@ fun DottedSearchBar(
 
 /**
  * Downsampled album art thumbnail sized explicitly to the row slot (never decoding full-size art).
- * Displays a crisp dotted music-note placeholder when artwork is unavailable.
+ * Resolves artwork via [ArtworkResolver] in strict priority:
+ * custom cover -> file art -> user-selected default cover (`default_artwork_uri`) -> V-Player logo.
  */
 @Composable
 fun AlbumArtThumbnail(
@@ -201,13 +207,38 @@ fun AlbumArtThumbnail(
     size: Dp,
     modifier: Modifier = Modifier,
     cornerRadius: Dp? = null,
+    customCoverPath: String? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val defaultArtworkUi = LocalDefaultArtwork.current
+    val defaultConfig = remember(defaultArtworkUi.uri, defaultArtworkUi.version) {
+        DefaultArtworkConfig(uri = defaultArtworkUi.uri, version = defaultArtworkUi.version)
+    }
+    val resolvedPrimary = remember(customCoverPath, albumArtUri) {
+        ArtworkResolver.resolve(
+            customCoverPath = customCoverPath,
+            fileArtworkUri = albumArtUri,
+            defaultArtwork = DefaultArtworkConfig(),
+        )
+    }
+    val primaryUri = when (resolvedPrimary) {
+        is ResolvedArtwork.CustomCover -> resolvedPrimary.uri
+        is ResolvedArtwork.FileArtwork -> resolvedPrimary.uri
+        else -> null
+    }
+    val primaryCacheKey = when (resolvedPrimary) {
+        is ResolvedArtwork.CustomCover -> resolvedPrimary.cacheKey
+        is ResolvedArtwork.FileArtwork -> resolvedPrimary.cacheKey
+        else -> null
+    }
+    val fallback = remember(defaultConfig) {
+        ArtworkResolver.resolveFallback(defaultConfig)
+    }
     val targetPx = remember(size, density) { with(density) { size.roundToPx().coerceAtLeast(32) } }
     val shape = cornerRadius?.let { RoundedCornerShape(it) } ?: MaterialTheme.shapes.small
     val borderColor = MaterialTheme.colorScheme.outline
-    var imageLoaded by remember(albumArtUri) { mutableStateOf(false) }
+    var primaryLoaded by remember(primaryUri) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -229,17 +260,58 @@ fun AlbumArtThumbnail(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (albumArtUri.isNullOrBlank() || !imageLoaded) {
-            VinylArtworkPlaceholder(
-                modifier = Modifier.fillMaxSize(),
-            )
+        if (primaryUri == null || !primaryLoaded) {
+            when (fallback) {
+                is ResolvedArtwork.DefaultCover -> {
+                    var defaultLoaded by remember(fallback.cacheKey) { mutableStateOf(false) }
+                    if (!defaultLoaded) {
+                        VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
+                    }
+                    val defaultRequest = remember(fallback.uri, fallback.cacheKey, targetPx) {
+                        ImageRequest.Builder(context)
+                            .data(fallback.uri)
+                            .memoryCacheKey(fallback.cacheKey)
+                            .diskCacheKey(fallback.cacheKey)
+                            .size(targetPx, targetPx)
+                            .precision(Precision.INEXACT)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = defaultRequest,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { defaultLoaded = true },
+                        onError = { defaultLoaded = false },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(shape)
+                            .testTag("default_cover_image"),
+                    )
+                }
+                else -> {
+                    VinylArtworkPlaceholder(
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
         }
-        if (!albumArtUri.isNullOrBlank()) {
-            val request = remember(albumArtUri, targetPx) {
+        if (primaryUri != null) {
+            val request = remember(primaryUri, primaryCacheKey, targetPx) {
                 ImageRequest.Builder(context)
-                    .data(albumArtUri)
+                    .data(primaryUri)
+                    .apply {
+                        if (primaryCacheKey != null && !primaryUri.startsWith("vplayer-art://")) {
+                            memoryCacheKey(primaryCacheKey)
+                            diskCacheKey(primaryCacheKey)
+                        }
+                    }
                     .size(targetPx, targetPx)
                     .precision(Precision.INEXACT)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
                     .crossfade(false) // Zero heavy fade animation on scrolling lists
                     .build()
             }
@@ -247,8 +319,8 @@ fun AlbumArtThumbnail(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                onSuccess = { imageLoaded = true },
-                onError = { imageLoaded = false },
+                onSuccess = { primaryLoaded = true },
+                onError = { primaryLoaded = false },
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(shape),
@@ -414,6 +486,7 @@ fun LibraryTrackItemRow(
     ) {
         AlbumArtThumbnail(
             albumArtUri = track.albumArtUri,
+            customCoverPath = track.coverPath,
             contentDescription = track.title,
             size = 48.dp,
             cornerRadius = 10.dp,
@@ -587,12 +660,13 @@ fun MiniPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Crossfade(
-                        targetState = track.id to track.albumArtUri,
+                        targetState = Triple(track.id, track.coverPath, track.albumArtUri),
                         animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
                         label = "mini_cover_crossfade",
-                    ) { (_, artUri) ->
+                    ) { (_, coverPath, artUri) ->
                         AlbumArtThumbnail(
                             albumArtUri = artUri,
+                            customCoverPath = coverPath,
                             contentDescription = track.title,
                             size = 52.dp,
                             cornerRadius = 12.dp,

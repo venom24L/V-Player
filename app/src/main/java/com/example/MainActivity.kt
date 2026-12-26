@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
+import com.vplayer.core.designsystem.theme.DefaultArtworkUiState
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
@@ -87,6 +88,12 @@ class MainActivity : ComponentActivity() {
                 layoutDirection = if (appPreferences.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 languageTag = appPreferences.language.languageTag,
                 themeSpec = themeSpec,
+                defaultArtwork = remember(appPreferences.defaultArtworkUri, appPreferences.defaultArtworkVersion) {
+                    DefaultArtworkUiState(
+                        uri = appPreferences.defaultArtworkUri,
+                        version = appPreferences.defaultArtworkVersion,
+                    )
+                },
             ) {
                 val animationsEnabled = LocalAnimationsEnabled.current
                 var showFullPlayer by rememberSaveable { mutableStateOf(false) }

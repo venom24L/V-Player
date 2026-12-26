@@ -662,6 +662,7 @@ private fun TrashedTrackRow(
 
                 AlbumArtThumbnail(
                     albumArtUri = track.albumArtUri,
+                    customCoverPath = track.coverPath,
                     contentDescription = track.title,
                     size = 44.dp,
                     cornerRadius = 8.dp,

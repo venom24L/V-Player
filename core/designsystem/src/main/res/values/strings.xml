@@ -369,6 +369,16 @@
     <string name="theme_background_dim_value_fmt">%1$d%%</string>
     <string name="theme_background_saved">تم تطبيق صورة الخلفية</string>
     <string name="theme_background_error">تعذّر حفظ الصورة المختارة</string>
+    <string name="theme_default_artwork_title">الغلاف الافتراضي</string>
+    <string name="theme_default_artwork_subtitle">يظهر فقط للأغاني بدون غلاف مخصص أو غلاف مدمج بالملف. الترتيب: المخصص ثم الملف ثم الافتراضي ثم الشعار.</string>
+    <string name="theme_default_artwork_pick">اختيار غلاف افتراضي</string>
+    <string name="theme_default_artwork_reset">إعادة لشعار V-Player</string>
+    <string name="theme_default_artwork_preview_dark">داكن</string>
+    <string name="theme_default_artwork_preview_light">فاتح</string>
+    <string name="theme_default_artwork_saved">تم تحديث الغلاف الافتراضي</string>
+    <string name="theme_default_artwork_error">تعذّر حفظ صورة الغلاف الافتراضي</string>
+    <string name="theme_default_artwork_reset_done">تمت إعادة الغلاف الافتراضي لشعار V-Player</string>
+    <string name="theme_default_artwork_cd_preview">معاينة الغلاف الافتراضي</string>
     <string name="theme_reset_default">رجوع للافتراضي</string>
     <string name="theme_reset_done">تمت استعادة السمة الافتراضية</string>
 

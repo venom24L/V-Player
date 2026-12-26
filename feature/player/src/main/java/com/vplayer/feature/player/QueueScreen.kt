@@ -91,7 +91,9 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
-import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
+import com.vplayer.core.data.local.mediastore.ArtworkResolver
+import com.vplayer.core.data.local.mediastore.DefaultArtworkConfig
+import com.vplayer.core.data.local.mediastore.ResolvedArtwork
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.designsystem.R as DsR
@@ -104,6 +106,7 @@ import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
 import com.vplayer.core.designsystem.components.formatDurationMs
 import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
+import com.vplayer.core.designsystem.theme.LocalDefaultArtwork
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.pressScale
@@ -286,14 +289,20 @@ fun QueueScreen(
                             effectiveCoverPath,
                             track.mediaType,
                         ) {
-                            EmbeddedTrackArtwork.resolveArtUri(
-                                trackId = track.id,
-                                dateModifiedSec = track.dateModifiedSec,
-                                contentUri = track.contentUri,
-                                albumArtUri = effectiveArtUri,
-                                coverPath = effectiveCoverPath,
-                                isAudio = track.mediaType == MediaType.AUDIO,
-                            )
+                            when (
+                                val resolved = ArtworkResolver.resolveForFields(
+                                    trackId = track.id,
+                                    dateModifiedSec = track.dateModifiedSec,
+                                    contentUri = track.contentUri,
+                                    albumArtUri = effectiveArtUri,
+                                    coverPath = effectiveCoverPath,
+                                    isAudio = track.mediaType == MediaType.AUDIO,
+                                )
+                            ) {
+                                is ResolvedArtwork.CustomCover -> resolved.uri
+                                is ResolvedArtwork.FileArtwork -> resolved.uri
+                                else -> null
+                            }
                         }
 
                         Row(
@@ -509,14 +518,20 @@ private fun QueueNowPlayingBar(
         currentTrack?.mediaType,
     ) {
         currentTrack?.let { track ->
-            EmbeddedTrackArtwork.resolveArtUri(
-                trackId = track.id,
-                dateModifiedSec = track.dateModifiedSec,
-                contentUri = track.contentUri,
-                albumArtUri = track.albumArtUri,
-                coverPath = track.coverPath,
-                isAudio = track.mediaType == MediaType.AUDIO,
-            )
+            when (
+                val resolved = ArtworkResolver.resolveForFields(
+                    trackId = track.id,
+                    dateModifiedSec = track.dateModifiedSec,
+                    contentUri = track.contentUri,
+                    albumArtUri = track.albumArtUri,
+                    coverPath = track.coverPath,
+                    isAudio = track.mediaType == MediaType.AUDIO,
+                )
+            ) {
+                is ResolvedArtwork.CustomCover -> resolved.uri
+                is ResolvedArtwork.FileArtwork -> resolved.uri
+                else -> null
+            }
         }
     }
 
@@ -585,6 +600,12 @@ internal fun QueueTrackThumbnail(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val defaultArtworkUi = LocalDefaultArtwork.current
+    val fallback = remember(defaultArtworkUi.uri, defaultArtworkUi.version) {
+        ArtworkResolver.resolveFallback(
+            DefaultArtworkConfig(uri = defaultArtworkUi.uri, version = defaultArtworkUi.version),
+        )
+    }
     val targetPx = remember(size, density) {
         with(density) { size.roundToPx().coerceAtLeast(32) }
     }
@@ -612,7 +633,40 @@ internal fun QueueTrackThumbnail(
         contentAlignment = Alignment.Center,
     ) {
         if (artUri.isNullOrBlank() || !imageLoaded) {
-            VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
+            when (fallback) {
+                is ResolvedArtwork.DefaultCover -> {
+                    var defaultLoaded by remember(fallback.cacheKey) { mutableStateOf(false) }
+                    if (!defaultLoaded) {
+                        VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
+                    }
+                    val defaultRequest = remember(fallback.uri, fallback.cacheKey, targetPx) {
+                        ImageRequest.Builder(context)
+                            .data(fallback.uri)
+                            .memoryCacheKey(fallback.cacheKey)
+                            .diskCacheKey(fallback.cacheKey)
+                            .size(targetPx, targetPx)
+                            .precision(Precision.INEXACT)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = defaultRequest,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { defaultLoaded = true },
+                        onError = { defaultLoaded = false },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(shape)
+                            .testTag("default_cover_image"),
+                    )
+                }
+                else -> {
+                    VinylArtworkPlaceholder(modifier = Modifier.fillMaxSize())
+                }
+            }
         }
         if (!artUri.isNullOrBlank()) {
             val request = remember(artUri, targetPx) {

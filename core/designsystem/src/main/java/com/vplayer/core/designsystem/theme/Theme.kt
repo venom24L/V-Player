@@ -31,9 +31,16 @@ data class VPlayerExtendedColors(
     val onBackgroundVariant: Color = VPlayerColors.DarkTextSecondary,
 )
 
+@Immutable
+data class DefaultArtworkUiState(
+    val uri: String? = null,
+    val version: Long = 0L,
+)
+
 val LocalVPlayerExtendedColors = staticCompositionLocalOf { VPlayerExtendedColors() }
 val LocalVPlayerThemeSpec = staticCompositionLocalOf { VPlayerThemeSpec.Default }
 val LocalVPlayerScaledTextStyles = staticCompositionLocalOf { VPlayerScaledTextStyles() }
+val LocalDefaultArtwork = staticCompositionLocalOf { DefaultArtworkUiState() }
 
 /**
  * Context wrapper that overrides [getResources] with a configuration-localized [Resources]
@@ -81,6 +88,7 @@ fun VPlayerTheme(
     } else {
         VPlayerThemeSpec(presetId = VPlayerThemePresets.ID_LIGHT)
     },
+    defaultArtwork: DefaultArtworkUiState = LocalDefaultArtwork.current,
     content: @Composable () -> Unit,
 ) {
     val baseContext = LocalContext.current
@@ -110,6 +118,7 @@ fun VPlayerTheme(
         LocalVPlayerThemeSpec provides themeSpec,
         LocalVPlayerScaledTextStyles provides resolved.scaledTextStyles,
         LocalAnimationsEnabled provides animationsEnabled,
+        LocalDefaultArtwork provides defaultArtwork,
     ) {
         MaterialTheme(
             colorScheme = resolved.colorScheme,

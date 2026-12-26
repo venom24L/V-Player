@@ -64,7 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
+import com.vplayer.core.data.local.mediastore.ArtworkResolver
+import com.vplayer.core.data.local.mediastore.ResolvedArtwork
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.designsystem.R as DsR
@@ -593,14 +594,20 @@ fun QueueBottomSheet(
                             track.coverPath,
                             track.mediaType,
                         ) {
-                            EmbeddedTrackArtwork.resolveArtUri(
-                                trackId = track.id,
-                                dateModifiedSec = track.dateModifiedSec,
-                                contentUri = track.contentUri,
-                                albumArtUri = track.albumArtUri,
-                                coverPath = track.coverPath,
-                                isAudio = track.mediaType == MediaType.AUDIO,
-                            )
+                            when (
+                                val resolved = ArtworkResolver.resolveForFields(
+                                    trackId = track.id,
+                                    dateModifiedSec = track.dateModifiedSec,
+                                    contentUri = track.contentUri,
+                                    albumArtUri = track.albumArtUri,
+                                    coverPath = track.coverPath,
+                                    isAudio = track.mediaType == MediaType.AUDIO,
+                                )
+                            ) {
+                                is ResolvedArtwork.CustomCover -> resolved.uri
+                                is ResolvedArtwork.FileArtwork -> resolved.uri
+                                else -> null
+                            }
                         }
 
                         Row(

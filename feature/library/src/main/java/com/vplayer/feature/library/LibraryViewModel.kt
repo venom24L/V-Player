@@ -1206,6 +1206,23 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    suspend fun importDefaultArtwork(uri: Uri): Boolean {
+        val version = System.currentTimeMillis()
+        val copiedPath = com.vplayer.core.data.local.mediastore.DefaultArtworkStorage
+            .copyAndDownscale(context, uri, timestampMs = version) ?: return false
+        appPreferencesStore.setDefaultArtwork(uri = copiedPath, version = version)
+        return true
+    }
+
+    fun resetDefaultArtwork() {
+        viewModelScope.launch {
+            val nextVersion = System.currentTimeMillis()
+            com.vplayer.core.data.local.mediastore.DefaultArtworkStorage
+                .deleteStoredDefaultArtwork(context)
+            appPreferencesStore.setDefaultArtwork(uri = null, version = nextVersion)
+        }
+    }
+
     fun setShowShortAudio(enabled: Boolean) {
         viewModelScope.launch {
             appPreferencesStore.setShowShortAudio(enabled)

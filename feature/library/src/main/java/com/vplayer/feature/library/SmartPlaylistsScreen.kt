@@ -489,6 +489,7 @@ private fun SmartTrackRow(
     ) {
         AlbumArtThumbnail(
             albumArtUri = track.albumArtUri,
+            customCoverPath = track.coverPath,
             contentDescription = track.title,
             size = 46.dp,
             cornerRadius = 10.dp,

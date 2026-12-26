@@ -369,6 +369,16 @@
     <string name="theme_background_dim_value_fmt">%1$d%%</string>
     <string name="theme_background_saved">Background photo applied</string>
     <string name="theme_background_error">Could not save selected photo</string>
+    <string name="theme_default_artwork_title">Default cover</string>
+    <string name="theme_default_artwork_subtitle">Shown only for tracks without a custom or embedded file cover. Order: Custom → File → Default → Logo.</string>
+    <string name="theme_default_artwork_pick">Choose default cover</string>
+    <string name="theme_default_artwork_reset">Reset to V-Player logo</string>
+    <string name="theme_default_artwork_preview_dark">Dark</string>
+    <string name="theme_default_artwork_preview_light">Light</string>
+    <string name="theme_default_artwork_saved">Default cover updated</string>
+    <string name="theme_default_artwork_error">Could not save default cover image</string>
+    <string name="theme_default_artwork_reset_done">Default cover reset to V-Player logo</string>
+    <string name="theme_default_artwork_cd_preview">Default cover preview</string>
     <string name="theme_reset_default">Reset to default</string>
     <string name="theme_reset_done">Default theme restored</string>
 

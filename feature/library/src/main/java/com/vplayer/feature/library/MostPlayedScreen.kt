@@ -390,6 +390,7 @@ private fun MostPlayedFeaturedCard(
             Box {
                 AlbumArtThumbnail(
                     albumArtUri = item.track.albumArtUri,
+                    customCoverPath = item.track.coverPath,
                     contentDescription = item.track.title,
                     size = 84.dp,
                     cornerRadius = 16.dp,
@@ -536,6 +537,7 @@ private fun MostPlayedTrackRow(
 
         AlbumArtThumbnail(
             albumArtUri = item.track.albumArtUri,
+            customCoverPath = item.track.coverPath,
             contentDescription = item.track.title,
             size = 46.dp,
             cornerRadius = 10.dp,

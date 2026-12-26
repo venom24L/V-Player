@@ -112,8 +112,16 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.vplayer.core.data.local.mediastore.ArtworkResolver
+import com.vplayer.core.data.local.mediastore.DefaultArtworkConfig
+import com.vplayer.core.data.local.mediastore.ResolvedArtwork
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.theme.LocalDefaultArtwork
 import com.vplayer.core.designsystem.components.CrossfadePlayPauseIcon
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.EditTrackInfoDialog
@@ -507,8 +515,18 @@ fun NowPlayingScreen(
                 } else {
                     0f
                 }
+                val defaultArtworkUi = LocalDefaultArtwork.current
+                val defaultFallback = remember(defaultArtworkUi.uri, defaultArtworkUi.version) {
+                    ArtworkResolver.resolveFallback(
+                        DefaultArtworkConfig(
+                            uri = defaultArtworkUi.uri,
+                            version = defaultArtworkUi.version,
+                        ),
+                    )
+                }
                 DottedArtworkFrame(
                     artwork = displayedArtwork,
+                    defaultFallback = defaultFallback,
                     isPlaying = playerState.isPlaying,
                     edgeSoftness = activeEdgeSoftness,
                     contentDescription = track?.title ?: stringResource(DsR.string.np_cd_album_art),
@@ -981,11 +999,13 @@ fun NowPlayingScreen(
 @Composable
 private fun DottedArtworkFrame(
     artwork: ImageBitmap?,
+    defaultFallback: ResolvedArtwork = ResolvedArtwork.LogoFallback,
     isPlaying: Boolean,
     edgeSoftness: Float = 0f,
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val animationsEnabled = LocalAnimationsEnabled.current
     val targetDotOutlineColor = if (isPlaying) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
@@ -1006,57 +1026,113 @@ private fun DottedArtworkFrame(
         contentAlignment = Alignment.Center,
     ) {
         Crossfade(
-            targetState = artwork,
+            targetState = artwork to defaultFallback,
             animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
             label = "np_artwork_crossfade",
             modifier = Modifier.fillMaxSize(),
-        ) { currentArtwork ->
-            if (currentArtwork != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            if (frameAlpha > 0.01f) {
-                                val stroke = Stroke(
-                                    width = 1.4.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
-                                )
-                                drawRoundRect(
-                                    color = dotOutlineColor.copy(alpha = dotOutlineColor.alpha * frameAlpha),
-                                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                                    style = stroke,
-                                )
-                            }
-                        }
-                        .padding(10.dp * frameAlpha)
-                        .then(
-                            if (clampedSoftness <= 0.01f) {
-                                Modifier
-                                    .clip(innerShape)
-                                    .background(MaterialTheme.colorScheme.surface)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .testTag("np_dotted_artwork_frame"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        bitmap = currentArtwork,
-                        contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+        ) { (currentArtwork, fallback) ->
+            when {
+                currentArtwork != null -> {
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .softEdgeMask(clampedSoftness),
+                            .drawBehind {
+                                if (frameAlpha > 0.01f) {
+                                    val stroke = Stroke(
+                                        width = 1.4.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
+                                    )
+                                    drawRoundRect(
+                                        color = dotOutlineColor.copy(alpha = dotOutlineColor.alpha * frameAlpha),
+                                        cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                                        style = stroke,
+                                    )
+                                }
+                            }
+                            .padding(10.dp * frameAlpha)
+                            .then(
+                                if (clampedSoftness <= 0.01f) {
+                                    Modifier
+                                        .clip(innerShape)
+                                        .background(MaterialTheme.colorScheme.surface)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .testTag("np_dotted_artwork_frame"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            bitmap = currentArtwork,
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .softEdgeMask(clampedSoftness),
+                        )
+                    }
+                }
+                fallback is ResolvedArtwork.DefaultCover -> {
+                    var defaultLoaded by remember(fallback.cacheKey) { mutableStateOf(false) }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                if (defaultLoaded) {
+                                    val stroke = Stroke(
+                                        width = 1.4.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
+                                    )
+                                    drawRoundRect(
+                                        color = dotOutlineColor,
+                                        cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                                        style = stroke,
+                                    )
+                                }
+                            }
+                            .then(if (defaultLoaded) Modifier.padding(10.dp) else Modifier)
+                            .clip(innerShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!defaultLoaded) {
+                            BlendedDefaultNowPlayingArtwork(
+                                contentDescription = contentDescription,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("np_default_artwork"),
+                            )
+                        }
+                        val defaultRequest = remember(fallback.uri, fallback.cacheKey) {
+                            ImageRequest.Builder(context)
+                                .data(fallback.uri)
+                                .memoryCacheKey(fallback.cacheKey)
+                                .diskCacheKey(fallback.cacheKey)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = defaultRequest,
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { defaultLoaded = true },
+                            onError = { defaultLoaded = false },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(innerShape)
+                                .testTag("np_default_artwork_image"),
+                        )
+                    }
+                }
+                else -> {
+                    BlendedDefaultNowPlayingArtwork(
+                        contentDescription = contentDescription,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("np_default_artwork"),
                     )
                 }
-            } else {
-                BlendedDefaultNowPlayingArtwork(
-                    contentDescription = contentDescription,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("np_default_artwork"),
-                )
             }
         }
     }

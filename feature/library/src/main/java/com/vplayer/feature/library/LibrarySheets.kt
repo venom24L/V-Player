@@ -772,6 +772,7 @@ fun PlaylistAddTracksDialog(
                                 ) {
                                     AlbumArtThumbnail(
                                         albumArtUri = track.albumArtUri,
+                                        customCoverPath = track.coverPath,
                                         contentDescription = track.title,
                                         size = 40.dp,
                                     )

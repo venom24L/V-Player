@@ -92,6 +92,8 @@ data class AppPreferences(
     val selectedTabKey: String = DEFAULT_SELECTED_TAB_KEY,
     val isShuffleEnabled: Boolean = false,
     val showMiniPlayerTotalDuration: Boolean = false,
+    val defaultArtworkUri: String? = null,
+    val defaultArtworkVersion: Long = 0L,
 ) {
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
@@ -163,6 +165,8 @@ class AppPreferencesStore @Inject constructor(
                 selectedTabKey = prefs[KEY_SELECTED_TAB] ?: AppPreferences.DEFAULT_SELECTED_TAB_KEY,
                 isShuffleEnabled = prefs[KEY_IS_SHUFFLE_ENABLED] ?: false,
                 showMiniPlayerTotalDuration = prefs[KEY_MINI_PLAYER_SHOW_TOTAL_DURATION] ?: false,
+                defaultArtworkUri = prefs[KEY_DEFAULT_ARTWORK_URI]?.trim()?.takeIf { it.isNotEmpty() },
+                defaultArtworkVersion = (prefs[KEY_DEFAULT_ARTWORK_VERSION] ?: 0L).coerceAtLeast(0L),
             )
         }
         .flowOn(ioDispatcher)
@@ -303,6 +307,18 @@ class AppPreferencesStore @Inject constructor(
         }
     }
 
+    suspend fun setDefaultArtwork(uri: String?, version: Long): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            val cleaned = uri?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleaned == null) {
+                prefs.remove(KEY_DEFAULT_ARTWORK_URI)
+            } else {
+                prefs[KEY_DEFAULT_ARTWORK_URI] = cleaned
+            }
+            prefs[KEY_DEFAULT_ARTWORK_VERSION] = version.coerceAtLeast(0L)
+        }
+    }
+
     suspend fun resetThemeToDefault(): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_THEME_PRESET_ID] = AppThemePreferences.DEFAULT_PRESET_ID
@@ -355,5 +371,7 @@ class AppPreferencesStore @Inject constructor(
         val KEY_SELECTED_TAB = stringPreferencesKey("library_selected_tab")
         val KEY_IS_SHUFFLE_ENABLED = booleanPreferencesKey("playback_shuffle_enabled")
         val KEY_MINI_PLAYER_SHOW_TOTAL_DURATION = booleanPreferencesKey("mini_player_show_total_duration")
+        val KEY_DEFAULT_ARTWORK_URI = stringPreferencesKey("default_artwork_uri")
+        val KEY_DEFAULT_ARTWORK_VERSION = longPreferencesKey("default_artwork_version")
     }
 }
