@@ -1960,6 +1960,7 @@ private fun SettingsErrorLogPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val logText by AppErrorLog.logText.collectAsStateWithLifecycle()
+    val lastCrashText by AppErrorLog.lastCrashText.collectAsStateWithLifecycle()
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var showShareRangeDialog by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
@@ -1980,6 +1981,100 @@ private fun SettingsErrorLogPage(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (lastCrashText.isNotBlank()) {
+            NothingSurfaceCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_last_crash_card"),
+                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(VPlayerUiIcons.Error),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(DsR.string.settings_last_crash_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = lastCrashText.lineSequence().firstOrNull().orEmpty(),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                textDirection = TextDirection.Ltr,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                val uri = withContext(Dispatchers.IO) {
+                                    AppErrorLog.exportLastCrashUri(context).getOrNull()
+                                }
+                                if (uri == null) {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(DsR.string.settings_error_log_export_failed),
+                                    )
+                                    return@launch
+                                }
+                                val subject = context.getString(DsR.string.settings_last_crash_share_subject)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    clipData = ClipData.newUri(context.contentResolver, subject, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                val chooser = Intent.createChooser(sendIntent, subject).apply {
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    if (context.findActivity() == null) {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                if (runCatching { context.startActivity(chooser) }.isFailure) {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(DsR.string.settings_error_log_share_failed),
+                                    )
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("error_log_export_last_crash_button"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(DsR.string.settings_last_crash_export),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2029,7 +2124,7 @@ private fun SettingsErrorLogPage(
                     .heightIn(min = 48.dp)
                     .testTag("error_log_clear_button"),
                 onClick = { showClearConfirmDialog = true },
-                enabled = logText.isNotBlank(),
+                enabled = logText.isNotBlank() || lastCrashText.isNotBlank(),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,

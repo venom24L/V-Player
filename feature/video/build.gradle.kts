@@ -1,6 +1,8 @@
 plugins {
   alias(libs.plugins.android.library)
   alias(libs.plugins.kotlin.compose)
+  alias(libs.plugins.google.devtools.ksp)
+  alias(libs.plugins.dagger.hilt)
 }
 
 android {
@@ -30,8 +32,11 @@ dependencies {
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.compose)
+  implementation(libs.androidx.media3.common)
+  implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.hilt.android)
+  ksp(libs.hilt.compiler)
 
   testImplementation(libs.junit)
 }

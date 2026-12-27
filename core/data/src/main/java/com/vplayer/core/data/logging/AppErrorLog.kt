@@ -41,6 +41,7 @@ internal data class LogEntry(
  */
 object AppErrorLog {
     private const val LOG_FILE_NAME = "vplayer_error_log.txt"
+    private const val LAST_CRASH_FILE_NAME = "vplayer_last_crash.txt"
     private const val SHARED_LOGS_DIR = "shared_logs"
     private const val PREFS_NAME = "vplayer_error_log_prefs"
     private const val KEY_LAST_EXIT_TS = "last_recorded_exit_timestamp_ms"
@@ -64,6 +65,9 @@ object AppErrorLog {
     private var logFile: File? = null
 
     @Volatile
+    private var lastCrashFile: File? = null
+
+    @Volatile
     private var appContextRef: Context? = null
 
     @Volatile
@@ -75,9 +79,13 @@ object AppErrorLog {
     private val _logText = MutableStateFlow("")
     val logText: StateFlow<String> = _logText.asStateFlow()
 
+    private val _lastCrashText = MutableStateFlow("")
+    val lastCrashText: StateFlow<String> = _lastCrashText.asStateFlow()
+
     fun init(context: Context, versionName: String = "", versionCode: Long = 0L) {
         val appContext = context.applicationContext
         val file = File(appContext.filesDir, LOG_FILE_NAME)
+        val crashFile = File(appContext.filesDir, LAST_CRASH_FILE_NAME)
         val version = buildString {
             append(versionName.ifBlank { "?" })
             if (versionCode > 0L) {
@@ -89,9 +97,11 @@ object AppErrorLog {
         synchronized(lock) {
             appContextRef = appContext
             logFile = file
+            lastCrashFile = crashFile
             appVersionLabel = version
             isInitialized = true
             _logText.value = readFileSafe(file)
+            _lastCrashText.value = readFileSafe(crashFile)
         }
         recordHistoricalProcessExits(appContext)
     }
@@ -180,6 +190,7 @@ object AppErrorLog {
         Log.e(ANDROID_TAG, "[$tag] $message", throwable)
         val entry = formatEntry(level = "FATAL", tag = tag, message = message, throwable = throwable)
         appendEntrySync(entry)
+        writeLastCrashSync(entry)
     }
 
     /**
@@ -238,19 +249,28 @@ object AppErrorLog {
     fun refresh() {
         ioScope.launch {
             recordHistoricalProcessExits()
-            val file = logFile ?: return@launch
-            val text = synchronized(lock) { readFileSafe(file) }
+            val file = logFile
+            val crashFile = lastCrashFile
+            val text = synchronized(lock) {
+                if (file != null) readFileSafe(file) else ""
+            }
+            val crashText = synchronized(lock) {
+                if (crashFile != null) readFileSafe(crashFile) else ""
+            }
             _logText.value = text
+            _lastCrashText.value = crashText
         }
     }
 
     /**
-     * Deletes the persisted error log file and clears [logText].
+     * Deletes the persisted error log file and clears [logText] and [lastCrashText].
      */
     fun clear() {
         synchronized(lock) {
             runCatching { logFile?.delete() }
+            runCatching { lastCrashFile?.delete() }
             _logText.value = ""
+            _lastCrashText.value = ""
         }
     }
 
@@ -325,6 +345,12 @@ object AppErrorLog {
         appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         appendLine("App: $appVersionLabel")
         appendLine("----------------------------------------")
+        val lastCrash = synchronized(lock) { _lastCrashText.value }
+        if (lastCrash.isNotBlank()) {
+            appendLine("Last Fatal Crash:")
+            appendLine(lastCrash.trimEnd())
+            appendLine("----------------------------------------")
+        }
         if (!systemExitsReport.isNullOrBlank()) {
             appendLine("System Process Exits (Background Kills / Crashes / ANR):")
             appendLine(systemExitsReport.trimEnd())
@@ -380,6 +406,51 @@ object AppErrorLog {
         nowMs: Long = System.currentTimeMillis(),
     ): Result<Uri> = runCatching {
         val file = createShareLogFile(context, range, nowMs)
+        FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+    }
+
+    /**
+     * Creates a dedicated `.txt` file containing only device metadata and the last recorded fatal crash.
+     */
+    fun createLastCrashShareFile(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+    ): File {
+        val appContext = context.applicationContext
+        val crash = synchronized(lock) {
+            val file = lastCrashFile
+            if (file != null && file.exists()) readFileSafe(file) else _lastCrashText.value
+        }
+        val report = buildString {
+            appendLine("V-Player Last Crash Report")
+            appendLine("Exported: ${formatTimestamp(nowMs)}")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("App: $appVersionLabel")
+            appendLine("----------------------------------------")
+            if (crash.isBlank()) {
+                appendLine("(no fatal crash recorded)")
+            } else {
+                appendLine(crash.trimEnd())
+            }
+        }
+        val dir = File(appContext.cacheDir, SHARED_LOGS_DIR).apply { mkdirs() }
+        pruneOldExportFiles(dir, nowMs)
+        val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
+        val targetFile = File(dir, "vplayer_last_crash_${fileStamp}.txt")
+        targetFile.writeText(report, Charsets.UTF_8)
+        return targetFile
+    }
+
+    fun exportLastCrashUri(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Result<Uri> = runCatching {
+        val file = createLastCrashShareFile(context, nowMs)
         FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -604,6 +675,18 @@ object AppErrorLog {
                 }
                 file.writeText(combined, Charsets.UTF_8)
                 _logText.value = combined
+            }
+        }
+    }
+
+    private fun writeLastCrashSync(entry: String) {
+        synchronized(lock) {
+            val crashFile = lastCrashFile ?: return
+            if (!isInitialized) return
+            runCatching {
+                crashFile.parentFile?.mkdirs()
+                crashFile.writeText(entry, Charsets.UTF_8)
+                _lastCrashText.value = entry
             }
         }
     }

@@ -12,6 +12,7 @@ import coil3.memory.MemoryCache
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.video.VideoThumbnailLoader
 import dagger.hilt.android.HiltAndroidApp
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -55,12 +56,14 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
         }
         // Only persist meaningful memory-pressure warnings so UI_HIDDEN doesn't flood the log.
         if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            VideoThumbnailLoader.clearCache()
             AppErrorLog.warn("AppMemory", "onTrimMemory($levelLabel)")
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
+        VideoThumbnailLoader.clearCache()
         AppErrorLog.warn("AppMemory", "onLowMemory() received from Android")
     }
 

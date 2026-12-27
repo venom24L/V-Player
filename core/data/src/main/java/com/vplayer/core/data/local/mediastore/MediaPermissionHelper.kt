@@ -55,11 +55,20 @@ object MediaPermissionHelper {
             requiredAudioReadPermission(),
         ) == PackageManager.PERMISSION_GRANTED
 
-    fun hasVideoReadPermission(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(
-            context,
-            requiredVideoReadPermission(),
-        ) == PackageManager.PERMISSION_GRANTED
+    fun hasVideoReadPermission(context: Context): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                requiredVideoReadPermission(),
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            ) == PackageManager.PERMISSION_GRANTED
+    }
 
     fun hasNotificationPermission(context: Context): Boolean {
         val perm = requiredNotificationPermission() ?: return true

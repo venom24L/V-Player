@@ -61,6 +61,12 @@ interface PlayerController {
      */
     fun attachVideoPlayerSink(onPlayerReady: (Player?) -> Unit) {}
 
+    /**
+     * Pauses audio playback cleanly when launching the standalone video player
+     * WITHOUT clearing or mutating the active music queue.
+     */
+    fun pauseForExternalVideo() {}
+
     fun clearError() {}
 
     fun updateTrackMetadata(trackId: Long, displayTitle: String, fontKey: String?) {}

@@ -51,6 +51,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -76,6 +77,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -665,6 +667,8 @@ fun LibraryRoute(
         onTogglePlayPause = viewModel::togglePlayPause,
         onSkipNext = viewModel::skipToNext,
         onOpenFullPlayer = onOpenFullPlayer,
+        onOpenLocalVideo = onOpenLocalVideo,
+        videoPlayTimeMs = appPrefs.videoPlayTimeMs,
         onPickLocalVideo = {
             videoPickerLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
@@ -722,6 +726,8 @@ fun LibraryScreen(
     onSkipNext: () -> Unit,
     onOpenFullPlayer: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenLocalVideo: (Uri) -> Unit = {},
+    videoPlayTimeMs: Long = 0L,
     onPickLocalVideo: () -> Unit = {},
     onClearPlayerError: () -> Unit = {},
     suppressPlaybackErrorSnackbar: Boolean = false,
@@ -1031,57 +1037,81 @@ fun LibraryScreen(
                     }
                 }
                 val activePillColor = MaterialTheme.colorScheme.onBackground
+                val appLayoutDirection = LocalLayoutDirection.current
+                val audioTabs = remember { LibraryTab.entries.filter { it != LibraryTab.VIDEOS } }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                        .drawBehind {
-                            if (hasActiveBounds) {
-                                val left = pillLeft.value
-                                val right = pillRight.value
-                                val width = (right - left).coerceAtLeast(0f)
-                                if (width > 0f) {
-                                    val pillHeight = 34.dp.toPx().coerceAtMost(size.height)
-                                    val top = (size.height - pillHeight) / 2f
-                                    drawRoundRect(
-                                        color = activePillColor,
-                                        topLeft = Offset(x = left, y = top),
-                                        size = Size(width = width, height = pillHeight),
-                                        cornerRadius = CornerRadius(pillHeight / 2f, pillHeight / 2f),
+                // Outer LTR guarantees the Videos tab stays pinned to the physical far-right edge
+                // in BOTH Arabic (RTL) and English (LTR), separated from audio tabs by a hairline divider.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("library_tabs_bar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState())
+                                    .drawBehind {
+                                        if (hasActiveBounds && currentTab != LibraryTab.VIDEOS) {
+                                            val left = pillLeft.value
+                                            val right = pillRight.value
+                                            val width = (right - left).coerceAtLeast(0f)
+                                            if (width > 0f) {
+                                                val pillHeight = 34.dp.toPx().coerceAtMost(size.height)
+                                                val top = (size.height - pillHeight) / 2f
+                                                drawRoundRect(
+                                                    color = activePillColor,
+                                                    topLeft = Offset(x = left, y = top),
+                                                    size = Size(width = width, height = pillHeight),
+                                                    cornerRadius = CornerRadius(pillHeight / 2f, pillHeight / 2f),
+                                                )
+                                            }
+                                        }
+                                    },
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                audioTabs.forEach { tab ->
+                                    val label = stringResource(tab.labelRes)
+                                    NothingPillTab(
+                                        label = label,
+                                        isSelected = currentTab == tab,
+                                        useExternalIndicator = currentTab != LibraryTab.VIDEOS && hasActiveBounds,
+                                        onClick = { onSelectTab(tab) },
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            val pos = coords.positionInParent().x
+                                            val width = coords.size.width.toFloat()
+                                            val existing = tabBounds[tab]
+                                            if (existing?.first != pos || existing.second != width) {
+                                                tabBounds[tab] = pos to width
+                                            }
+                                        },
+                                        testTag = "library_tab_${tab.name.lowercase()}",
                                     )
                                 }
                             }
-                        },
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val comingSoonText = stringResource(DsR.string.lib_coming_soon_suffix)
-                    LibraryTab.entries.forEach { tab ->
-                        val baseLabel = stringResource(tab.labelRes)
-                        val label = if (tab.isComingSoon) {
-                            stringResource(DsR.string.lib_tab_coming_soon_fmt, baseLabel, comingSoonText)
-                        } else {
-                            baseLabel
                         }
-                        val baseModifier = if (tab.isComingSoon) Modifier.alpha(0.45f) else Modifier
+
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(MaterialTheme.colorScheme.outline)
+                                .testTag("library_tab_videos_divider"),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+
                         NothingPillTab(
-                            label = label,
-                            isSelected = currentTab == tab && !tab.isComingSoon,
-                            useExternalIndicator = !tab.isComingSoon && hasActiveBounds,
-                            onClick = { onSelectTab(tab) },
-                            modifier = baseModifier.onGloballyPositioned { coords ->
-                                if (!tab.isComingSoon) {
-                                    val pos = coords.positionInParent().x
-                                    val width = coords.size.width.toFloat()
-                                    val existing = tabBounds[tab]
-                                    if (existing?.first != pos || existing.second != width) {
-                                        tabBounds[tab] = pos to width
-                                    }
-                                }
-                            },
-                            testTag = "library_tab_${tab.name.lowercase()}",
+                            label = stringResource(LibraryTab.VIDEOS.labelRes),
+                            isSelected = currentTab == LibraryTab.VIDEOS,
+                            useExternalIndicator = false,
+                            onClick = { onSelectTab(LibraryTab.VIDEOS) },
+                            testTag = "library_tab_videos",
                         )
                     }
                 }
@@ -1530,8 +1560,10 @@ fun LibraryScreen(
                                 recentlyPlayedDetailListState = recentlyPlayedDetailListState,
                             )
 
-                            LibraryTab.VIDEOS -> VideosComingSoonStateView(
+                            LibraryTab.VIDEOS -> VideosTabContent(
+                                onOpenVideo = onOpenLocalVideo,
                                 onPickLocalVideo = onPickLocalVideo,
+                                videoPlayTimeMs = videoPlayTimeMs,
                             )
                         }
                     }
@@ -2589,20 +2621,6 @@ private fun ErrorStateView(
         actionLabel = stringResource(DsR.string.ui_retry),
         onActionClick = onRetry,
         testTag = "library_state_error",
-    )
-}
-
-@Composable
-private fun VideosComingSoonStateView(
-    onPickLocalVideo: () -> Unit = {},
-) {
-    CenteredStateCard(
-        iconPainter = painterResource(VPlayerUiIcons.Videocam),
-        title = stringResource(DsR.string.lib_state_videos_title),
-        subtitle = stringResource(DsR.string.lib_state_videos_subtitle),
-        actionLabel = stringResource(DsR.string.video_open_local_button),
-        onActionClick = onPickLocalVideo,
-        testTag = "library_state_videos_soon",
     )
 }
 

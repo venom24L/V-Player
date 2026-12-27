@@ -176,19 +176,22 @@ class FavoritesPlaylistTest {
             }
         }
 
-        // Open quick menu -> tap Add to favorites -> confirmation snackbar shows
-        composeRule.onNodeWithTag("np_quick_menu_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("إضافة إلى المفضلة").assertIsDisplayed()
-        composeRule.onNodeWithTag("np_menu_favorite_item").performClick()
+        // Tap heart button -> confirmation snackbar shows and state updates
+        composeRule.onNodeWithTag("np_favorite_button").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("تمت الإضافة إلى قائمة المفضلة").assertIsDisplayed()
 
-        // Reopen quick menu -> reflects updated state ("إزالة من المفضلة")
+        // Tap heart button again -> removes from favorites
+        composeRule.onNodeWithTag("np_favorite_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("تمت الإزالة من المفضلة").assertIsDisplayed()
+
+        // Open quick menu -> verify favorite item was removed from menu
         composeRule.onNodeWithTag("np_quick_menu_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("إزالة من المفضلة").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_menu_favorite_item").assertDoesNotExist()
+        composeRule.onNodeWithText("إضافة إلى المفضلة").assertDoesNotExist()
     }
 
     @Test

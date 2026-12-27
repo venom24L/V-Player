@@ -31,7 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -630,7 +630,7 @@ fun QueueScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
+                                        .absoluteOffset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
                                         .graphicsLayer {
                                             translationY = if (isDragging) dragOffsetY else 0f
                                             alpha = if (isDragging) 0.92f else 1f

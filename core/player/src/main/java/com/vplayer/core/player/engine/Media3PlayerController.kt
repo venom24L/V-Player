@@ -600,6 +600,30 @@ class Media3PlayerController private constructor(
         }
     }
 
+    override fun pauseForExternalVideo() {
+        val current = mediaController
+        if (current == null || !current.isConnected) {
+            if (!_uiState.value.isPlaying) {
+                return
+            }
+        }
+        withControllerOnMain("pauseForExternalVideo") { controller ->
+            val gapPending = isAutoTransitionGapActive(controller)
+            if (controller.isPlaying || gapPending) {
+                isAutoTransitionGapObserved = false
+                val posMs = controller.currentPosition.coerceAtLeast(0L)
+                val trackId = _uiState.value.currentTrack?.id
+                controller.pause()
+                syncFromController()
+                if (trackId != null) {
+                    controllerScope.launch {
+                        runCatching { playbackSessionStore.updatePosition(trackId, posMs) }
+                    }
+                }
+            }
+        }
+    }
+
     override fun seekTo(positionMs: Long) {
         val currentState = _uiState.value
         val activeController = mediaController

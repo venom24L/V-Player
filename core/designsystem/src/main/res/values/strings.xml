@@ -251,7 +251,7 @@
     <string name="widget_empty_title">لا يوجد مقطع حالياً</string>
     <string name="widget_empty_artist">اضغط لفتح المكتبة</string>
 
-    <!-- Lazy Video Player -->
+    <!-- Video Library & Standalone Video Player -->
     <string name="video_open_local_button">اختيار فيديو للتشغيل</string>
     <string name="video_default_title">فيديو محلي</string>
     <string name="video_cd_back">إغلاق مشغل الفيديو</string>
@@ -261,6 +261,36 @@
     <string name="video_gesture_seek_fmt">%1$s / %2$s</string>
     <string name="video_resume_badge">تم الاستكمال من %1$s</string>
     <string name="video_hint_gestures">يمين: الصوت · يسار: السطوع · أفقي: تقديم/ترجيع</string>
+    <string name="video_tab_all">الكل</string>
+    <string name="video_tab_folders">المجلدات</string>
+    <string name="video_search_placeholder">ابحث عن فيديو أو مجلد…</string>
+    <string name="video_cd_clear_search">مسح بحث الفيديو</string>
+    <string name="video_cd_back_folders">العودة لمجلدات الفيديو</string>
+    <string name="video_loading">جارٍ فحص الفيديوهات…</string>
+    <string name="video_permission_title">يلزم إذن الوصول للفيديوهات</string>
+    <string name="video_permission_subtitle">اسمح للتطبيق بقراءة فيديوهات جهازك لعرضها في المكتبة وتشغيلها.</string>
+    <string name="video_permission_grant">منح الإذن</string>
+    <string name="video_permission_settings">فتح إعدادات التطبيق</string>
+    <string name="video_empty_title">لا توجد فيديوهات</string>
+    <string name="video_empty_subtitle">لم يتم العثور على ملفات فيديو على جهازك.</string>
+    <string name="video_no_results_title">لا توجد نتائج</string>
+    <string name="video_no_results_subtitle">لا يوجد فيديو يطابق «%1$s».</string>
+    <string name="video_folder_count_fmt">%1$d فيديو</string>
+    <string name="video_watch_time_fmt">وقت المشاهدة: %1$s</string>
+    <string name="video_cd_seek_back_10">ترجيع ١٠ ثوانٍ</string>
+    <string name="video_cd_seek_forward_10">تقديم ١٠ ثوانٍ</string>
+    <string name="video_seek_back_10_badge">-١٠ ث</string>
+    <string name="video_seek_forward_10_badge">+١٠ ث</string>
+    <string name="video_cd_rotate">تدوير الشاشة</string>
+    <string name="video_cd_fit_fill">تغيير وضع العرض</string>
+    <string name="video_mode_fit">ملاءمة</string>
+    <string name="video_mode_fill">ملء الشاشة</string>
+    <string name="video_cd_speed">سرعة التشغيل</string>
+    <string name="video_cd_lock">قفل اللمس</string>
+    <string name="video_cd_unlock">إلغاء قفل اللمس</string>
+    <string name="video_locked_hint">الشاشة مقفلة · اضغط القفل للإلغاء</string>
+    <string name="video_error_unsupported_title">تعذّر تشغيل الفيديو</string>
+    <string name="video_error_unsupported_msg">هذا الملف غير مدعوم أو تالف أو تعذّر الوصول إليه.</string>
 
     <!-- Settings Screen, Sections, Layout Direction & Language -->
     <string name="settings_title">الإعدادات</string>
@@ -460,6 +490,10 @@
     <string name="settings_error_log_range_count_fmt">%1$d حدث</string>
     <string name="settings_error_log_share_confirm">مشاركة TXT</string>
     <string name="settings_error_log_share_cancel">إلغاء</string>
+    <string name="settings_last_crash_title">آخر كراش مسجّل</string>
+    <string name="settings_last_crash_export">تصدير آخر كراش</string>
+    <string name="settings_last_crash_share_subject">تقرير آخر كراش في V-Player</string>
+    <string name="video_error_init_msg">تعذّرت تهيئة مشغل الفيديو على هذا الجهاز. تم حفظ التفاصيل في سجل الأخطاء.</string>
 
     <!-- Multi-Select, Fast Scroller & Mini Player Time Toggle -->
     <string name="lib_selected_count_fmt">محدد: %1$d</string>

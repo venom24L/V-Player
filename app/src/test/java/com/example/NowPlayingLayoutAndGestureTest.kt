@@ -58,14 +58,14 @@ class NowPlayingLayoutAndGestureTest {
     )
 
     private fun assertArtworkStrictlyInsideSlot() {
-        val closeBounds = composeRule.onNodeWithTag("np_close_button").getUnclippedBoundsInRoot()
+        val headerBounds = composeRule.onNodeWithTag("np_pull_down_header").getUnclippedBoundsInRoot()
         val artBounds = composeRule.onNodeWithTag("np_album_art").getUnclippedBoundsInRoot()
         val titleBounds = composeRule.onNodeWithTag("np_track_title").getUnclippedBoundsInRoot()
         val pullAreaBounds = composeRule.onNodeWithTag("np_pull_down_area").getUnclippedBoundsInRoot()
 
         assertTrue(
-            "Album art top (${artBounds.top}) must be below close button bottom (${closeBounds.bottom})",
-            artBounds.top >= closeBounds.bottom - 1.dp,
+            "Album art top (${artBounds.top}) must be below header bottom (${headerBounds.bottom})",
+            artBounds.top >= headerBounds.bottom - 1.dp,
         )
         assertTrue(
             "Album art bottom (${artBounds.bottom}) must be above track title top (${titleBounds.top})",
@@ -127,9 +127,12 @@ class NowPlayingLayoutAndGestureTest {
             }
         }
 
-        composeRule.onNodeWithTag("np_close_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_close_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("np_pull_down_header").assertIsDisplayed()
         composeRule.onNodeWithTag("np_album_art").assertIsDisplayed()
         composeRule.onNodeWithTag("np_track_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_quick_menu_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_favorite_button").assertIsDisplayed()
         assertArtworkStrictlyInsideSlot()
     }
 
@@ -227,7 +230,7 @@ class NowPlayingLayoutAndGestureTest {
             }
         }
 
-        val initialHeaderTop = composeRule.onNodeWithTag("np_close_button").getUnclippedBoundsInRoot().top
+        val initialHeaderTop = composeRule.onNodeWithTag("np_pull_down_header").getUnclippedBoundsInRoot().top
         assertArtworkStrictlyInsideSlot()
 
         // Pull down far enough to trigger dismiss (simulating mini-player dismiss gesture)
@@ -242,12 +245,82 @@ class NowPlayingLayoutAndGestureTest {
         sessionId++
         composeRule.waitForIdle()
 
-        val reopenedHeaderTop = composeRule.onNodeWithTag("np_close_button").getUnclippedBoundsInRoot().top
+        val reopenedHeaderTop = composeRule.onNodeWithTag("np_pull_down_header").getUnclippedBoundsInRoot().top
         assertTrue(
             "Header top after reopen ($reopenedHeaderTop) must match initial top ($initialHeaderTop)",
             kotlin.math.abs(reopenedHeaderTop.value - initialHeaderTop.value) <= 1f,
         )
         assertArtworkStrictlyInsideSlot()
+    }
+
+    @Test
+    fun `below-cover row keeps menu and heart on physical left and title on right in Arabic RTL`() {
+        assertBelowCoverRowFixedLayout(LayoutDirection.Rtl, "ar")
+    }
+
+    @Test
+    fun `below-cover row keeps menu and heart on physical left and title on right in English LTR`() {
+        assertBelowCoverRowFixedLayout(LayoutDirection.Ltr, "en")
+    }
+
+    private fun assertBelowCoverRowFixedLayout(dir: LayoutDirection, languageTag: String) {
+        val longTrack = sampleTrack(99L).copy(
+            title = "Very Long Track Title That Wraps Across Two Lines On A Galaxy A06 Screen",
+            artist = "Artist Name",
+            isFavorite = true,
+        )
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = dir, languageTag = languageTag) {
+                Box(modifier = Modifier.width(360.dp).height(760.dp)) {
+                    NowPlayingScreen(
+                        uiState = PlayerScreenUiState(
+                            playerState = PlayerUiState(
+                                currentTrack = longTrack,
+                                queue = listOf(longTrack),
+                                isPlaying = true,
+                                durationMs = 210_000L,
+                            ),
+                        ),
+                        onDismiss = {},
+                        onSeekTo = {},
+                        onSeekForward15s = {},
+                        onSeekBackward15s = {},
+                        onTogglePlayPause = {},
+                        onSkipNext = {},
+                        onSkipPrevious = {},
+                        onToggleShuffle = {},
+                        onCycleRepeat = {},
+                        onSelectSpeed = {},
+                        onToggleHalftone = {},
+                        onToggleFavorite = {},
+                        onShareTrack = {},
+                        onToggleEqEnabled = {},
+                        onSelectEqPreset = {},
+                        onSetEqBandLevel = { _, _ -> },
+                        onSetBassBoost = {},
+                        onStartSleepTimer = {},
+                        onCancelSleepTimer = {},
+                        onPlayQueueIndex = {},
+                        onMoveQueueItem = { _, _ -> },
+                        onRemoveQueueItem = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val menuBounds = composeRule.onNodeWithTag("np_quick_menu_button").getUnclippedBoundsInRoot()
+        val heartBounds = composeRule.onNodeWithTag("np_favorite_button").getUnclippedBoundsInRoot()
+        val titleBounds = composeRule.onNodeWithTag("np_track_title").getUnclippedBoundsInRoot()
+        val artBounds = composeRule.onNodeWithTag("np_album_art").getUnclippedBoundsInRoot()
+        val queueToolBounds = composeRule.onNodeWithTag("np_tool_queue").getUnclippedBoundsInRoot()
+
+        assertTrue("[$dir] Menu must be left of heart", menuBounds.left < heartBounds.left)
+        assertTrue("[$dir] Heart must be left of title", heartBounds.left < titleBounds.left)
+        assertTrue("[$dir] Row must sit below album art", titleBounds.top >= artBounds.bottom - 1.dp)
+        assertTrue("[$dir] Bottom toolbar must fit inside A06 height (bottom=${queueToolBounds.bottom})", queueToolBounds.bottom <= 760.dp)
+        val artWidth = artBounds.right - artBounds.left
+        val artHeight = artBounds.bottom - artBounds.top
+        assertTrue("[$dir] Album art must remain square ($artWidth x $artHeight)", kotlin.math.abs((artWidth - artHeight).value) <= 2f)
     }
 
     @Test

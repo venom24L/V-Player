@@ -16,7 +16,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -338,24 +337,22 @@ fun NowPlayingScreen(
                 .align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 1. Top bar: back button, album/section label in Monospace, quick menu
-            Row(
+            // 1. Minimal top pull-down header (arrow & menu removed; swipe down or system Back closes)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(topDragGestureModifier)
+                    .padding(top = 2.dp, bottom = 4.dp)
                     .testTag("np_pull_down_header"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                NothingIconButton(
-                    painter = painterResource(VPlayerUiIcons.ChevronDown),
-                    contentDescription = stringResource(DsR.string.np_cd_close),
-                    visualSize = 42.dp,
-                    iconSize = 22.dp,
-                    onClick = onDismiss,
-                    testTag = "np_close_button",
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 3.5.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.40f)),
                 )
-
                 Text(
                     text = headerTitleText,
                     style = VPlayerThemeExtras.textStyles.duration.copy(
@@ -367,151 +364,25 @@ fun NowPlayingScreen(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .padding(horizontal = 8.dp)
                         .testTag("np_header_title"),
                 )
-
-                Box {
-                    NothingIconButton(
-                        painter = painterResource(VPlayerUiIcons.More),
-                        contentDescription = stringResource(DsR.string.np_cd_quick_menu),
-                        visualSize = 42.dp,
-                        iconSize = 20.dp,
-                        onClick = { showQuickMenu = true },
-                        testTag = "np_quick_menu_button",
-                    )
-
-                    DropdownMenu(
-                        expanded = showQuickMenu,
-                        onDismissRequest = { showQuickMenu = false },
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ) {
-                        if (track != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = stringResource(
-                                            if (track.isFavorite) {
-                                                DsR.string.np_menu_favorite_remove
-                                            } else {
-                                                DsR.string.np_menu_favorite_add
-                                            },
-                                        ),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(
-                                            if (track.isFavorite) {
-                                                VPlayerUiIcons.HeartFilled
-                                            } else {
-                                                VPlayerUiIcons.HeartOutline
-                                            },
-                                        ),
-                                        contentDescription = stringResource(DsR.string.np_menu_favorite_add),
-                                        tint = if (track.isFavorite) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showQuickMenu = false
-                                    val willBeFavorite = !track.isFavorite
-                                    onToggleFavorite(track)
-                                    val feedbackMsg = context.getString(
-                                        if (willBeFavorite) {
-                                            DsR.string.favorites_msg_added_one
-                                        } else {
-                                            DsR.string.favorites_msg_removed_one
-                                        },
-                                    )
-                                    dismissScope.launch {
-                                        snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar(feedbackMsg)
-                                    }
-                                },
-                                modifier = Modifier.testTag("np_menu_favorite_item"),
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = stringResource(DsR.string.action_share),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(VPlayerUiIcons.Share),
-                                        contentDescription = stringResource(DsR.string.action_share),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showQuickMenu = false
-                                    onShareTrack(track)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = stringResource(DsR.string.action_edit_info),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(VPlayerUiIcons.Edit),
-                                        contentDescription = stringResource(DsR.string.action_edit_info),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showQuickMenu = false
-                                    showEditInfoDialog = true
-                                },
-                                modifier = Modifier.testTag("np_menu_edit_info_item"),
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = stringResource(DsR.string.action_file_info),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(VPlayerUiIcons.Info),
-                                        contentDescription = stringResource(DsR.string.action_file_info),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showQuickMenu = false
-                                    showFileInfoDialog = true
-                                },
-                            )
-                        }
-                    }
-                }
             }
 
-            // 2. Center: bounded dotted-frame album art sized to available slot (never overlaps header/title)
+            // 2. Center: bounded square dotted-frame album art (~85% of screen width, auto-shrinks if space is tight)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 14.dp)
+                    .padding(vertical = 8.dp)
                     .clipToBounds()
                     .then(topDragGestureModifier)
                     .testTag("np_pull_down_area"),
                 contentAlignment = Alignment.Center,
             ) {
-                val artSide = minOf(maxWidth * 0.88f, maxHeight).coerceAtLeast(0.dp)
+                val targetWidth = (maxWidth + 40.dp) * 0.85f
+                val artSide = minOf(targetWidth, maxWidth, maxHeight).coerceAtLeast(0.dp)
                 val activeEdgeSoftness = if (!track?.coverPath.isNullOrBlank()) {
                     (track?.edgeSoftness ?: 0f).coerceIn(0f, 1f)
                 } else {
@@ -536,58 +407,196 @@ fun NowPlayingScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Track title in selected custom font or default Dot-Matrix font with smooth Marquee
+            // 3. Single row below cover with FIXED screen sides in Arabic & English:
+            //    LEFT: 3-dots menu + Favorite heart
+            //    RIGHT: Track title (max 2 lines, ellipsis, no marquee) + Artist name, right-aligned
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
             val resolvedTitleFont = resolveTrackTitleFontFamily(track?.fontKey, DotMatrixFont)
-            Crossfade(
-                targetState = Triple(track?.id, displayTitle, track?.fontKey),
-                animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
-                label = "np_title_crossfade",
-            ) { (_, titleText, fontKey) ->
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.displaySmall.copy(
-                        fontFamily = resolveTrackTitleFontFamily(fontKey, resolvedTitleFont),
-                        textDirection = TextDirection.ContentOrRtl,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
+            val displayArtist = track?.artist ?: stringResource(DsR.string.np_no_track_subtitle)
+            val isFavorite = track?.isFavorite == true
+
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (animationsEnabled) {
-                                Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                            } else {
-                                Modifier
+                        .then(topDragGestureModifier),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Physically LEFT: 3-dots menu + Heart favorite button
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            NothingIconButton(
+                                painter = painterResource(VPlayerUiIcons.More),
+                                contentDescription = stringResource(DsR.string.np_cd_quick_menu),
+                                visualSize = 40.dp,
+                                iconSize = 20.dp,
+                                onClick = { showQuickMenu = true },
+                                testTag = "np_quick_menu_button",
+                            )
+
+                            CompositionLocalProvider(LocalLayoutDirection provides outerLayoutDirection) {
+                                DropdownMenu(
+                                    expanded = showQuickMenu,
+                                    onDismissRequest = { showQuickMenu = false },
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                ) {
+                                    if (track != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(DsR.string.action_share),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(VPlayerUiIcons.Share),
+                                                    contentDescription = stringResource(DsR.string.action_share),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showQuickMenu = false
+                                                onShareTrack(track)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(DsR.string.action_edit_info),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(VPlayerUiIcons.Edit),
+                                                    contentDescription = stringResource(DsR.string.action_edit_info),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showQuickMenu = false
+                                                showEditInfoDialog = true
+                                            },
+                                            modifier = Modifier.testTag("np_menu_edit_info_item"),
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(DsR.string.action_file_info),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(VPlayerUiIcons.Info),
+                                                    contentDescription = stringResource(DsR.string.action_file_info),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showQuickMenu = false
+                                                showFileInfoDialog = true
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        NothingIconButton(
+                            painter = painterResource(
+                                if (isFavorite) {
+                                    VPlayerUiIcons.HeartFilled
+                                } else {
+                                    VPlayerUiIcons.HeartOutline
+                                },
+                            ),
+                            contentDescription = stringResource(
+                                if (isFavorite) {
+                                    DsR.string.np_menu_favorite_remove
+                                } else {
+                                    DsR.string.np_menu_favorite_add
+                                },
+                            ),
+                            isActive = isFavorite,
+                            enabled = track != null,
+                            visualSize = 40.dp,
+                            iconSize = 20.dp,
+                            onClick = {
+                                val current = track ?: return@NothingIconButton
+                                val willBeFavorite = !current.isFavorite
+                                onToggleFavorite(current)
+                                val feedbackMsg = context.getString(
+                                    if (willBeFavorite) {
+                                        DsR.string.favorites_msg_added_one
+                                    } else {
+                                        DsR.string.favorites_msg_removed_one
+                                    },
+                                )
+                                dismissScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(feedbackMsg)
+                                }
                             },
+                            testTag = "np_favorite_button",
                         )
-                        .testTag("np_track_title"),
-                )
-            }
+                    }
 
-            Spacer(modifier = Modifier.height(4.dp))
+                    // Physically RIGHT: Title (max 2 lines, ellipsis, no marquee) + Artist, right-aligned
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        Crossfade(
+                            targetState = Triple(track?.id, displayTitle, track?.fontKey),
+                            animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+                            label = "np_title_crossfade",
+                        ) { (_, titleText, fontKey) ->
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = resolveTrackTitleFontFamily(fontKey, resolvedTitleFont),
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 28.sp,
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Right,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("np_track_title"),
+                            )
+                        }
 
-            val displayArtist = track?.artist ?: stringResource(DsR.string.np_no_track_subtitle)
-            Crossfade(
-                targetState = track?.id to displayArtist,
-                animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
-                label = "np_artist_crossfade",
-            ) { (_, artistText) ->
-                Text(
-                    text = artistText,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        textDirection = TextDirection.ContentOrRtl,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        Crossfade(
+                            targetState = track?.id to displayArtist,
+                            animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+                            label = "np_artist_crossfade",
+                        ) { (_, artistText) ->
+                            Text(
+                                text = artistText,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Right,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
             }
 
             if (playerState.errorCode != null || !playerState.errorMessage.isNullOrBlank()) {
@@ -643,7 +652,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // 3. Progress row (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -714,14 +723,14 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // 4. Transport controls (STRICTLY LTR in Arabic & English)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // Compact dynamic -Ns / Bookmark / +Ns controls for stories & podcasts
                     val seekSeconds = playerState.seekIntervalSeconds.coerceIn(1, 600)
@@ -857,9 +866,9 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             DottedDivider()
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // 5. Bottom toolbar opening the 5 dedicated Bottom Sheets
             Row(

@@ -155,7 +155,7 @@ class ArtistsAlbumsRobolectricTest {
         composeRule.onNodeWithTag("library_tab_albums").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("library_tab_playlists").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("library_tab_folders").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("library_tab_videos").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("library_tab_videos").assertIsDisplayed()
 
         // Unknown artist shows under "غير معروف"
         composeRule.onNodeWithText("غير معروف").assertIsDisplayed()

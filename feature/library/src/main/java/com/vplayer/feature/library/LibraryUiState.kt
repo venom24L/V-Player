@@ -17,7 +17,7 @@ enum class LibraryTab(@param:StringRes val labelRes: Int, val isComingSoon: Bool
     FOLDERS(DsR.string.lib_tab_folders),
     ARTISTS(DsR.string.lib_tab_artists),
     ALBUMS(DsR.string.lib_tab_albums),
-    VIDEOS(DsR.string.lib_tab_videos, isComingSoon = true),
+    VIDEOS(DsR.string.lib_tab_videos, isComingSoon = false),
 }
 
 data class RecoveryUiState(

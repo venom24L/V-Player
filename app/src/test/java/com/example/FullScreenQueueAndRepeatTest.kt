@@ -1184,6 +1184,61 @@ class FullScreenQueueAndRepeatTest {
     }
 
     @Test
+    fun `queue swipe row follows physical finger direction in Arabic RTL`() {
+        val initialTracks = (1L..3L).map { id -> track(id, "أغنية عربية $id") }
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                QueueScreen(
+                    queue = initialTracks,
+                    currentTrack = initialTracks.first(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onRestoreItem = { _, _, _ -> },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val baselineLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+
+        // Drag right by ~35% width and hold: row must physically shift RIGHT (left increases).
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.25f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(width * 0.35f, 0f))
+        }
+        composeRule.waitForIdle()
+        val afterRightDragLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+        assertTrue(
+            "Expected RTL row to move RIGHT with finger (after=$afterRightDragLeft, baseline=$baselineLeft)",
+            afterRightDragLeft > baselineLeft,
+        )
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        // Drag left by ~35% width and hold: row must physically shift LEFT (left decreases).
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.75f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.35f, 0f))
+        }
+        composeRule.waitForIdle()
+        val afterLeftDragLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+        assertTrue(
+            "Expected RTL row to move LEFT with finger (after=$afterLeftDragLeft, baseline=$baselineLeft)",
+            afterLeftDragLeft < baselineLeft,
+        )
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput { up() }
+        composeRule.waitForIdle()
+    }
+
+    @Test
     fun `swiping to the end then dragging back before releasing does not delete`() {
         val initialTracks = (1L..4L).map { id -> track(id, "Track $id") }
         val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)

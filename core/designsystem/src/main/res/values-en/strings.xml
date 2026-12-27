@@ -251,7 +251,7 @@
     <string name="widget_empty_title">Nothing playing</string>
     <string name="widget_empty_artist">Tap to open library</string>
 
-    <!-- Lazy Video Player -->
+    <!-- Video Library & Standalone Video Player -->
     <string name="video_open_local_button">Pick local video</string>
     <string name="video_default_title">Local video</string>
     <string name="video_cd_back">Close video player</string>
@@ -261,6 +261,36 @@
     <string name="video_gesture_seek_fmt">%1$s / %2$s</string>
     <string name="video_resume_badge">Resumed from %1$s</string>
     <string name="video_hint_gestures">Right: Volume · Left: Brightness · Horizontal: Seek</string>
+    <string name="video_tab_all">All</string>
+    <string name="video_tab_folders">Folders</string>
+    <string name="video_search_placeholder">Search videos or folders…</string>
+    <string name="video_cd_clear_search">Clear video search</string>
+    <string name="video_cd_back_folders">Back to video folders</string>
+    <string name="video_loading">Scanning videos…</string>
+    <string name="video_permission_title">Video permission required</string>
+    <string name="video_permission_subtitle">Allow V-Player to read videos on your device to browse and play them.</string>
+    <string name="video_permission_grant">Grant permission</string>
+    <string name="video_permission_settings">Open app settings</string>
+    <string name="video_empty_title">No videos found</string>
+    <string name="video_empty_subtitle">No video files were found on your device.</string>
+    <string name="video_no_results_title">No results</string>
+    <string name="video_no_results_subtitle">No video matches "%1$s".</string>
+    <string name="video_folder_count_fmt">%1$d videos</string>
+    <string name="video_watch_time_fmt">Watch time: %1$s</string>
+    <string name="video_cd_seek_back_10">Rewind 10 seconds</string>
+    <string name="video_cd_seek_forward_10">Forward 10 seconds</string>
+    <string name="video_seek_back_10_badge">-10s</string>
+    <string name="video_seek_forward_10_badge">+10s</string>
+    <string name="video_cd_rotate">Rotate screen</string>
+    <string name="video_cd_fit_fill">Toggle Fit/Fill</string>
+    <string name="video_mode_fit">Fit</string>
+    <string name="video_mode_fill">Fill</string>
+    <string name="video_cd_speed">Playback speed</string>
+    <string name="video_cd_lock">Lock touch</string>
+    <string name="video_cd_unlock">Unlock touch</string>
+    <string name="video_locked_hint">Screen locked · Tap lock to unlock</string>
+    <string name="video_error_unsupported_title">Cannot play video</string>
+    <string name="video_error_unsupported_msg">This file is unsupported, corrupted, or could not be opened.</string>
 
     <!-- Settings Screen, Sections, Layout Direction & Language -->
     <string name="settings_title">Settings</string>
@@ -460,6 +490,10 @@
     <string name="settings_error_log_range_count_fmt">%1$d entries</string>
     <string name="settings_error_log_share_confirm">Share TXT</string>
     <string name="settings_error_log_share_cancel">Cancel</string>
+    <string name="settings_last_crash_title">Last Recorded Crash</string>
+    <string name="settings_last_crash_export">Export last crash</string>
+    <string name="settings_last_crash_share_subject">V-Player Last Crash Report</string>
+    <string name="video_error_init_msg">Could not initialize the video player on this device. Details were saved to the Error Log.</string>
 
     <!-- Multi-Select, Fast Scroller & Mini Player Time Toggle -->
     <string name="lib_selected_count_fmt">Selected: %1$d</string>

@@ -278,12 +278,12 @@ class NowPlayingDefaultArtworkTest {
     }
 
     private fun assertStrictlyBoundedInSlot() {
-        val closeBounds = composeRule.onNodeWithTag("np_close_button").getUnclippedBoundsInRoot()
+        val headerBounds = composeRule.onNodeWithTag("np_pull_down_header").getUnclippedBoundsInRoot()
         val artBounds = composeRule.onNodeWithTag("np_album_art").getUnclippedBoundsInRoot()
         val titleBounds = composeRule.onNodeWithTag("np_track_title").getUnclippedBoundsInRoot()
         val pullAreaBounds = composeRule.onNodeWithTag("np_pull_down_area").getUnclippedBoundsInRoot()
 
-        assertTrue("Art top >= header bottom", artBounds.top >= closeBounds.bottom - 1.dp)
+        assertTrue("Art top >= header bottom", artBounds.top >= headerBounds.bottom - 1.dp)
         assertTrue("Art bottom <= title top", artBounds.bottom <= titleBounds.top + 1.dp)
         assertTrue("Art top >= slot top", artBounds.top >= pullAreaBounds.top - 1.dp)
         assertTrue("Art bottom <= slot bottom", artBounds.bottom <= pullAreaBounds.bottom + 1.dp)
