@@ -19,6 +19,9 @@ import com.vplayer.core.player.engine.Media3PlayerController
 import com.vplayer.core.player.service.PlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -34,7 +37,28 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class PlaybackMediaItemsIntegrationTest {
 
-    private fun sampleTracks(): List<MediaTrack> = listOf(
+    private fun createSilentWavFile(dir: File, name: String): File {
+        val sampleRate = 8000
+        val numSamples = 4000 // 0.5s silence
+        val dataSize = numSamples * 2
+        val buffer = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(36 + dataSize)
+        buffer.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buffer.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(16)
+        buffer.putShort(1)
+        buffer.putShort(1)
+        buffer.putInt(sampleRate)
+        buffer.putInt(sampleRate * 2)
+        buffer.putShort(2)
+        buffer.putShort(16)
+        buffer.put("data".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(dataSize)
+        return File(dir, name).apply { writeBytes(buffer.array()) }
+    }
+
+    private fun playableSampleTracks(wavDir: File): List<MediaTrack> = listOf(
         MediaTrack(
             id = 101L,
             title = "Track One",
@@ -44,9 +68,9 @@ class PlaybackMediaItemsIntegrationTest {
             folderPath = "/Music",
             durationMs = 120_000L,
             sizeBytes = 2_000_000L,
-            mimeType = "audio/mpeg",
+            mimeType = "audio/wav",
             dateAddedSec = 100L,
-            contentUri = "content://media/external/audio/media/101",
+            contentUri = Uri.fromFile(createSilentWavFile(wavDir, "item_101.wav")).toString(),
             albumArtUri = null,
         ),
         MediaTrack(
@@ -58,9 +82,9 @@ class PlaybackMediaItemsIntegrationTest {
             folderPath = "/Music",
             durationMs = 180_000L,
             sizeBytes = 3_000_000L,
-            mimeType = "audio/mpeg",
+            mimeType = "audio/wav",
             dateAddedSec = 200L,
-            contentUri = "content://media/external/audio/media/102",
+            contentUri = Uri.fromFile(createSilentWavFile(wavDir, "item_102.wav")).toString(),
             albumArtUri = null,
         ),
         MediaTrack(
@@ -72,9 +96,9 @@ class PlaybackMediaItemsIntegrationTest {
             folderPath = "/Music",
             durationMs = 200_000L,
             sizeBytes = 3_500_000L,
-            mimeType = "audio/mpeg",
+            mimeType = "audio/wav",
             dateAddedSec = 300L,
-            contentUri = "content://media/external/audio/media/103",
+            contentUri = Uri.fromFile(createSilentWavFile(wavDir, "item_103.wav")).toString(),
             albumArtUri = null,
         ),
     )
@@ -154,8 +178,9 @@ class PlaybackMediaItemsIntegrationTest {
             ioDispatcher = Dispatchers.IO,
         )
 
+        val wavDir = File(app.cacheDir, "media_items_test_wavs").apply { mkdirs() }
         try {
-            val tracks = sampleTracks()
+            val tracks = playableSampleTracks(wavDir)
             // Dispatch MULTIPLE commands before MediaController finishes connecting to PlaybackService.
             controller.playTrack(tracks[1], tracks)
             controller.setPlaybackSpeed(1.5f)
@@ -220,6 +245,7 @@ class PlaybackMediaItemsIntegrationTest {
             controller.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             serviceController.destroy()
+            wavDir.deleteRecursively()
         }
     }
 }

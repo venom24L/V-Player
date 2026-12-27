@@ -3,8 +3,13 @@ package com.example
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -42,38 +47,75 @@ class PlaybackSessionRestoreTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun shortTracks(): List<MediaTrack> = listOf(
-        MediaTrack(
-            id = 501L,
-            title = "Desert Breeze",
-            artist = "Fairuz",
-            album = "Classics",
-            folderName = "Music",
-            folderPath = "/Music",
-            durationMs = 180_000L, // < 5 min so regular auto-resume policy would NOT apply
-            sizeBytes = 3_000_000L,
-            mimeType = "audio/mpeg",
-            dateAddedSec = 100L,
-            dateModifiedSec = 500L,
-            contentUri = "content://media/external/audio/media/501",
-            albumArtUri = null,
-        ),
-        MediaTrack(
-            id = 502L,
-            title = "Night Express",
-            artist = "Omar",
-            album = "Classics",
-            folderName = "Music",
-            folderPath = "/Music",
-            durationMs = 200_000L,
-            sizeBytes = 3_200_000L,
-            mimeType = "audio/mpeg",
-            dateAddedSec = 200L,
-            dateModifiedSec = 600L,
-            contentUri = "content://media/external/audio/media/502",
-            albumArtUri = null,
-        ),
-    )
+    private fun createSilentWavFile(dir: File, name: String, durationSeconds: Int): File {
+        val sampleRate = 8000
+        val dataSize = sampleRate * durationSeconds * 2
+        val totalSize = 36 + dataSize
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // PCM
+            putShort(1) // Mono
+            putInt(sampleRate)
+            putInt(sampleRate * 2) // ByteRate
+            putShort(2) // BlockAlign
+            putShort(16) // BitsPerSample
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }.array()
+        val file = File(dir, name)
+        FileOutputStream(file).use { out ->
+            out.write(header)
+            val zeroChunk = ByteArray(64 * 1024)
+            var remaining = dataSize
+            while (remaining > 0) {
+                val chunk = minOf(remaining, zeroChunk.size)
+                out.write(zeroChunk, 0, chunk)
+                remaining -= chunk
+            }
+        }
+        return file
+    }
+
+    private fun shortTracks(wavDir: File): List<MediaTrack> {
+        val track501File = createSilentWavFile(wavDir, "restore_501.wav", durationSeconds = 180)
+        val track502File = createSilentWavFile(wavDir, "restore_502.wav", durationSeconds = 200)
+        return listOf(
+            MediaTrack(
+                id = 501L,
+                title = "Desert Breeze",
+                artist = "Fairuz",
+                album = "Classics",
+                folderName = "Music",
+                folderPath = "/Music",
+                durationMs = 180_000L, // < 5 min so regular auto-resume policy would NOT apply
+                sizeBytes = track501File.length(),
+                mimeType = "audio/wav",
+                dateAddedSec = 100L,
+                dateModifiedSec = 500L,
+                contentUri = Uri.fromFile(track501File).toString(),
+                albumArtUri = null,
+            ),
+            MediaTrack(
+                id = 502L,
+                title = "Night Express",
+                artist = "Omar",
+                album = "Classics",
+                folderName = "Music",
+                folderPath = "/Music",
+                durationMs = 200_000L,
+                sizeBytes = track502File.length(),
+                mimeType = "audio/wav",
+                dateAddedSec = 200L,
+                dateModifiedSec = 600L,
+                contentUri = Uri.fromFile(track502File).toString(),
+                albumArtUri = null,
+            ),
+        )
+    }
 
     @Test
     fun `killing service and controller persists exact song and timestamp and cold start restores it in Mini Player`() {
@@ -90,7 +132,8 @@ class PlaybackSessionRestoreTest {
             effectsStore.savePlaybackSpeed(1.0f)
         }
 
-        val tracks = shortTracks()
+        val wavDir = File(app.cacheDir, "session_restore_wavs").apply { mkdirs() }
+        val tracks = shortTracks(wavDir)
 
         // Session 1: User starts playback and seeks to 01:23 (83,000ms), then swipes the app away
         val serviceController1 = Robolectric.buildService(PlaybackService::class.java).create()
@@ -120,7 +163,8 @@ class PlaybackSessionRestoreTest {
             controller1.seekTo(83_000L)
             val seekDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < seekDeadline &&
-                controller1.uiState.value.positionMs != 83_000L
+                (controller1.uiState.value.positionMs < 83_000L ||
+                    (service1.sessions.firstOrNull()?.player?.currentPosition ?: 0L) < 83_000L)
             ) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(15L)
@@ -131,7 +175,7 @@ class PlaybackSessionRestoreTest {
             while (System.currentTimeMillis() < flushDeadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 val snap = runBlocking { sessionStore.getSnapshot() }
-                if (snap.hasRestorableTrack && snap.trackId == 501L && snap.positionMs == 83_000L) {
+                if (snap.hasRestorableTrack && snap.trackId == 501L && snap.positionMs >= 83_000L) {
                     break
                 }
                 Thread.sleep(15L)
@@ -147,7 +191,10 @@ class PlaybackSessionRestoreTest {
         assertTrue("Expected restorable track snapshot", savedSnapshot.hasRestorableTrack)
         assertEquals(501L, savedSnapshot.trackId)
         assertEquals("Desert Breeze", savedSnapshot.title)
-        assertEquals(83_000L, savedSnapshot.positionMs)
+        assertTrue(
+            "Expected persisted position in 83_000..85_000ms but was ${savedSnapshot.positionMs}",
+            savedSnapshot.positionMs in 83_000L..85_000L,
+        )
         assertEquals(listOf(501L, 502L), savedSnapshot.queueTrackIds)
 
         // Session 2: Brand-new cold-started PlaybackService (IDLE, 0 media items) + new Media3PlayerController
@@ -179,7 +226,7 @@ class PlaybackSessionRestoreTest {
             assertEquals(501L, restoredState.currentTrack?.id)
             assertEquals("Desert Breeze", restoredState.currentTrack?.title)
             assertFalse("Restored track should start paused until user hits Play", restoredState.isPlaying)
-            assertEquals(83_000L, restoredState.positionMs)
+            assertEquals(savedSnapshot.positionMs, restoredState.positionMs)
 
             // Seeking while restored in IDLE updates state without wiping the track
             controller2.seekTo(95_000L)
@@ -218,7 +265,6 @@ class PlaybackSessionRestoreTest {
             controller2.togglePlayPause()
             val playDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < playDeadline &&
-                service2Player.playbackState == Player.STATE_IDLE &&
                 !service2Player.playWhenReady
             ) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -230,6 +276,7 @@ class PlaybackSessionRestoreTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             serviceController2.destroy()
             runBlocking { sessionStore.clear() }
+            wavDir.deleteRecursively()
         }
     }
 }

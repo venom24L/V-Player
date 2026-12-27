@@ -3,6 +3,7 @@ package com.vplayer.core.player.service
 import com.vplayer.core.player.engine.PlayTimeDelta
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +30,8 @@ data class ShutdownPersistPayload(
 class PlaybackShutdownPersister(
     ioDispatcher: CoroutineDispatcher,
 ) {
-    private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher.limitedParallelism(1))
 
     fun persistAsync(
         payload: ShutdownPersistPayload,

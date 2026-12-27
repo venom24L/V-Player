@@ -423,7 +423,7 @@ class Media3PlayerController private constructor(
             tag = "MediaController.playTrack",
             message = "Selected trackId=${track.id} startIndex=$startIndex queueSize=${effectiveQueue.size} resumeMs=$resumeStartPositionMs uri=${track.contentUri}",
         )
-        controllerScope.launch(ioDispatcher) {
+        controllerScope.launch {
             runCatching {
                 playbackSessionStore.saveSession(
                     track = track,
@@ -497,7 +497,7 @@ class Media3PlayerController private constructor(
                 controller.pause()
                 syncFromController()
                 if (trackId != null) {
-                    controllerScope.launch(ioDispatcher) {
+                    controllerScope.launch {
                         runCatching { playbackSessionStore.updatePosition(trackId, posMs) }
                     }
                 }
@@ -551,7 +551,7 @@ class Media3PlayerController private constructor(
         }
         _uiState.update { it.copy(positionMs = clampedInitial) }
         currentState.currentTrack?.id?.let { trackId ->
-            controllerScope.launch(ioDispatcher) {
+            controllerScope.launch {
                 runCatching { playbackSessionStore.updatePosition(trackId, clampedInitial, maxDuration) }
             }
         }
@@ -921,7 +921,7 @@ class Media3PlayerController private constructor(
         withControllerOnMain("moveQueueItem($fromDisplayPos->$toDisplayPos, rotate=$rotateFromCurrent)") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_MOVE_QUEUE_ITEM, Bundle.EMPTY)
             if (controller.mediaItemCount == 0) {
-                controllerScope.launch(ioDispatcher) {
+                controllerScope.launch {
                     runCatching {
                         playbackSessionStore.updateQueue(
                             queueTrackIds = mutated.items.map { it.id },
@@ -1062,7 +1062,7 @@ class Media3PlayerController private constructor(
                 errorCode = null,
             )
         }
-        controllerScope.launch(ioDispatcher) {
+        controllerScope.launch {
             runCatching {
                 playbackSessionStore.saveSession(
                     track = target,
@@ -1201,7 +1201,7 @@ class Media3PlayerController private constructor(
         if (currentSnapshotTrack?.id == trackId) {
             val queueSnapshot = _uiState.value.queue
             val posMs = _uiState.value.positionMs.coerceAtLeast(0L)
-            controllerScope.launch(ioDispatcher) {
+            controllerScope.launch {
                 runCatching {
                     playbackSessionStore.saveSession(
                         track = currentSnapshotTrack,
@@ -1365,7 +1365,7 @@ class Media3PlayerController private constructor(
             val updatedCurrentTrack = _uiState.value.currentTrack
             if (updatedCurrentTrack?.id == resolvedTrackId) {
                 val updatedQueueSnapshot = _uiState.value.queue
-                controllerScope.launch(ioDispatcher) {
+                controllerScope.launch {
                     runCatching {
                         playbackSessionStore.saveSession(
                             track = updatedCurrentTrack,
@@ -1451,7 +1451,7 @@ class Media3PlayerController private constructor(
         withControllerOnMain("removeQueueItem($index)") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_REMOVE_QUEUE_ITEM, Bundle.EMPTY)
             if (controller.mediaItemCount == 0) {
-                controllerScope.launch(ioDispatcher) {
+                controllerScope.launch {
                     runCatching {
                         playbackSessionStore.updateQueue(
                             queueTrackIds = mutated.items.map { it.id },
@@ -1500,7 +1500,7 @@ class Media3PlayerController private constructor(
         withControllerOnMain("restoreQueueItem(id=${track.id}, raw=$rawIndex, shufflePos=$shuffleDisplayPos)") { controller ->
             val command = SessionCommand(PlaybackService.COMMAND_RESTORE_QUEUE_ITEM, Bundle.EMPTY)
             if (controller.mediaItemCount == 0 && currentQueue.isNotEmpty()) {
-                controllerScope.launch(ioDispatcher) {
+                controllerScope.launch {
                     runCatching {
                         playbackSessionStore.updateQueue(
                             queueTrackIds = restored.items.map { it.id },

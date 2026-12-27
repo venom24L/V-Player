@@ -631,7 +631,10 @@ class PlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val player = mediaSession?.player ?: return
-            lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+            val reportedPosMs = player.currentPosition.coerceAtLeast(0L)
+            if (reportedPosMs > 0L || player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
+                lastKnownPositionMs = reportedPosMs
+            }
             playTimeTracker.onPlaybackStateChanged(
                 mediaType = resolveMediaType(player),
                 isPlaying = isPlaying,
@@ -1423,7 +1426,7 @@ class PlaybackService : MediaSessionService() {
                     persistPositionAsync(trackId, positionToSave)
                 }
                 if (this@PlaybackService::playbackSessionStore.isInitialized) {
-                    serviceScope.launch(ioDispatcher) {
+                    serviceScope.launch {
                         runCatching {
                             playbackSessionStore.updatePosition(trackId, currentPos, durationMs)
                         }
@@ -1538,7 +1541,7 @@ class PlaybackService : MediaSessionService() {
         val isUnpreparedZero = player.playbackState != Player.STATE_READY &&
             player.playbackState != Player.STATE_ENDED &&
             snapshot.positionMs == 0L
-        serviceScope.launch(ioDispatcher) {
+        serviceScope.launch {
             runCatching {
                 val effectivePosMs = if (isUnpreparedZero) {
                     val existing = playbackSessionStore.getSnapshot()
@@ -1581,7 +1584,7 @@ class PlaybackService : MediaSessionService() {
         } else {
             emptyList()
         }
-        serviceScope.launch(ioDispatcher) {
+        serviceScope.launch {
             runCatching {
                 playbackSessionStore.updateQueue(
                     queueTrackIds = queueIds,
@@ -2844,7 +2847,7 @@ class PlaybackService : MediaSessionService() {
                 lastPublishedSnapshot = null
                 publishShuffleOrderToSession(IntArray(0))
                 if (this::playbackSessionStore.isInitialized) {
-                    serviceScope.launch(ioDispatcher) {
+                    serviceScope.launch {
                         runCatching { playbackSessionStore.clear() }
                     }
                 }

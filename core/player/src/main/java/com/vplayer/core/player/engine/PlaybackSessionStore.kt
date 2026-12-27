@@ -13,9 +13,12 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import javax.inject.Inject
@@ -83,6 +86,10 @@ class PlaybackSessionStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val serializedIoDispatcher = ioDispatcher.limitedParallelism(1)
+    private val storeMutex = Mutex()
+
     private object Keys {
         val TRACK_ID = longPreferencesKey("session_track_id")
         val TITLE = stringPreferencesKey("session_title")
@@ -99,13 +106,15 @@ class PlaybackSessionStore @Inject constructor(
         val UPDATED_AT_MS = longPreferencesKey("session_updated_at_ms")
     }
 
-    suspend fun getSnapshot(): PlaybackSessionSnapshot = withContext(ioDispatcher) {
-        val prefs = context.playbackSessionDataStore.data
-            .catch { exception ->
-                if (exception is IOException) emit(emptyPreferences()) else throw exception
-            }
-            .first()
-        prefs.toSnapshot()
+    suspend fun getSnapshot(): PlaybackSessionSnapshot = withContext(serializedIoDispatcher) {
+        storeMutex.withLock {
+            val prefs = context.playbackSessionDataStore.data
+                .catch { exception ->
+                    if (exception is IOException) emit(emptyPreferences()) else throw exception
+                }
+                .first()
+            prefs.toSnapshot()
+        }
     }
 
     suspend fun saveSession(
@@ -143,7 +152,7 @@ class PlaybackSessionStore @Inject constructor(
         positionMs: Long,
         queueTrackIds: List<Long>,
         shuffleOrder: List<Int> = emptyList(),
-    ) = withContext(ioDispatcher + NonCancellable) {
+    ) = withContext(serializedIoDispatcher + NonCancellable) {
         if (contentUri.isBlank()) return@withContext
         val positiveIds = queueTrackIds.filter { it >= 0L }
         val boundedQueueCsv = encodeBoundedQueueIds(positiveIds, activeTrackId = trackId)
@@ -153,32 +162,34 @@ class PlaybackSessionStore @Inject constructor(
         val safeArtUri = albumArtUri
             ?.takeIf { it.isNotBlank() && !it.startsWith("content://media/external/audio/albumart") }
 
-        context.playbackSessionDataStore.edit { prefs ->
-            prefs[Keys.TRACK_ID] = trackId
-            prefs[Keys.TITLE] = title
-            prefs[Keys.ARTIST] = artist
-            prefs[Keys.ALBUM] = album
-            prefs[Keys.CONTENT_URI] = contentUri
-            if (safeArtUri != null) {
-                prefs[Keys.ALBUM_ART_URI] = safeArtUri
-            } else {
-                prefs.remove(Keys.ALBUM_ART_URI)
+        storeMutex.withLock {
+            context.playbackSessionDataStore.edit { prefs ->
+                prefs[Keys.TRACK_ID] = trackId
+                prefs[Keys.TITLE] = title
+                prefs[Keys.ARTIST] = artist
+                prefs[Keys.ALBUM] = album
+                prefs[Keys.CONTENT_URI] = contentUri
+                if (safeArtUri != null) {
+                    prefs[Keys.ALBUM_ART_URI] = safeArtUri
+                } else {
+                    prefs.remove(Keys.ALBUM_ART_URI)
+                }
+                prefs[Keys.DURATION_MS] = safeDurationMs
+                prefs[Keys.DATE_MODIFIED_SEC] = dateModifiedSec
+                prefs[Keys.MEDIA_TYPE] = mediaType.name
+                prefs[Keys.POSITION_MS] = safePositionMs
+                if (boundedQueueCsv.isNotEmpty()) {
+                    prefs[Keys.QUEUE_IDS_CSV] = boundedQueueCsv
+                } else {
+                    prefs.remove(Keys.QUEUE_IDS_CSV)
+                }
+                if (shuffleOrderCsv.isNotEmpty()) {
+                    prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
+                } else {
+                    prefs.remove(Keys.SHUFFLE_ORDER_CSV)
+                }
+                prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
             }
-            prefs[Keys.DURATION_MS] = safeDurationMs
-            prefs[Keys.DATE_MODIFIED_SEC] = dateModifiedSec
-            prefs[Keys.MEDIA_TYPE] = mediaType.name
-            prefs[Keys.POSITION_MS] = safePositionMs
-            if (boundedQueueCsv.isNotEmpty()) {
-                prefs[Keys.QUEUE_IDS_CSV] = boundedQueueCsv
-            } else {
-                prefs.remove(Keys.QUEUE_IDS_CSV)
-            }
-            if (shuffleOrderCsv.isNotEmpty()) {
-                prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
-            } else {
-                prefs.remove(Keys.SHUFFLE_ORDER_CSV)
-            }
-            prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
         }
     }
 
@@ -186,15 +197,17 @@ class PlaybackSessionStore @Inject constructor(
         trackId: Long,
         positionMs: Long,
         durationMs: Long = 0L,
-    ) = withContext(ioDispatcher + NonCancellable) {
+    ) = withContext(serializedIoDispatcher + NonCancellable) {
         val safePositionMs = positionMs.coerceAtLeast(0L)
-        context.playbackSessionDataStore.edit { prefs ->
-            if (prefs[Keys.TRACK_ID] != trackId) return@edit
-            prefs[Keys.POSITION_MS] = safePositionMs
-            if (durationMs > 0L) {
-                prefs[Keys.DURATION_MS] = durationMs
+        storeMutex.withLock {
+            context.playbackSessionDataStore.edit { prefs ->
+                if (prefs[Keys.TRACK_ID] != trackId) return@edit
+                prefs[Keys.POSITION_MS] = safePositionMs
+                if (durationMs > 0L) {
+                    prefs[Keys.DURATION_MS] = durationMs
+                }
+                prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
             }
-            prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
         }
     }
 
@@ -202,27 +215,31 @@ class PlaybackSessionStore @Inject constructor(
         queueTrackIds: List<Long>,
         activeTrackId: Long?,
         shuffleOrder: List<Int> = emptyList(),
-    ) = withContext(ioDispatcher + NonCancellable) {
+    ) = withContext(serializedIoDispatcher + NonCancellable) {
         val positiveIds = queueTrackIds.filter { it >= 0L }
         val csv = encodeBoundedQueueIds(positiveIds, activeTrackId = activeTrackId)
         val shuffleOrderCsv = encodeShuffleOrder(positiveIds.size, shuffleOrder)
-        context.playbackSessionDataStore.edit { prefs ->
-            if (csv.isNotEmpty()) {
-                prefs[Keys.QUEUE_IDS_CSV] = csv
-            } else {
-                prefs.remove(Keys.QUEUE_IDS_CSV)
+        storeMutex.withLock {
+            context.playbackSessionDataStore.edit { prefs ->
+                if (csv.isNotEmpty()) {
+                    prefs[Keys.QUEUE_IDS_CSV] = csv
+                } else {
+                    prefs.remove(Keys.QUEUE_IDS_CSV)
+                }
+                if (shuffleOrderCsv.isNotEmpty()) {
+                    prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
+                } else {
+                    prefs.remove(Keys.SHUFFLE_ORDER_CSV)
+                }
+                prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
             }
-            if (shuffleOrderCsv.isNotEmpty()) {
-                prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
-            } else {
-                prefs.remove(Keys.SHUFFLE_ORDER_CSV)
-            }
-            prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
         }
     }
 
-    suspend fun clear() = withContext(ioDispatcher + NonCancellable) {
-        context.playbackSessionDataStore.edit { it.clear() }
+    suspend fun clear() = withContext(serializedIoDispatcher + NonCancellable) {
+        storeMutex.withLock {
+            context.playbackSessionDataStore.edit { it.clear() }
+        }
     }
 
     private fun Preferences.toSnapshot(): PlaybackSessionSnapshot {
