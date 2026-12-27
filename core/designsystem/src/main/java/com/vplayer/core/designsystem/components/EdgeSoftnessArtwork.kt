@@ -67,6 +67,7 @@ suspend fun decodeCoverPreviewBitmap(
     coverUri: String?,
     coverPath: String?,
     maxEdgePx: Int = 512,
+    embeddedContentUri: String? = null,
 ): ImageBitmap? = withContext(Dispatchers.IO) {
     val targetUri = coverUri?.trim()?.takeIf { it.isNotEmpty() }
     if (targetUri != null) {
@@ -74,10 +75,42 @@ suspend fun decodeCoverPreviewBitmap(
         return@withContext decodeUriDownscaled(context, uri, maxEdgePx)?.asImageBitmap()
     }
 
-    val targetPath = coverPath?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
-    val file = File(targetPath)
-    if (!file.isFile || !file.canRead()) return@withContext null
-    decodeUriDownscaled(context, Uri.fromFile(file), maxEdgePx)?.asImageBitmap()
+    val targetPath = coverPath?.trim()?.takeIf { it.isNotEmpty() }
+    if (targetPath != null) {
+        val file = File(targetPath)
+        if (file.isFile && file.canRead()) {
+            return@withContext decodeUriDownscaled(context, Uri.fromFile(file), maxEdgePx)?.asImageBitmap()
+        }
+    }
+
+    val targetEmbedded = embeddedContentUri?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+    val uri = runCatching { Uri.parse(targetEmbedded) }.getOrNull() ?: return@withContext null
+    val retriever = android.media.MediaMetadataRetriever()
+    val bytes = try {
+        retriever.setDataSource(context, uri)
+        retriever.embeddedPicture
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+    if (bytes == null || bytes.isEmpty()) return@withContext null
+    val safeMax = maxEdgePx.coerceIn(64, 1024)
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+    if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
+    var sampleSize = 1
+    val longest = max(boundsOpts.outWidth, boundsOpts.outHeight)
+    while ((longest / (sampleSize * 2)) >= safeMax) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    runCatching {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
+    }.getOrNull()
 }
 
 private fun decodeUriDownscaled(

@@ -84,15 +84,23 @@ fun PlayerRoute(
         val targetRemoveCover = vmPending?.removeCover ?: fallbackRemoveCover
         val targetSoftness = vmPending?.edgeSoftness ?: fallbackSoftness
 
-        if (result.resultCode == Activity.RESULT_OK && targetTrack != null && !targetTitle.isNullOrBlank()) {
-            viewModel.applyTrackTitleToFile(
-                track = targetTrack,
-                newTitle = targetTitle,
-                fontKey = targetFont,
-                pickedCoverUri = targetCoverUri,
-                removeCover = targetRemoveCover,
-                edgeSoftness = targetSoftness,
-            )
+        if (result.resultCode == Activity.RESULT_OK && targetTrack != null) {
+            val effectiveTitle = targetTitle?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: targetTrack.originalTitle.ifBlank { targetTrack.title }
+            val hasCoverEdit = targetRemoveCover || !targetCoverUri.isNullOrBlank()
+            if (effectiveTitle.isNotBlank() || hasCoverEdit) {
+                viewModel.applyTrackTitleToFile(
+                    track = targetTrack,
+                    newTitle = effectiveTitle,
+                    fontKey = targetFont,
+                    pickedCoverUri = targetCoverUri,
+                    removeCover = targetRemoveCover,
+                    edgeSoftness = targetSoftness,
+                )
+            } else {
+                viewModel.notifyFileEditEmptyName()
+            }
         } else if (result.resultCode != Activity.RESULT_OK) {
             viewModel.notifyFileEditPermissionCancelled()
         } else {
@@ -116,43 +124,33 @@ fun PlayerRoute(
         onToggleHalftone = viewModel::toggleHalftoneFilter,
         onToggleFavorite = viewModel::toggleFavorite,
         onToggleBookmark = viewModel::toggleBookmark,
-        onSaveTrackAppearance = { track, customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
-            if (!applyToFile) {
+        onSaveTrackAppearance = { track, customTitle, fontKey, _, pickedCoverUri, removeCover, edgeSoftness ->
+            val targetTitle = customTitle?.trim().orEmpty()
+            val effectiveOriginal = track.originalTitle.ifBlank { track.title }.trim()
+            val titleChanged = targetTitle.isNotEmpty() && targetTitle != effectiveOriginal
+            val coverChanged = removeCover || !pickedCoverUri.isNullOrBlank()
+            if (!titleChanged && !coverChanged) {
+                // Only in-app font or draw-time edge softness changed; no file rewrite required.
                 viewModel.saveTrackAppearance(
                     track = track,
-                    customTitle = customTitle,
+                    customTitle = null,
                     fontKey = fontKey,
-                    pickedCoverUri = pickedCoverUri,
-                    removeCover = removeCover,
+                    pickedCoverUri = null,
+                    removeCover = false,
                     edgeSoftness = edgeSoftness,
                 )
-            } else {
-                val targetTitle = customTitle?.trim().orEmpty()
-                if (targetTitle.isEmpty()) {
-                    viewModel.notifyFileEditEmptyName()
-                } else if (AudioWriteRequestHelper.requiresWriteRequest(track)) {
-                    val pendingIntent = AudioWriteRequestHelper.createWritePendingIntent(context, track)
-                    if (pendingIntent != null) {
-                        pendingWriteTrackId = track.id
-                        pendingWriteTitle = targetTitle
-                        pendingWriteFontKey = fontKey
-                        pendingWriteCoverUri = pickedCoverUri
-                        pendingWriteRemoveCover = removeCover
-                        pendingWriteEdgeSoftness = edgeSoftness
-                        viewModel.setPendingFileTitleEdit(
-                            track = track,
-                            newTitle = targetTitle,
-                            fontKey = fontKey,
-                            pickedCoverUri = pickedCoverUri,
-                            removeCover = removeCover,
-                            edgeSoftness = edgeSoftness,
-                        )
-                        writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
-                    } else {
-                        viewModel.notifyFileEditFailed()
-                    }
-                } else {
-                    viewModel.applyTrackTitleToFile(
+            } else if (targetTitle.isEmpty()) {
+                viewModel.notifyFileEditEmptyName()
+            } else if (AudioWriteRequestHelper.requiresWriteRequest(track)) {
+                val pendingIntent = AudioWriteRequestHelper.createWritePendingIntent(context, track)
+                if (pendingIntent != null) {
+                    pendingWriteTrackId = track.id
+                    pendingWriteTitle = targetTitle
+                    pendingWriteFontKey = fontKey
+                    pendingWriteCoverUri = pickedCoverUri
+                    pendingWriteRemoveCover = removeCover
+                    pendingWriteEdgeSoftness = edgeSoftness
+                    viewModel.setPendingFileTitleEdit(
                         track = track,
                         newTitle = targetTitle,
                         fontKey = fontKey,
@@ -160,7 +158,19 @@ fun PlayerRoute(
                         removeCover = removeCover,
                         edgeSoftness = edgeSoftness,
                     )
+                    writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+                } else {
+                    viewModel.notifyFileEditFailed()
                 }
+            } else {
+                viewModel.applyTrackTitleToFile(
+                    track = track,
+                    newTitle = targetTitle,
+                    fontKey = fontKey,
+                    pickedCoverUri = pickedCoverUri,
+                    removeCover = removeCover,
+                    edgeSoftness = edgeSoftness,
+                )
             }
         },
         onResetTrackInfo = viewModel::resetTrackTitleAndFont,

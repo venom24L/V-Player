@@ -580,13 +580,12 @@
     <string name="font_option_playfair_display">Playfair Display</string>
     <string name="font_option_bebas_neue">Bebas Neue</string>
     <string name="font_option_pacifico">Pacifico</string>
-    <string name="edit_info_apply_to_file_title">تطبيق الاسم على الملف نفسه</string>
-    <string name="edit_info_apply_to_file_subtitle">يغيّر اسم الملف مع الحفاظ على الامتداد ويكتب وسم العنوان داخل الملف بعد موافقة النظام.</string>
-    <string name="edit_info_file_updated">تم تعديل اسم الملف ووسم العنوان بنجاح</string>
+    <string name="edit_info_direct_file_hint">يُحفظ العنوان والغلاف مباشرة داخل الملف نفسه بعد موافقة النظام.</string>
+    <string name="edit_info_file_updated">تم تحديث الملف الأصلي بنجاح</string>
     <string name="edit_info_file_permission_denied">تم إلغاء إذن التعديل؛ بقي الملف الأصلي كما هو</string>
     <string name="edit_info_file_failed">تعذر تعديل الملف؛ بقي الملف الأصلي كما هو</string>
-    <string name="edit_info_file_unsupported_format">صيغة هذا الملف غير مدعومة لتعديل الوسم؛ بقي الملف كما هو</string>
-    <string name="edit_info_file_empty_name_error">أدخل اسماً صالحاً لتطبيقه على الملف</string>
+    <string name="edit_info_file_unsupported_format">صيغة هذا الملف غير مدعومة لتعديل الوسم أو الغلاف؛ بقي الملف كما هو</string>
+    <string name="edit_info_file_empty_name_error">أدخل اسماً صالحاً لتعديل الملف</string>
     <string name="edit_info_cover_section">غلاف مخصص وحواف</string>
     <string name="edit_info_pick_cover">اختيار غلاف</string>
     <string name="edit_info_change_cover">تغيير الغلاف</string>

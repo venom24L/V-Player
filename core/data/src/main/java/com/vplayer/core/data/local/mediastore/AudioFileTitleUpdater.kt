@@ -86,9 +86,11 @@ class AudioFileTitleUpdater @Inject constructor(
         requestedTitle: String,
         beforeReplaceOriginal: suspend () -> Unit = {},
         onRollbackAfterPrepare: suspend () -> Unit = {},
+        coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val cleanTitle = requestedTitle.trim()
-        if (cleanTitle.isEmpty()) {
+        val hasCoverEdit = coverEdit !is AudioCoverEdit.Keep
+        if (cleanTitle.isEmpty() && !hasCoverEdit) {
             AppErrorLog.warn(TAG, "Aborted edit: requested title is blank for trackId=${track.id}")
             return@withContext AudioFileUpdateResult.Failure(
                 kind = AudioFileEditFailureKind.EMPTY_NAME,
@@ -107,8 +109,11 @@ class AudioFileTitleUpdater @Inject constructor(
 
         val isSafTrack = track.source == MediaTrackSource.SAF_HIDDEN || !isMediaStoreUri(sourceUri)
         val snapshot = queryTrackFileSnapshot(sourceUri, track, isSafTrack)
-        val currentFileName = snapshot.displayName.ifBlank {
-            track.originalTitle.ifBlank { track.title }
+        val currentFileName = snapshot.displayName
+            .ifBlank { snapshot.dataPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }.orEmpty() }
+            .ifBlank { track.originalTitle.ifBlank { track.title } }
+        val effectiveTitle = cleanTitle.ifBlank {
+            track.originalTitle.ifBlank { track.title.ifBlank { currentFileName.substringBeforeLast('.') } }
         }
         val savedVolumeName = if (isSafTrack) null else snapshot.volumeName ?: resolveVolumeName(sourceUri)
         val savedRelativePath = snapshot.relativePath
@@ -116,9 +121,9 @@ class AudioFileTitleUpdater @Inject constructor(
 
         AppErrorLog.info(
             tag = TAG,
-            message = "Start edit trackId=${track.id} currentFile='$currentFileName' requestedTitle='$cleanTitle' " +
-                "uri=$sourceUri saf=$isSafTrack volume=$savedVolumeName relPath='$savedRelativePath' " +
-                "dataPath='${snapshot.dataPath.orEmpty()}' size=$savedSizeBytes",
+            message = "Start edit trackId=${track.id} currentFile='$currentFileName' requestedTitle='$effectiveTitle' " +
+                "coverEdit=${coverEdit.javaClass.simpleName} uri=$sourceUri saf=$isSafTrack volume=$savedVolumeName " +
+                "relPath='$savedRelativePath' dataPath='${snapshot.dataPath.orEmpty()}' size=$savedSizeBytes",
         )
 
         if (!AudioFileNameUtils.isSupportedTagFormat(currentFileName, track.mimeType)) {
@@ -140,6 +145,7 @@ class AudioFileTitleUpdater @Inject constructor(
         val backupFile = File(backupDir, "bak_${track.id}_$uid$tempSuffix")
 
         var preparedForReplacement = false
+        var originalPossiblyModified = false
         var renameCommitted = false
         var postWriteVerified = false
         var renamedUri: Uri? = null
@@ -163,12 +169,18 @@ class AudioFileTitleUpdater @Inject constructor(
                 message = "Step 1 OK: persistent backup created (${backupFile.absolutePath}, $copiedBytes bytes, originalSize=$savedSizeBytes)",
             )
 
-            // Step 2: Edit TITLE tag on working temp copy AND verify tag + playability BEFORE touching original.
-            when (val tagResult = tagEditor.writeTitleAndVerify(workingFile, cleanTitle, track.mimeType)) {
+            // Step 2: Edit TITLE tag and/or embedded cover picture on working temp copy AND verify BEFORE touching original.
+            val tagResult = tagEditor.writeTagsAndVerify(
+                tempFile = workingFile,
+                newTitle = cleanTitle.ifBlank { null },
+                mimeType = track.mimeType,
+                coverEdit = coverEdit,
+            )
+            when (tagResult) {
                 is TagEditResult.Failure -> {
                     AppErrorLog.warn(
                         tag = TAG,
-                        message = "Step 2 temp tag edit/verify aborted cleanly (original untouched): ${tagResult.reason}",
+                        message = "Step 2 temp tag/picture edit aborted cleanly (original untouched): ${tagResult.reason}",
                         throwable = tagResult.cause,
                     )
                     return@withContext AudioFileUpdateResult.Failure(
@@ -187,29 +199,34 @@ class AudioFileTitleUpdater @Inject constructor(
             val expectedWorkingSize = workingFile.length()
             AppErrorLog.info(
                 tag = TAG,
-                message = "Step 2 OK: tags written & verified on working copy ($expectedWorkingSize bytes)",
+                message = "Step 2 OK: tags/picture written & verified on working copy ($expectedWorkingSize bytes)",
             )
 
             // Step 3: Resolve collision-free filename preserving extension in the same folder.
-            val siblings = if (isSafTrack) {
-                emptySet()
+            val uniqueFileName = if (cleanTitle.isEmpty()) {
+                currentFileName
             } else {
-                queryMediaStoreFolderSiblingNames(
-                    trackId = track.id,
-                    folderColumnValue = snapshot.folderColumnValue,
-                    volumeName = savedVolumeName,
+                val siblings = if (isSafTrack) {
+                    emptySet()
+                } else {
+                    queryMediaStoreFolderSiblingNames(
+                        trackId = track.id,
+                        folderColumnValue = snapshot.folderColumnValue,
+                        volumeName = savedVolumeName,
+                    )
+                }
+                AudioFileNameUtils.resolveUniqueFileName(
+                    desiredTitle = cleanTitle,
+                    currentFileName = currentFileName,
+                    mimeType = track.mimeType,
+                    existingSiblingNames = siblings,
                 )
             }
-            val uniqueFileName = AudioFileNameUtils.resolveUniqueFileName(
-                desiredTitle = cleanTitle,
-                currentFileName = currentFileName,
-                mimeType = track.mimeType,
-                existingSiblingNames = siblings,
-            )
+            val shouldRename = !uniqueFileName.equals(currentFileName, ignoreCase = false)
             attemptedFileName = uniqueFileName
             AppErrorLog.info(
                 tag = TAG,
-                message = "Step 3 OK: resolved unique filename '$uniqueFileName' (old='$currentFileName', siblings=${siblings.size})",
+                message = "Step 3 OK: resolved filename '$uniqueFileName' (old='$currentFileName', shouldRename=$shouldRename)",
             )
 
             // Step 4: Release active player FD cleanly before touching original URI.
@@ -218,35 +235,50 @@ class AudioFileTitleUpdater @Inject constructor(
             AppErrorLog.info(tag = TAG, message = "Step 4 OK: player prepared & released FD for trackId=${track.id}")
 
             // Step 5: Write verified working copy bytes into the SAME original URI (never delete+insert).
-            val writtenBytes = writeTempFileToUri(workingFile, sourceUri)
+            val writeOutcome = writeTempFileToUriOutcome(workingFile, sourceUri)
+            if (writeOutcome.openedForWrite) {
+                originalPossiblyModified = true
+            }
+            val writtenBytes = writeOutcome.writtenBytes
             if (writtenBytes <= 0L || writtenBytes != expectedWorkingSize) {
                 AppErrorLog.record(
                     tag = TAG,
-                    message = "Step 5 write failed trackId=${track.id} written=$writtenBytes expected=$expectedWorkingSize; restoring backup",
+                    message = "Step 5 write failed trackId=${track.id} written=$writtenBytes expected=$expectedWorkingSize opened=${writeOutcome.openedForWrite}; restoring backup if needed",
+                    throwable = writeOutcome.failure,
                 )
-                restoreAndRevertMetadata(
-                    backupFile = backupFile,
-                    currentUri = sourceUri,
-                    originalFileName = currentFileName,
-                    attemptedFileName = uniqueFileName,
-                    originalTitle = track.originalTitle.ifBlank { track.title },
-                    isSafTrack = isSafTrack,
-                    snapshot = snapshot,
-                    savedVolumeName = savedVolumeName,
-                    mimeType = track.mimeType,
-                    fallbackOriginalUri = sourceUri,
-                )
+                if (originalPossiblyModified) {
+                    restoreAndRevertMetadata(
+                        backupFile = backupFile,
+                        currentUri = sourceUri,
+                        originalFileName = currentFileName,
+                        attemptedFileName = currentFileName,
+                        originalTitle = track.originalTitle.ifBlank { track.title },
+                        isSafTrack = isSafTrack,
+                        snapshot = snapshot,
+                        savedVolumeName = savedVolumeName,
+                        mimeType = track.mimeType,
+                        fallbackOriginalUri = sourceUri,
+                        allowInsertFallback = false,
+                    )
+                }
                 onRollbackAfterPrepare()
+                val failureKind = if (writeOutcome.failure is SecurityException) {
+                    AudioFileEditFailureKind.PERMISSION_DENIED
+                } else {
+                    AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
+                }
                 return@withContext AudioFileUpdateResult.Failure(
-                    kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
-                    message = "Failed to write verified audio bytes to destination URI",
+                    kind = failureKind,
+                    message = writeOutcome.failure?.localizedMessage
+                        ?: "Failed to write verified audio bytes to destination URI",
+                    cause = writeOutcome.failure,
                 )
             }
             AppErrorLog.info(tag = TAG, message = "Step 5 OK: wrote $writtenBytes bytes to same URI $sourceUri")
 
-            // Step 6: Update DISPLAY_NAME (preserving extension, never overwriting sibling) + MediaStore TITLE.
+            // Step 6: Update DISPLAY_NAME ONLY when filename changed (never overwriting sibling) + MediaStore TITLE.
             val finalUri: Uri = if (isSafTrack) {
-                if (!uniqueFileName.equals(currentFileName, ignoreCase = false)) {
+                if (shouldRename) {
                     val docRenamed = runCatching {
                         DocumentsContract.renameDocument(contentResolver, sourceUri, uniqueFileName)
                     }.onFailure { t ->
@@ -265,6 +297,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             savedVolumeName = null,
                             mimeType = track.mimeType,
                             fallbackOriginalUri = sourceUri,
+                            allowInsertFallback = false,
                         )
                         onRollbackAfterPrepare()
                         return@withContext AudioFileUpdateResult.Failure(
@@ -277,10 +310,25 @@ class AudioFileTitleUpdater @Inject constructor(
                 } else {
                     sourceUri
                 }
+            } else if (!shouldRename) {
+                if (cleanTitle.isNotEmpty()) {
+                    val titleUpdated = updateMediaStoreMetadata(
+                        uri = sourceUri,
+                        newTitle = effectiveTitle,
+                        newDisplayName = null,
+                    )
+                    if (!titleUpdated) {
+                        AppErrorLog.warn(
+                            tag = TAG,
+                            message = "Step 6 TITLE-only update returned 0 rows for $sourceUri; proceeding to verify bytes & tags",
+                        )
+                    }
+                }
+                sourceUri
             } else {
                 val updated = updateMediaStoreMetadata(
                     uri = sourceUri,
-                    newTitle = cleanTitle,
+                    newTitle = effectiveTitle,
                     newDisplayName = uniqueFileName,
                 )
                 if (!updated) {
@@ -297,6 +345,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             relativePath = snapshot.relativePath,
                             folderColumnValue = snapshot.folderColumnValue,
                             displayName = uniqueFileName,
+                            includePending = true,
                         )?.takeIf { isUriReadable(it) }
                     } else {
                         resolvePostRenameMediaStoreUri(
@@ -306,7 +355,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             targetDisplayName = uniqueFileName,
                             mimeType = track.mimeType,
                             workingFileForInsertFallback = null,
-                            targetTitle = cleanTitle,
+                            targetTitle = effectiveTitle,
                         )
                     }
                     if (maybeMoved == null) {
@@ -321,6 +370,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             savedVolumeName = savedVolumeName,
                             mimeType = track.mimeType,
                             fallbackOriginalUri = sourceUri,
+                            allowInsertFallback = false,
                         )
                         onRollbackAfterPrepare()
                         return@withContext AudioFileUpdateResult.Failure(
@@ -341,7 +391,7 @@ class AudioFileTitleUpdater @Inject constructor(
                         // NEVER call MediaStore.insert when update() returned true — Android already
                         // renamed the file on disk, so inserting would create a duplicate/corrupted copy.
                         workingFileForInsertFallback = null,
-                        targetTitle = cleanTitle,
+                        targetTitle = effectiveTitle,
                     )
                     if (resolvedAfterRename == null) {
                         AppErrorLog.record(
@@ -365,7 +415,7 @@ class AudioFileTitleUpdater @Inject constructor(
                         onRollbackAfterPrepare()
                         return@withContext AudioFileUpdateResult.Failure(
                             kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
-                            message = "Renamed file could not be located or recreated in MediaStore",
+                            message = "Renamed file could not be located in MediaStore",
                         )
                     }
                     renamedUri = resolvedAfterRename
@@ -374,15 +424,16 @@ class AudioFileTitleUpdater @Inject constructor(
             }
             AppErrorLog.info(
                 tag = TAG,
-                message = "Step 6 OK: updated DISPLAY_NAME='$uniqueFileName' oldUri=$sourceUri resolvedUri=$finalUri",
+                message = "Step 6 OK: shouldRename=$shouldRename name='$uniqueFileName' oldUri=$sourceUri resolvedUri=$finalUri",
             )
 
             // Step 7: Post-write verification on the RESOLVED final destination URI BEFORE deleting backup!
-            val verifyFailure = verifyFinalDestinationUri(
+            val verifyFailure = verifyFinalDestinationUriWithRetry(
                 finalUri = finalUri,
                 expectedBytes = expectedWorkingSize,
-                expectedTitle = cleanTitle,
+                expectedTitle = cleanTitle.ifBlank { null },
                 mimeType = track.mimeType,
+                coverEdit = coverEdit,
             )
             if (verifyFailure != null) {
                 AppErrorLog.record(
@@ -413,9 +464,14 @@ class AudioFileTitleUpdater @Inject constructor(
             postWriteVerified = true
             val updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
             val resolvedFileName = updatedSnapshot.displayName.ifBlank { uniqueFileName }
-            val resolvedSize = updatedSnapshot.sizeBytes.takeIf { it > 0L } ?: expectedWorkingSize
-            val resolvedDateModified = updatedSnapshot.dateModifiedSec.takeIf { it > 0L }
-                ?: (System.currentTimeMillis() / 1_000L)
+            val resolvedSize = expectedWorkingSize.takeIf { it > 0L }
+                ?: updatedSnapshot.sizeBytes.takeIf { it > 0L }
+                ?: savedSizeBytes
+            val nowSec = System.currentTimeMillis() / 1_000L
+            val resolvedDateModified = updatedSnapshot.dateModifiedSec.takeIf { it > 0L } ?: nowSec
+            // Always bump past the previous dateModifiedSec so embedded artwork caches bust immediately
+            // even when an edit finishes within the same wall-clock second.
+            val effectiveDateModified = maxOf(resolvedDateModified, track.dateModifiedSec + 1L)
             val resolvedTrackId = if (isSafTrack) {
                 track.id
             } else {
@@ -425,19 +481,44 @@ class AudioFileTitleUpdater @Inject constructor(
             AppErrorLog.info(
                 tag = TAG,
                 message = "Step 7 OK: post-write verify passed oldTrackId=${track.id} newTrackId=$resolvedTrackId " +
-                    "finalName='$resolvedFileName' size=$resolvedSize uri=$finalUri",
+                    "finalName='$resolvedFileName' size=$resolvedSize dateMod=$effectiveDateModified uri=$finalUri",
             )
 
             AudioFileUpdateResult.Success(
-                newTitle = cleanTitle,
+                newTitle = effectiveTitle,
                 newFileName = resolvedFileName,
                 newSizeBytes = resolvedSize,
-                newDateModifiedSec = resolvedDateModified,
+                newDateModifiedSec = effectiveDateModified,
                 newContentUri = finalUri.toString(),
                 newTrackId = resolvedTrackId,
             )
         } catch (sec: SecurityException) {
-            if (preparedForReplacement) {
+            if (preparedForReplacement && originalPossiblyModified) {
+                restoreAndRevertMetadata(
+                    backupFile = backupFile,
+                    currentUri = renamedUri ?: sourceUri,
+                    originalFileName = currentFileName,
+                    attemptedFileName = attemptedFileName,
+                    originalTitle = track.originalTitle.ifBlank { track.title },
+                    isSafTrack = isSafTrack,
+                    snapshot = snapshot,
+                    savedVolumeName = savedVolumeName,
+                    mimeType = track.mimeType,
+                    fallbackOriginalUri = sourceUri,
+                    allowInsertFallback = false,
+                )
+                onRollbackAfterPrepare()
+            } else if (preparedForReplacement) {
+                onRollbackAfterPrepare()
+            }
+            AppErrorLog.warn(TAG, "SecurityException updating trackId=${track.id} (backup preserved=${backupFile.exists()})", sec)
+            AudioFileUpdateResult.Failure(
+                kind = AudioFileEditFailureKind.PERMISSION_DENIED,
+                message = sec.localizedMessage ?: "Write permission denied",
+                cause = sec,
+            )
+        } catch (t: Throwable) {
+            if (preparedForReplacement && originalPossiblyModified) {
                 restoreAndRevertMetadata(
                     backupFile = backupFile,
                     currentUri = renamedUri ?: sourceUri,
@@ -452,28 +533,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     allowInsertFallback = !renameCommitted,
                 )
                 onRollbackAfterPrepare()
-            }
-            AppErrorLog.warn(TAG, "SecurityException updating trackId=${track.id} (backup preserved=${backupFile.exists()})", sec)
-            AudioFileUpdateResult.Failure(
-                kind = AudioFileEditFailureKind.PERMISSION_DENIED,
-                message = sec.localizedMessage ?: "Write permission denied",
-                cause = sec,
-            )
-        } catch (t: Throwable) {
-            if (preparedForReplacement) {
-                restoreAndRevertMetadata(
-                    backupFile = backupFile,
-                    currentUri = renamedUri ?: sourceUri,
-                    originalFileName = currentFileName,
-                    attemptedFileName = attemptedFileName,
-                    originalTitle = track.originalTitle.ifBlank { track.title },
-                    isSafTrack = isSafTrack,
-                    snapshot = snapshot,
-                    savedVolumeName = savedVolumeName,
-                    mimeType = track.mimeType,
-                    fallbackOriginalUri = sourceUri,
-                    allowInsertFallback = !renameCommitted,
-                )
+            } else if (preparedForReplacement) {
                 onRollbackAfterPrepare()
             }
             AppErrorLog.record(TAG, "Failed updating trackId=${track.id} (backup preserved=${backupFile.exists()})", t)
@@ -706,11 +766,35 @@ class AudioFileTitleUpdater @Inject constructor(
         return if (isUriReadable(destUri)) destUri else null
     }
 
+    private suspend fun verifyFinalDestinationUriWithRetry(
+        finalUri: Uri,
+        expectedBytes: Long,
+        expectedTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit,
+    ): String? {
+        var lastError: String? = null
+        for (delayMs in POST_RENAME_RETRY_DELAYS_MS) {
+            if (delayMs > 0L) delay(delayMs)
+            val err = verifyFinalDestinationUri(
+                finalUri = finalUri,
+                expectedBytes = expectedBytes,
+                expectedTitle = expectedTitle,
+                mimeType = mimeType,
+                coverEdit = coverEdit,
+            )
+            if (err == null) return null
+            lastError = err
+        }
+        return lastError
+    }
+
     private fun verifyFinalDestinationUri(
         finalUri: Uri,
         expectedBytes: Long,
-        expectedTitle: String,
+        expectedTitle: String?,
         mimeType: String,
+        coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
     ): String? {
         val streamReadBytes = runCatching {
             val buffer = ByteArray(COPY_BUFFER_BYTES)
@@ -740,6 +824,7 @@ class AudioFileTitleUpdater @Inject constructor(
             uri = finalUri,
             expectedTitle = expectedTitle,
             mimeType = mimeType,
+            coverEdit = coverEdit,
         )) {
             is TagEditResult.Success -> null
             is TagEditResult.Failure -> verify.reason
@@ -778,12 +863,28 @@ class AudioFileTitleUpdater @Inject constructor(
         return total
     }
 
-    private fun writeTempFileToUri(srcFile: File, destUri: Uri): Long {
-        return runCatching {
+    private data class WriteOutcome(
+        val writtenBytes: Long,
+        val openedForWrite: Boolean,
+        val failure: Throwable? = null,
+    )
+
+    private fun writeTempFileToUri(srcFile: File, destUri: Uri): Long =
+        writeTempFileToUriOutcome(srcFile, destUri).writtenBytes
+
+    private fun writeTempFileToUriOutcome(srcFile: File, destUri: Uri): WriteOutcome {
+        var opened = false
+        return try {
             val buffer = ByteArray(COPY_BUFFER_BYTES)
-            val pfd = runCatching { contentResolver.openFileDescriptor(destUri, "rwt") }.getOrNull()
-                ?: runCatching { contentResolver.openFileDescriptor(destUri, "wt") }.getOrNull()
+            val pfd = try {
+                contentResolver.openFileDescriptor(destUri, "rwt")
+            } catch (sec: SecurityException) {
+                throw sec
+            } catch (_: Throwable) {
+                contentResolver.openFileDescriptor(destUri, "wt")
+            }
             if (pfd != null) {
+                opened = true
                 var written = 0L
                 pfd.use { descriptor ->
                     FileOutputStream(descriptor.fileDescriptor).use { out ->
@@ -801,10 +902,13 @@ class AudioFileTitleUpdater @Inject constructor(
                         }
                     }
                 }
-                written
+                WriteOutcome(writtenBytes = written, openedForWrite = true)
             } else {
                 var written = 0L
-                contentResolver.openOutputStream(destUri, "wt")?.use { out: OutputStream ->
+                val outStream = contentResolver.openOutputStream(destUri, "wt")
+                    ?: return WriteOutcome(writtenBytes = -1L, openedForWrite = false)
+                opened = true
+                outStream.use { out: OutputStream ->
                     FileInputStream(srcFile).use { input ->
                         while (true) {
                             val read = input.read(buffer)
@@ -814,12 +918,13 @@ class AudioFileTitleUpdater @Inject constructor(
                         }
                         out.flush()
                     }
-                } ?: return@runCatching -1L
-                written
+                }
+                WriteOutcome(writtenBytes = written, openedForWrite = true)
             }
-        }.onFailure { t ->
-            AppErrorLog.warn(TAG, "writeTempFileToUri failed for $destUri", t)
-        }.getOrDefault(-1L)
+        } catch (t: Throwable) {
+            AppErrorLog.warn(TAG, "writeTempFileToUri failed for $destUri (opened=$opened)", t)
+            WriteOutcome(writtenBytes = -1L, openedForWrite = opened, failure = t)
+        }
     }
 
     /**
@@ -859,6 +964,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     relativePath = snapshot.relativePath,
                     folderColumnValue = snapshot.folderColumnValue,
                     displayName = name,
+                    includePending = true,
                 )?.let(candidates::add)
             }
         }
@@ -946,12 +1052,13 @@ class AudioFileTitleUpdater @Inject constructor(
     private fun updateMediaStoreMetadata(
         uri: Uri,
         newTitle: String,
-        newDisplayName: String,
+        newDisplayName: String?,
     ): Boolean {
         val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.TITLE, newTitle)
-            put(MediaStore.Audio.Media.DISPLAY_NAME, newDisplayName)
+            if (newTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, newTitle)
+            if (!newDisplayName.isNullOrBlank()) put(MediaStore.Audio.Media.DISPLAY_NAME, newDisplayName)
         }
+        if (values.size() == 0) return true
         return runCatching {
             contentResolver.update(uri, values, null, null) > 0
         }.onFailure { t ->
@@ -1073,21 +1180,34 @@ class AudioFileTitleUpdater @Inject constructor(
             @Suppress("DEPRECATION")
             arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.DATA)
         }
+        val normRel = normalizeRelativePath(folderVal)
+        val trimmedRel = normRel?.trimEnd('/')
         val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            "${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media._ID} != ?"
+            "(${MediaStore.Audio.Media.RELATIVE_PATH} = ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} = ?) AND ${MediaStore.Audio.Media._ID} != ?"
         } else {
             @Suppress("DEPRECATION")
             "${MediaStore.Audio.Media.DATA} LIKE ? AND ${MediaStore.Audio.Media._ID} != ?"
         }
         val selectionArgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            arrayOf(folderVal, trackId.toString())
+            arrayOf(normRel ?: folderVal, trimmedRel ?: folderVal, trackId.toString())
         } else {
             val normalizedPrefix = folderVal.trimEnd('/') + "/"
             arrayOf("$normalizedPrefix%", trackId.toString())
         }
         val siblings = HashSet<String>()
         runCatching {
-            contentResolver.query(collectionUri, projection, selection, selectionArgs, null)?.use { c ->
+            val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val queryArgs = android.os.Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                }
+                runCatching { contentResolver.query(collectionUri, projection, queryArgs, null) }.getOrNull()
+                    ?: contentResolver.query(collectionUri, projection, selection, selectionArgs, null)
+            } else {
+                contentResolver.query(collectionUri, projection, selection, selectionArgs, null)
+            }
+            cursor?.use { c ->
                 val nameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                 val dataIdx = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     @Suppress("DEPRECATION")

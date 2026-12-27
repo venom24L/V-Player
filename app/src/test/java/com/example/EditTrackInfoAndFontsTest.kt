@@ -239,7 +239,7 @@ class EditTrackInfoAndFontsTest {
         composeRule.onNodeWithTag("edit_info_cover_preview_dark").assertIsDisplayed()
         composeRule.onNodeWithTag("edit_info_cover_preview_light").assertIsDisplayed()
         composeRule.onNodeWithTag("edit_info_edge_softness_slider").assertIsDisplayed()
-        composeRule.onNodeWithTag("edit_info_apply_to_file_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_direct_file_hint").assertIsDisplayed()
         composeRule.onNodeWithTag("edit_info_save_button").assertIsDisplayed()
         composeRule.onNodeWithTag("edit_info_reset_button").assertIsDisplayed()
 
@@ -387,7 +387,7 @@ class EditTrackInfoAndFontsTest {
     }
 
     @Test
-    fun `apply name to file toggle defaults to OFF validates blank name and forwards true when toggled ON`() {
+    fun `edit info has no apply toggle validates blank name and always saves directly to file`() {
         var savedTitle: String? = null
         var savedFontKey: String? = null
         var savedApplyToFile = false
@@ -414,14 +414,12 @@ class EditTrackInfoAndFontsTest {
         }
         composeRule.waitForIdle()
 
-        // Must default to OFF
-        composeRule.onNodeWithTag("edit_info_apply_to_file_row").performScrollTo()
-        composeRule.onNodeWithTag("edit_info_apply_to_file_switch").assertIsOff()
+        // No separate apply-to-file row or switch should exist anywhere
+        composeRule.onNodeWithTag("edit_info_apply_to_file_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_info_apply_to_file_switch").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_info_direct_file_hint").assertIsDisplayed()
 
-        // Turning ON enables file edit mode; blank title disables Save
-        composeRule.onNodeWithTag("edit_info_apply_to_file_row").performClick()
-        composeRule.onNodeWithTag("edit_info_apply_to_file_switch").assertIsOn()
-
+        // Blank title disables Save by default because real-file editing is always active
         composeRule.onNodeWithTag("edit_info_title_input").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("edit_info_save_button").assertIsNotEnabled()
 
@@ -431,6 +429,44 @@ class EditTrackInfoAndFontsTest {
         composeRule.runOnIdle {
             assertEquals("New File Name", savedTitle)
             assertNull(savedFontKey)
+            assertTrue(savedApplyToFile)
+        }
+    }
+
+    @Test
+    fun `edit info in English LTR saves directly to file with no apply toggle`() {
+        var savedTitle: String? = null
+        var savedApplyToFile = false
+
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = false,
+                layoutDirection = LayoutDirection.Ltr,
+                languageTag = "en",
+            ) {
+                EditTrackInfoDialog(
+                    currentDisplayTitle = "Morning Song",
+                    originalTitle = "Morning Song",
+                    currentFontKey = null,
+                    onSave = { title, _, applyToFile ->
+                        savedTitle = title
+                        savedApplyToFile = applyToFile
+                    },
+                    onReset = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("edit_info_apply_to_file_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_info_apply_to_file_switch").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_info_title_input").performScrollTo().performTextClearance()
+        composeRule.onNodeWithTag("edit_info_title_input").performTextInput("Evening Song")
+        composeRule.onNodeWithTag("edit_info_save_button").assertIsEnabled().performClick()
+
+        composeRule.runOnIdle {
+            assertEquals("Evening Song", savedTitle)
             assertTrue(savedApplyToFile)
         }
     }

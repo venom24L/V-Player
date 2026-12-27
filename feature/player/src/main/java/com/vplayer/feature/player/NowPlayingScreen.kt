@@ -1003,6 +1003,7 @@ fun NowPlayingScreen(
             currentFontKey = track.fontKey,
             currentCoverPath = track.coverPath,
             currentEdgeSoftness = track.edgeSoftness,
+            currentEmbeddedContentUri = track.contentUri.takeIf { track.mediaType == com.vplayer.core.data.model.MediaType.AUDIO },
             onSaveWithCover = { customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
                 val handler = onSaveTrackAppearance
                 if (handler != null) {
@@ -1018,7 +1019,11 @@ fun NowPlayingScreen(
                 } else {
                     onSaveTrackInfo(track, customTitle, fontKey, applyToFile)
                 }
-                if (!applyToFile) {
+                val trimmed = customTitle?.trim().orEmpty()
+                val orig = track.originalTitle.ifBlank { track.title }.trim()
+                val titleChanged = trimmed.isNotEmpty() && trimmed != orig
+                val coverChanged = removeCover || !pickedCoverUri.isNullOrBlank()
+                if (!titleChanged && !coverChanged) {
                     val msg = context.getString(DsR.string.edit_info_saved)
                     dismissScope.launch { snackbarHostState.showSnackbar(msg) }
                 }

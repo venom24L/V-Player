@@ -1136,12 +1136,13 @@ class Media3PlayerController private constructor(
         coverPath: String?,
         edgeSoftness: Float?,
         clearCover: Boolean,
+        preserveEdgeSoftness: Boolean,
     ) {
         val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedTitle = displayTitle.trim()
         if (normalizedTitle.isEmpty()) return
         val normalizedCoverPath = coverPath?.trim()?.takeIf { it.isNotEmpty() }
-        val normalizedSoftness = if (clearCover) null else edgeSoftness?.coerceIn(0f, 1f)
+        val normalizedSoftness = if (clearCover && !preserveEdgeSoftness) null else edgeSoftness?.coerceIn(0f, 1f)
         var resolvedNotificationArtUri: String? = null
 
         fun MediaTrack.withUpdatedAppearance(): MediaTrack {
@@ -1165,7 +1166,7 @@ class Media3PlayerController private constructor(
                 else -> albumArtUri
             }
             val nextSoftness = when {
-                clearCover -> null
+                clearCover && !preserveEdgeSoftness -> null
                 normalizedSoftness != null -> normalizedSoftness
                 else -> this.edgeSoftness
             }

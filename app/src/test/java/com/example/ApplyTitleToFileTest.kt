@@ -1358,6 +1358,272 @@ class ApplyTitleToFileTest {
             assertNotNull("Track must remain in DB after skipped sync", db.trackDao().getTrackById(trackId))
         }
 
+    @Test
+    fun `cover-only edit writes embedded picture without renaming DISPLAY_NAME and bumps dateModifiedSec`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 10002001L
+            val originalBytes = "ORIGINAL_AUDIO_WITH_NO_ART".toByteArray()
+            val fakeJpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+            val taggedBytes = originalBytes + "EMBEDDED_COVER".toByteArray()
+            val backingFile = createTempAudioFile("cover_only.mp3", originalBytes)
+            var renameDisplayNamePassed: String? = null
+            var updateCalls = 0
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        @Suppress("DEPRECATION")
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(arrayOf<Any?>(trackId, "cover_only.mp3", backingFile.length(), 100L, "Music/", backingFile.absolutePath))
+                    }
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val flag = if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE else ParcelFileDescriptor.MODE_READ_ONLY
+                    return ParcelFileDescriptor.open(backingFile, flag)
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    updateCalls++
+                    if (values?.containsKey(MediaStore.Audio.Media.DISPLAY_NAME) == true) {
+                        renameDisplayNamePassed = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    }
+                    return 1
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mpeg"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            var capturedCoverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit? = null
+            var capturedNewTitle: String? = null
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult =
+                    TagEditResult.Success(newTitle)
+
+                override fun writeTagsAndVerify(
+                    tempFile: File,
+                    newTitle: String?,
+                    mimeType: String,
+                    coverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit,
+                ): TagEditResult {
+                    capturedNewTitle = newTitle
+                    capturedCoverEdit = coverEdit
+                    tempFile.writeBytes(taggedBytes)
+                    return TagEditResult.Success(newTitle.orEmpty(), verifiedHasPicture = true)
+                }
+
+                override fun verifyDestinationUri(
+                    context: Context,
+                    contentResolver: android.content.ContentResolver,
+                    uri: Uri,
+                    expectedTitle: String?,
+                    mimeType: String,
+                    coverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit,
+                ): TagEditResult = TagEditResult.Success(expectedTitle.orEmpty(), verifiedHasPicture = true)
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "cover_only",
+                    fileName = "cover_only.mp3",
+                    sizeBytes = originalBytes.size.toLong(),
+                ).copy(dateModifiedSec = 100L),
+                requestedTitle = "",
+                coverEdit = com.vplayer.core.data.local.mediastore.AudioCoverEdit.Replace(fakeJpegBytes),
+            )
+
+            assertTrue(result is AudioFileUpdateResult.Success)
+            val ok = result as AudioFileUpdateResult.Success
+            assertEquals("cover_only.mp3", ok.newFileName)
+            assertTrue("dateModifiedSec must advance to bust artwork caches", ok.newDateModifiedSec > 100L)
+            assertNull("DISPLAY_NAME must NOT be sent on cover-only edit", renameDisplayNamePassed)
+            assertNull("TITLE must not be rewritten when requestedTitle is blank", capturedNewTitle)
+            assertTrue(capturedCoverEdit is com.vplayer.core.data.local.mediastore.AudioCoverEdit.Replace)
+            assertArrayEquals(taggedBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `failed cover embedding aborts on working copy and leaves original file untouched`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 10002002L
+            val originalBytes = "SAFE_ORIGINAL_AUDIO_BYTES".toByteArray()
+            val backingFile = createTempAudioFile("safe_song.m4a", originalBytes)
+            val provider = EmptyScanMediaStoreProvider(trackId, backingFile, "safe_song.m4a")
+            registerMediaStoreProvider(app, provider)
+
+            var pauseCalled = false
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult =
+                    TagEditResult.Success(newTitle)
+
+                override fun writeTagsAndVerify(
+                    tempFile: File,
+                    newTitle: String?,
+                    mimeType: String,
+                    coverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit,
+                ): TagEditResult = TagEditResult.Failure(
+                    reason = "Simulated picture save failure",
+                    isUnsupportedFormat = false,
+                )
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "safe_song",
+                    fileName = "safe_song.m4a",
+                    mimeType = "audio/mp4",
+                    sizeBytes = originalBytes.size.toLong(),
+                ),
+                requestedTitle = "New Title",
+                beforeReplaceOriginal = { pauseCalled = true },
+                coverEdit = com.vplayer.core.data.local.mediastore.AudioCoverEdit.Replace(byteArrayOf(1, 2, 3)),
+            )
+
+            assertTrue(result is AudioFileUpdateResult.Failure)
+            assertEquals(false, pauseCalled)
+            assertArrayEquals(originalBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `SecurityException opening destination URI reports PERMISSION_DENIED without touching original file`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 10002003L
+            val originalBytes = "UNMODIFIED_AUDIO_BYTES".toByteArray()
+            val backingFile = createTempAudioFile("locked.mp3", originalBytes)
+            var updateCalled = false
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        @Suppress("DEPRECATION")
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(arrayOf<Any?>(trackId, "locked.mp3", backingFile.length(), 10L, "Music/", backingFile.absolutePath))
+                    }
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (mode.contains("w")) throw SecurityException("Permission revoked")
+                    return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    updateCalled = true
+                    return 0
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mpeg"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes("NEW_TAGGED".toByteArray())
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            var rollbackNotified = false
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "locked",
+                    fileName = "locked.mp3",
+                    sizeBytes = originalBytes.size.toLong(),
+                ),
+                requestedTitle = "Unlocked Title",
+                onRollbackAfterPrepare = { rollbackNotified = true },
+            )
+
+            assertTrue(result is AudioFileUpdateResult.Failure)
+            assertEquals(
+                AudioFileEditFailureKind.PERMISSION_DENIED,
+                (result as AudioFileUpdateResult.Failure).kind,
+            )
+            assertEquals(false, updateCalled)
+            assertTrue(rollbackNotified)
+            assertArrayEquals(originalBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `clearCoverOverride clears internal coverPath while keeping edgeSoftness and fontKey`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+            val trackId = 10002004L
+            db.trackDao().insertNewTracks(
+                listOf(
+                    TrackEntity(
+                        id = trackId,
+                        title = "Old",
+                        artist = "A",
+                        album = "B",
+                        folderName = "Music",
+                        folderPath = "Music/",
+                        duration = 120_000L,
+                        size = 1024L,
+                        mimeType = "audio/mpeg",
+                        dateAdded = 1L,
+                        dateModified = 2L,
+                        uri = "content://media/external/audio/media/$trackId",
+                        albumArtUri = null,
+                        fileName = "Old.mp3",
+                    ),
+                ),
+            )
+            db.trackOverrideDao().upsert(
+                TrackOverrideEntity(
+                    trackId = trackId,
+                    fingerprint = "old_fp",
+                    customTitle = "Old Custom",
+                    fontKey = "amiri",
+                    coverPath = "/tmp/old_cover.jpg",
+                    edgeSoftness = 0.6f,
+                ),
+            )
+
+            db.trackDao().applyTrackFileRenameAndMetadataUpdate(
+                trackId = trackId,
+                newTitle = "New Title",
+                newFileName = "New Title.mp3",
+                newSizeBytes = 2048L,
+                newDateModifiedSec = 5L,
+                newUri = "content://media/external/audio/media/$trackId",
+                newAlbumArtUri = "vplayer-art://$trackId?v=5",
+                fontKey = "amiri",
+                newTrackId = trackId,
+                clearCoverOverride = true,
+                edgeSoftnessOverride = 0.45f,
+            )
+
+            val updatedOverride = db.trackOverrideDao().getByTrackId(trackId)
+            assertNotNull(updatedOverride)
+            assertNull("Redundant internal coverPath must be cleared when embedded in file", updatedOverride!!.coverPath)
+            assertEquals("amiri", updatedOverride.fontKey)
+            assertEquals(0.45f, updatedOverride.edgeSoftness ?: 0f, 0.001f)
+            assertNull(updatedOverride.customTitle)
+        }
+
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {
         val info = ProviderInfo().apply {
             authority = MediaStore.AUTHORITY

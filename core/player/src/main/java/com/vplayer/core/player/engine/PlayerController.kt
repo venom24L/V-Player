@@ -72,6 +72,7 @@ interface PlayerController {
         coverPath: String?,
         edgeSoftness: Float?,
         clearCover: Boolean = false,
+        preserveEdgeSoftness: Boolean = false,
     ) {
         updateTrackMetadata(trackId = trackId, displayTitle = displayTitle, fontKey = fontKey)
     }

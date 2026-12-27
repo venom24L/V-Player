@@ -101,6 +101,30 @@ object TrackCoverStorage {
     }
 
     /**
+     * Decodes, downscales (longest edge <= [maxEdgePx], sharp/unmodified), and encodes [sourceUri]
+     * as compact JPEG bytes suitable for embedding directly inside an audio file's picture tag.
+     * Runs strictly on [Dispatchers.IO]. Returns `null` if the image cannot be decoded or encoded.
+     */
+    suspend fun encodeCoverJpegBytes(
+        context: Context,
+        sourceUri: Uri,
+        maxEdgePx: Int = MAX_EDGE_PX,
+        jpegQuality: Int = JPEG_QUALITY,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val bitmap = decodeDownscaled(context, sourceUri, maxEdgePx) ?: return@withContext null
+        try {
+            val out = java.io.ByteArrayOutputStream()
+            val ok = runCatching {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(60, 95), out)
+            }.getOrDefault(false)
+            if (!ok) return@withContext null
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /**
      * Deletes any files inside `filesDir/track_covers/` whose path is NOT present in
      * [referencedPaths]. Safe to call after replacing or removing a track's custom cover.
      */

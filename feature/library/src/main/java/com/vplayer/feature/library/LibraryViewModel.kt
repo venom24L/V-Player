@@ -1188,11 +1188,13 @@ class LibraryViewModel @Inject constructor(
         edgeSoftness: Float? = null,
     ) {
         val cleanTitle = newTitle.trim()
-        if (cleanTitle.isEmpty()) {
+        val coverChangedInFile = removeCover || !pickedCoverUri.isNullOrBlank()
+        if (cleanTitle.isEmpty() && !coverChangedInFile) {
             _fileEditMessageResId.value = DsR.string.edit_info_file_empty_name_error
             return
         }
         val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedSoftness = if (removeCover) null else edgeSoftness?.coerceIn(0f, 1f)?.takeIf { it > 0.005f }
         viewModelScope.launch {
             var playbackSnapshot = ActiveTrackPlaybackSnapshot(isActiveTrack = false)
             val result = mediaLibraryRepository.applyTrackTitleToFile(
@@ -1215,27 +1217,13 @@ class LibraryViewModel @Inject constructor(
                         )
                     }
                 },
+                pickedCoverUri = pickedCoverUri,
+                removeCover = removeCover,
+                edgeSoftness = edgeSoftness,
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
                     val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
-                    val hasCoverChange = removeCover || !pickedCoverUri.isNullOrBlank() || edgeSoftness != null
-                    val coverAction = when {
-                        removeCover -> com.vplayer.core.data.repository.TrackCoverAction.Remove
-                        !pickedCoverUri.isNullOrBlank() -> com.vplayer.core.data.repository.TrackCoverAction.ReplaceWithUri(pickedCoverUri)
-                        else -> com.vplayer.core.data.repository.TrackCoverAction.Keep
-                    }
-                    val savedOverride = if (hasCoverChange) {
-                        mediaLibraryRepository.updateTrackVisualOverride(
-                            trackId = resolvedTrackId,
-                            customTitle = null,
-                            fontKey = normalizedFontKey,
-                            coverAction = coverAction,
-                            edgeSoftness = edgeSoftness,
-                        )
-                    } else {
-                        null
-                    }
                     if (playbackSnapshot.isActiveTrack) {
                         playerController.reloadTrackAfterFileEdit(
                             trackId = track.id,
@@ -1259,14 +1247,24 @@ class LibraryViewModel @Inject constructor(
                             newTrackId = resolvedTrackId,
                         )
                     }
-                    if (hasCoverChange) {
+                    if (coverChangedInFile) {
                         playerController.updateTrackAppearance(
                             trackId = resolvedTrackId,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
-                            coverPath = savedOverride?.coverPath,
-                            edgeSoftness = savedOverride?.edgeSoftness,
-                            clearCover = removeCover,
+                            coverPath = null,
+                            edgeSoftness = resolvedSoftness,
+                            clearCover = true,
+                            preserveEdgeSoftness = !removeCover,
+                        )
+                    } else if (edgeSoftness != null) {
+                        playerController.updateTrackAppearance(
+                            trackId = resolvedTrackId,
+                            displayTitle = result.newTitle,
+                            fontKey = normalizedFontKey,
+                            coverPath = track.coverPath,
+                            edgeSoftness = resolvedSoftness,
+                            clearCover = false,
                         )
                     }
                     _fileEditMessageResId.value = DsR.string.edit_info_file_updated

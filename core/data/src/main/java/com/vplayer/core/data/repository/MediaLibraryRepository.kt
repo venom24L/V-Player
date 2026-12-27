@@ -241,6 +241,9 @@ interface MediaLibraryRepository {
         fontKey: String?,
         beforeReplaceOriginal: suspend () -> Unit = {},
         onRollbackAfterPrepare: suspend () -> Unit = {},
+        pickedCoverUri: String? = null,
+        removeCover: Boolean = false,
+        edgeSoftness: Float? = null,
     ): AudioFileUpdateResult = AudioFileUpdateResult.Failure(
         kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
         message = "File editing not available",
@@ -1279,10 +1282,9 @@ class LocalMediaLibraryRepository @Inject constructor(
             }
         }
 
-        val resolvedEdgeSoftness: Float? = if (resolvedCoverPath.isNullOrBlank()) {
-            null
-        } else {
-            (edgeSoftness ?: existing?.edgeSoftness)?.coerceIn(0f, 1f)
+        val resolvedEdgeSoftness: Float? = when (coverAction) {
+            TrackCoverAction.Remove -> null
+            else -> (edgeSoftness ?: existing?.edgeSoftness)?.coerceIn(0f, 1f)?.takeIf { it > 0.005f }
         }
 
         val savedEntity: TrackOverrideEntity? = if (
@@ -1333,12 +1335,41 @@ class LocalMediaLibraryRepository @Inject constructor(
         fontKey: String?,
         beforeReplaceOriginal: suspend () -> Unit,
         onRollbackAfterPrepare: suspend () -> Unit,
+        pickedCoverUri: String?,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val updater = audioFileTitleUpdater
             ?: return@withContext AudioFileUpdateResult.Failure(
                 kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
                 message = "AudioFileTitleUpdater unavailable",
             )
+        val coverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit = when {
+            removeCover -> com.vplayer.core.data.local.mediastore.AudioCoverEdit.Remove
+            !pickedCoverUri.isNullOrBlank() -> {
+                val parsedUri = runCatching { Uri.parse(pickedCoverUri) }.getOrNull()
+                val jpegBytes = parsedUri?.let {
+                    TrackCoverStorage.encodeCoverJpegBytes(context = context, sourceUri = it)
+                }
+                if (jpegBytes == null || jpegBytes.isEmpty()) {
+                    com.vplayer.core.data.logging.AppErrorLog.warn(
+                        tag = "MediaLibraryRepository",
+                        message = "applyTrackTitleToFile aborted before touching file: could not encode cover image '$pickedCoverUri'",
+                    )
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                        message = "Failed to decode selected cover image",
+                    )
+                }
+                com.vplayer.core.data.local.mediastore.AudioCoverEdit.Replace(
+                    imageBytes = jpegBytes,
+                    mimeType = "image/jpeg",
+                )
+            }
+            else -> com.vplayer.core.data.local.mediastore.AudioCoverEdit.Keep
+        }
+        val coverChangedInFile = coverEdit !is com.vplayer.core.data.local.mediastore.AudioCoverEdit.Keep
+
         activeEditCount.incrementAndGet()
         _isFileEditInProgress.value = true
         activeEditTrackIds.add(track.id)
@@ -1349,6 +1380,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                 requestedTitle = newTitle,
                 beforeReplaceOriginal = beforeReplaceOriginal,
                 onRollbackAfterPrepare = onRollbackAfterPrepare,
+                coverEdit = coverEdit,
             )
             if (result is AudioFileUpdateResult.Success) {
                 migratedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
@@ -1364,6 +1396,11 @@ class LocalMediaLibraryRepository @Inject constructor(
                 } else {
                     track.albumArtUri
                 }
+                val resolvedSoftnessOverride = when {
+                    removeCover -> null
+                    edgeSoftness != null -> edgeSoftness.coerceIn(0f, 1f).takeIf { it > 0.005f }
+                    else -> null
+                }
                 trackDao.applyTrackFileRenameAndMetadataUpdate(
                     trackId = track.id,
                     newTitle = result.newTitle,
@@ -1375,10 +1412,27 @@ class LocalMediaLibraryRepository @Inject constructor(
                     fontKey = fontKey,
                     durationFallbackMs = track.durationMs,
                     newTrackId = migratedTrackId,
+                    clearCoverOverride = coverChangedInFile,
+                    edgeSoftnessOverride = if (coverChangedInFile || edgeSoftness != null) {
+                        resolvedSoftnessOverride
+                    } else {
+                        null
+                    },
                 )
+                // Always bust embedded artwork caches so UI/notification pick up the edited real file immediately.
+                EmbeddedTrackArtwork.invalidateTrack(context, track.id)
+                if (migratedTrackId != track.id) {
+                    EmbeddedTrackArtwork.invalidateTrack(context, migratedTrackId)
+                }
+                if (coverChangedInFile) {
+                    val referenced = trackOverrideDao.getAllCoverPaths().toSet()
+                    TrackCoverStorage.deleteUnusedCoverFiles(context = context, referencedPaths = referenced)
+                }
                 com.vplayer.core.data.logging.AppErrorLog.info(
                     tag = "MediaLibraryRepository",
-                    message = "applyTrackTitleToFile DB updated oldTrackId=${track.id} newTrackId=$migratedTrackId title='${result.newTitle}' file='${result.newFileName}' (stats/cover/position/lyrics/bookmarks/playlists preserved)",
+                    message = "applyTrackTitleToFile DB updated oldTrackId=${track.id} newTrackId=$migratedTrackId " +
+                        "title='${result.newTitle}' file='${result.newFileName}' coverEdit=${coverEdit.javaClass.simpleName} " +
+                        "(stats/position/lyrics/bookmarks/playlists preserved)",
                 )
             } else if (result is AudioFileUpdateResult.Failure) {
                 com.vplayer.core.data.logging.AppErrorLog.warn(

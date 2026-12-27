@@ -40,7 +40,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,11 +81,9 @@ import kotlin.math.roundToInt
 /**
  * Full-screen "Edit Track Info" editor used by both Now Playing and Library actions.
  *
- * Designed so all controls (title input, live preview, 2x4 font preview grid showing the
- * song name in each distinct Arabic/Latin typeface, cover picker with Dark & Light previews,
- * strictly LTR edge-softness slider, apply-to-file toggle, reset, and save) fit cleanly
- * without scrolling on a 360x800dp Samsung Galaxy A06 at default font scale.
- * Vertical scrolling activates seamlessly when system font size is enlarged or the IME is open.
+ * Saving updates the real audio file directly (filename, embedded `TITLE` tag, and embedded
+ * cover picture after system write permission when required), with no separate "apply to file"
+ * toggle or button. In-app display font and draw-time edge softness are persisted alongside it.
  */
 @Composable
 fun EditTrackInfoDialog(
@@ -95,6 +92,7 @@ fun EditTrackInfoDialog(
     currentFontKey: String?,
     currentCoverPath: String? = null,
     currentEdgeSoftness: Float? = null,
+    currentEmbeddedContentUri: String? = null,
     onSave: (customTitle: String?, fontKey: String?, applyToFile: Boolean) -> Unit = { _, _, _ -> },
     onSaveWithCover: ((
         customTitle: String?,
@@ -113,31 +111,48 @@ fun EditTrackInfoDialog(
     var selectedFontKey by remember(currentFontKey) {
         mutableStateOf(TrackTitleFontOption.fromKey(currentFontKey).key)
     }
-    var applyToFile by remember(currentDisplayTitle, originalTitle, currentFontKey) {
-        mutableStateOf(false)
-    }
-    var pickedCoverUri by remember(currentCoverPath) { mutableStateOf<String?>(null) }
-    var coverRemoved by remember(currentCoverPath) { mutableStateOf(false) }
-    var draftEdgeSoftness by remember(currentCoverPath, currentEdgeSoftness) {
+    var pickedCoverUri by remember(currentCoverPath, currentEmbeddedContentUri) { mutableStateOf<String?>(null) }
+    var coverRemoved by remember(currentCoverPath, currentEmbeddedContentUri) { mutableStateOf(false) }
+    var draftEdgeSoftness by remember(currentCoverPath, currentEmbeddedContentUri, currentEdgeSoftness) {
         mutableFloatStateOf((currentEdgeSoftness ?: 0f).coerceIn(0f, 1f))
     }
 
     val persistedCoverPath = currentCoverPath?.trim()?.takeIf { it.isNotEmpty() }
-    val hasDraftCover = !coverRemoved && (pickedCoverUri != null || persistedCoverPath != null)
-
+    val embeddedUri = currentEmbeddedContentUri?.trim()?.takeIf { it.isNotEmpty() }
+    var embeddedPreviewBitmap by remember(embeddedUri) { mutableStateOf<ImageBitmap?>(null) }
     var previewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(pickedCoverUri, persistedCoverPath, coverRemoved) {
-        previewBitmap = if (!hasDraftCover) {
-            null
-        } else {
-            decodeCoverPreviewBitmap(
+
+    LaunchedEffect(pickedCoverUri, persistedCoverPath, embeddedUri, coverRemoved) {
+        if (coverRemoved) {
+            previewBitmap = null
+        } else if (pickedCoverUri != null || persistedCoverPath != null) {
+            previewBitmap = decodeCoverPreviewBitmap(
                 context = context,
                 coverUri = pickedCoverUri,
                 coverPath = persistedCoverPath,
                 maxEdgePx = 512,
             )
+        } else if (embeddedUri != null) {
+            val decoded = decodeCoverPreviewBitmap(
+                context = context,
+                coverUri = null,
+                coverPath = null,
+                maxEdgePx = 512,
+                embeddedContentUri = embeddedUri,
+            )
+            embeddedPreviewBitmap = decoded
+            previewBitmap = decoded
+        } else {
+            embeddedPreviewBitmap = null
+            previewBitmap = null
         }
     }
+
+    val hasDraftCover = !coverRemoved && (
+        pickedCoverUri != null ||
+            persistedCoverPath != null ||
+            embeddedPreviewBitmap != null
+        )
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -152,7 +167,7 @@ fun EditTrackInfoDialog(
     val previewTitle = titleInput.trim().ifBlank { effectiveOriginalTitle }
     val defaultFontFamily = MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily
     val previewFontFamily = resolveTrackTitleFontFamily(selectedFontKey, defaultFontFamily)
-    val isMissingRequiredFileTitle = applyToFile && titleInput.trim().isEmpty()
+    val isMissingRequiredFileTitle = titleInput.trim().isEmpty()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -533,72 +548,20 @@ fun EditTrackInfoDialog(
                             }
                         }
 
-                        // Compact Apply-to-file toggle row
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (applyToFile) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (applyToFile) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-                                },
-                            ),
+                        Text(
+                            text = stringResource(R.string.edit_info_direct_file_hint),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(
-                                    role = Role.Switch,
-                                    onClick = { applyToFile = !applyToFile },
-                                )
-                                .testTag("edit_info_apply_to_file_row"),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.edit_info_apply_to_file_title),
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.edit_info_apply_to_file_subtitle),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Switch(
-                                    checked = applyToFile,
-                                    onCheckedChange = { applyToFile = it },
-                                    modifier = Modifier.testTag("edit_info_apply_to_file_switch"),
-                                )
-                            }
-                        }
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                .testTag("edit_info_direct_file_hint"),
+                        )
                     }
 
                     DottedDivider()
 
-                    // 3. Fixed bottom Save action
+                    // 3. Fixed bottom Save action (edits real file directly by default)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -607,45 +570,25 @@ fun EditTrackInfoDialog(
                         Button(
                             onClick = {
                                 val trimmed = titleInput.trim()
+                                if (trimmed.isEmpty()) return@Button
                                 val fontKey = selectedFontKey.takeIf { it.isNotBlank() }
                                 val effectiveSoftness = if (hasDraftCover) draftEdgeSoftness else null
                                 val saveHandler = onSaveWithCover
-                                if (applyToFile) {
-                                    if (trimmed.isNotEmpty()) {
-                                        if (saveHandler != null) {
-                                            saveHandler(
-                                                trimmed,
-                                                fontKey,
-                                                true,
-                                                pickedCoverUri,
-                                                coverRemoved,
-                                                effectiveSoftness,
-                                            )
-                                        } else {
-                                            onSave(trimmed, fontKey, true)
-                                        }
-                                        onDismiss()
-                                    }
+                                if (saveHandler != null) {
+                                    saveHandler(
+                                        trimmed,
+                                        fontKey,
+                                        true,
+                                        pickedCoverUri,
+                                        coverRemoved,
+                                        effectiveSoftness,
+                                    )
                                 } else {
-                                    val customTitle = trimmed.takeIf {
-                                        it.isNotEmpty() && it != effectiveOriginalTitle
-                                    }
-                                    if (saveHandler != null) {
-                                        saveHandler(
-                                            customTitle,
-                                            fontKey,
-                                            false,
-                                            pickedCoverUri,
-                                            coverRemoved,
-                                            effectiveSoftness,
-                                        )
-                                    } else {
-                                        onSave(customTitle, fontKey, false)
-                                    }
-                                    onDismiss()
+                                    onSave(trimmed, fontKey, true)
                                 }
+                                onDismiss()
                             },
-                            enabled = !applyToFile || titleInput.trim().isNotEmpty(),
+                            enabled = titleInput.trim().isNotEmpty(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,

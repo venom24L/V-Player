@@ -7,13 +7,52 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.kyant.taglib.Picture
 import com.kyant.taglib.TagLib
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
+
+/**
+ * Desired embedded artwork operation when editing an audio file.
+ */
+sealed interface AudioCoverEdit {
+    /** Leave existing embedded pictures untouched (and verify they were not dropped). */
+    data object Keep : AudioCoverEdit
+
+    /** Replace embedded front cover picture inside the audio file with [imageBytes]. */
+    data class Replace(
+        val imageBytes: ByteArray,
+        val mimeType: String = "image/jpeg",
+        val description: String = "Cover",
+    ) : AudioCoverEdit {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Replace) return false
+            return mimeType == other.mimeType &&
+                description == other.description &&
+                imageBytes.contentEquals(other.imageBytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = imageBytes.contentHashCode()
+            result = 31 * result + mimeType.hashCode()
+            result = 31 * result + description.hashCode()
+            return result
+        }
+    }
+
+    /** Remove all embedded pictures from the audio file. */
+    data object Remove : AudioCoverEdit
+}
 
 sealed interface TagEditResult {
-    data class Success(val verifiedTitle: String) : TagEditResult
+    data class Success(
+        val verifiedTitle: String,
+        val verifiedHasPicture: Boolean? = null,
+    ) : TagEditResult
+
     data class Failure(
         val reason: String,
         val isUnsupportedFormat: Boolean = false,
@@ -22,8 +61,9 @@ sealed interface TagEditResult {
 }
 
 /**
- * Edits the embedded Title metadata tag on an audio file copy and verifies both
- * tag persistence and container playability before the original file is replaced.
+ * Edits embedded `TITLE` metadata and/or embedded cover pictures on an audio file working copy,
+ * and verifies tag persistence, picture integrity, and container playability before the original
+ * file is ever modified.
  */
 interface AudioFileTagEditor {
     fun writeTitleAndVerify(
@@ -32,6 +72,22 @@ interface AudioFileTagEditor {
         mimeType: String,
     ): TagEditResult
 
+    /**
+     * Writes [newTitle] (when non-null) and/or applies [coverEdit] on [tempFile], preserving all
+     * other metadata tags and verifying tags + embedded picture + audio container playability.
+     */
+    fun writeTagsAndVerify(
+        tempFile: File,
+        newTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+    ): TagEditResult {
+        if (newTitle != null) {
+            return writeTitleAndVerify(tempFile, newTitle, mimeType)
+        }
+        return TagEditResult.Success(verifiedTitle = "")
+    }
+
     fun verifyDestinationUri(
         context: Context,
         contentResolver: ContentResolver,
@@ -39,11 +95,27 @@ interface AudioFileTagEditor {
         expectedTitle: String,
         mimeType: String,
     ): TagEditResult = TagEditResult.Success(verifiedTitle = expectedTitle)
+
+    fun verifyDestinationUri(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        expectedTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+    ): TagEditResult = verifyDestinationUri(
+        context = context,
+        contentResolver = contentResolver,
+        uri = uri,
+        expectedTitle = expectedTitle.orEmpty(),
+        mimeType = mimeType,
+    )
 }
 
 /**
- * Android implementation backed by Kyant's native TagLib wrapper (supports MP3, M4A, OPUS, OGG, FLAC, WAV)
- * combined with Android [MediaExtractor] + [MediaMetadataRetriever] stream verification.
+ * Android implementation backed by Kyant's native TagLib wrapper (supports MP3, M4A, MP4, OPUS,
+ * OGG, FLAC, WAV) combined with Android [MediaExtractor] + [MediaMetadataRetriever] stream and
+ * duration verification.
  */
 @Singleton
 class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
@@ -54,11 +126,28 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
         uri: Uri,
         expectedTitle: String,
         mimeType: String,
+    ): TagEditResult = verifyDestinationUri(
+        context = context,
+        contentResolver = contentResolver,
+        uri = uri,
+        expectedTitle = expectedTitle.takeIf { it.isNotBlank() },
+        mimeType = mimeType,
+        coverEdit = AudioCoverEdit.Keep,
+    )
+
+    override fun verifyDestinationUri(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        expectedTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit,
     ): TagEditResult {
         return try {
-            val cleanExpected = expectedTitle.trim()
+            val cleanExpected = expectedTitle?.trim()?.takeIf { it.isNotEmpty() }
             val pfd = contentResolver.openFileDescriptor(uri, "r")
                 ?: return TagEditResult.Failure(reason = "Destination URI could not be opened for verification")
+            var verifiedHasPicture: Boolean? = null
             pfd.use { descriptor ->
                 val fd = descriptor.fileDescriptor
                 val statSize = runCatching { descriptor.statSize }.getOrDefault(-1L)
@@ -66,22 +155,51 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                     return TagEditResult.Failure(reason = "Destination URI has 0 bytes after write/rename")
                 }
 
-                // Verify readable title tag back from destination URI FD.
-                val readBackTitle = runCatching {
+                // Read back metadata & pictures from destination URI FD.
+                val metadata = runCatching {
                     descriptor.dup().use { dupPfd ->
-                        TagLib.getMetadata(dupPfd.detachFd(), readPictures = false)
-                            ?.propertyMap
-                            ?.entries
-                            ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
-                            ?.value
-                            ?.firstOrNull()
-                            ?.trim()
+                        TagLib.getMetadata(
+                            dupPfd.detachFd(),
+                            readPictures = coverEdit !is AudioCoverEdit.Keep,
+                        )
                     }
                 }.getOrNull()
-                if (readBackTitle != null && cleanExpected.isNotEmpty() && readBackTitle != cleanExpected) {
-                    return TagEditResult.Failure(
-                        reason = "Destination tag mismatch after write: expected='$cleanExpected' actual='$readBackTitle'",
-                    )
+
+                if (cleanExpected != null) {
+                    val readBackTitle = metadata
+                        ?.propertyMap
+                        ?.entries
+                        ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (readBackTitle != null && readBackTitle != cleanExpected) {
+                        return TagEditResult.Failure(
+                            reason = "Destination tag mismatch after write: expected='$cleanExpected' actual='$readBackTitle'",
+                        )
+                    }
+                }
+
+                when (coverEdit) {
+                    AudioCoverEdit.Keep -> Unit
+                    is AudioCoverEdit.Replace -> {
+                        val pics = metadata?.pictures.orEmpty()
+                        if (pics.isEmpty() || pics.none { it.data.isNotEmpty() }) {
+                            return TagEditResult.Failure(
+                                reason = "Destination embedded cover missing after write",
+                            )
+                        }
+                        verifiedHasPicture = true
+                    }
+                    AudioCoverEdit.Remove -> {
+                        val pics = metadata?.pictures.orEmpty()
+                        if (pics.any { it.data.isNotEmpty() }) {
+                            return TagEditResult.Failure(
+                                reason = "Destination embedded cover was not removed after write",
+                            )
+                        }
+                        verifiedHasPicture = false
+                    }
                 }
 
                 // Reset shared open-file description offset to byte 0 after TagLib read.
@@ -123,11 +241,23 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                         reason = "Destination URI reported invalid duration ($durationMs) via MediaMetadataRetriever",
                     )
                 }
+                if (coverEdit is AudioCoverEdit.Replace) {
+                    val embedded = runCatching { retriever.embeddedPicture }.getOrNull()
+                    if (embedded == null || embedded.isEmpty()) {
+                        // Do not accept a cover write that Android's own retriever cannot read back.
+                        return TagEditResult.Failure(
+                            reason = "MediaMetadataRetriever could not read embedded cover from destination URI",
+                        )
+                    }
+                }
             } finally {
                 runCatching { retriever.release() }
             }
 
-            TagEditResult.Success(verifiedTitle = expectedTitle.trim())
+            TagEditResult.Success(
+                verifiedTitle = cleanExpected.orEmpty(),
+                verifiedHasPicture = verifiedHasPicture,
+            )
         } catch (t: Throwable) {
             TagEditResult.Failure(
                 reason = "Destination URI verification failed: ${t.localizedMessage ?: t.javaClass.simpleName}",
@@ -140,9 +270,21 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
         tempFile: File,
         newTitle: String,
         mimeType: String,
+    ): TagEditResult = writeTagsAndVerify(
+        tempFile = tempFile,
+        newTitle = newTitle,
+        mimeType = mimeType,
+        coverEdit = AudioCoverEdit.Keep,
+    )
+
+    override fun writeTagsAndVerify(
+        tempFile: File,
+        newTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit,
     ): TagEditResult {
-        val cleanTitle = newTitle.trim()
-        if (cleanTitle.isEmpty()) {
+        val cleanTitle = newTitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (newTitle != null && cleanTitle == null) {
             return TagEditResult.Failure(reason = "Empty title")
         }
         if (!tempFile.exists() || tempFile.length() <= 0L) {
@@ -154,55 +296,146 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                 isUnsupportedFormat = true,
             )
         }
+        if (coverEdit is AudioCoverEdit.Replace && coverEdit.imageBytes.isEmpty()) {
+            return TagEditResult.Failure(reason = "Cover image bytes are empty")
+        }
+
+        // Capture original duration BEFORE mutating so we catch any truncated/corrupted container rewrite.
+        val originalDurationMs = readDurationMs(tempFile)
 
         return try {
-            val existingMap = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                TagLib.getMetadata(pfd.dup().detachFd(), readPictures = false)?.propertyMap
+            val existingMetadata = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                TagLib.getMetadata(pfd.dup().detachFd(), readPictures = true)
             }
-            val updatedMap = HashMap<String, Array<String>>((existingMap?.size ?: 0) + 1)
-            if (existingMap != null) {
-                for ((key, values) in existingMap) {
-                    if (!key.equals("TITLE", ignoreCase = true)) {
-                        updatedMap[key] = values
+            val existingMap = existingMetadata?.propertyMap
+            val existingPictures = existingMetadata?.pictures.orEmpty()
+                .filter { it.data.isNotEmpty() }
+                .toTypedArray()
+
+            // 1. Save updated TITLE tag while preserving every other metadata property.
+            if (cleanTitle != null) {
+                val updatedMap = HashMap<String, Array<String>>((existingMap?.size ?: 0) + 1)
+                if (existingMap != null) {
+                    for ((key, values) in existingMap) {
+                        if (!key.equals("TITLE", ignoreCase = true)) {
+                            updatedMap[key] = values
+                        }
                     }
                 }
-            }
-            updatedMap["TITLE"] = arrayOf(cleanTitle)
+                updatedMap["TITLE"] = arrayOf(cleanTitle)
 
-            val saved = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
-                TagLib.savePropertyMap(rwPfd.dup().detachFd(), updatedMap)
+                val savedProps = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
+                    TagLib.savePropertyMap(rwPfd.dup().detachFd(), updatedMap)
+                }
+                if (!savedProps) {
+                    return TagEditResult.Failure(reason = "TagLib.savePropertyMap returned false")
+                }
             }
-            if (!saved) {
-                return TagEditResult.Failure(reason = "TagLib.savePropertyMap returned false")
+
+            // 2. Apply cover picture change (or restore existing pictures if savePropertyMap dropped them).
+            val targetPictures: Array<Picture>? = when (coverEdit) {
+                AudioCoverEdit.Keep -> {
+                    if (existingPictures.isNotEmpty() && cleanTitle != null) {
+                        val afterPropsPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
+                            TagLib.getPictures(roPfd.dup().detachFd()).orEmpty().filter { it.data.isNotEmpty() }
+                        }
+                        if (afterPropsPics.isEmpty()) existingPictures else null
+                    } else {
+                        null
+                    }
+                }
+                is AudioCoverEdit.Replace -> arrayOf(
+                    Picture(
+                        data = coverEdit.imageBytes,
+                        description = coverEdit.description,
+                        pictureType = "Front Cover",
+                        mimeType = coverEdit.mimeType,
+                    ),
+                )
+                AudioCoverEdit.Remove -> emptyArray()
+            }
+
+            if (targetPictures != null) {
+                val savedPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
+                    TagLib.savePictures(rwPfd.dup().detachFd(), targetPictures)
+                }
+                if (!savedPics) {
+                    return TagEditResult.Failure(
+                        reason = when (coverEdit) {
+                            is AudioCoverEdit.Replace -> "TagLib.savePictures returned false while embedding cover"
+                            AudioCoverEdit.Remove -> "TagLib.savePictures returned false while removing cover"
+                            AudioCoverEdit.Keep -> "TagLib.savePictures failed restoring existing embedded cover"
+                        },
+                        isUnsupportedFormat = coverEdit !is AudioCoverEdit.Keep,
+                    )
+                }
             }
 
             if (!tempFile.exists() || tempFile.length() <= 0L) {
                 return TagEditResult.Failure(reason = "Modified temp file became empty")
             }
 
-            // Verify 1: TagLib reads back the written TITLE tag cleanly.
-            val readBackTitle = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
-                TagLib.getMetadata(roPfd.dup().detachFd(), readPictures = false)
+            // Verify 1: Freshly reopen and read back both TITLE tag and pictures.
+            val readBackMetadata = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
+                TagLib.getMetadata(roPfd.dup().detachFd(), readPictures = true)
+            }
+            if (cleanTitle != null) {
+                val readBackTitle = readBackMetadata
                     ?.propertyMap
                     ?.entries
                     ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
                     ?.value
                     ?.firstOrNull()
                     ?.trim()
-            }
-            if (readBackTitle != cleanTitle) {
-                return TagEditResult.Failure(
-                    reason = "Tag verification mismatch: expected='$cleanTitle' actual='$readBackTitle'",
-                )
+                if (readBackTitle != cleanTitle) {
+                    return TagEditResult.Failure(
+                        reason = "Tag verification mismatch: expected='$cleanTitle' actual='$readBackTitle'",
+                    )
+                }
             }
 
-            // Verify 2: Container & audio track remain valid/playable according to Android MediaExtractor / Retriever.
-            val containerCheckError = verifyPlayableAudioContainer(tempFile)
+            val readBackPics = readBackMetadata?.pictures.orEmpty().filter { it.data.isNotEmpty() }
+            val verifiedHasPicture: Boolean? = when (coverEdit) {
+                AudioCoverEdit.Keep -> {
+                    if (existingPictures.isNotEmpty() && readBackPics.isEmpty()) {
+                        return TagEditResult.Failure(
+                            reason = "Existing embedded cover was lost during tag edit",
+                        )
+                    }
+                    readBackPics.isNotEmpty()
+                }
+                is AudioCoverEdit.Replace -> {
+                    if (readBackPics.isEmpty()) {
+                        return TagEditResult.Failure(
+                            reason = "Embedded cover verification failed: no picture found after save",
+                        )
+                    }
+                    true
+                }
+                AudioCoverEdit.Remove -> {
+                    if (readBackPics.isNotEmpty()) {
+                        return TagEditResult.Failure(
+                            reason = "Embedded cover removal verification failed: picture still present",
+                        )
+                    }
+                    false
+                }
+            }
+
+            // Verify 2: Container, audio track, duration consistency, and Android retriever picture check.
+            val containerCheckError = verifyPlayableAudioContainer(
+                file = tempFile,
+                originalDurationMs = originalDurationMs,
+                coverEdit = coverEdit,
+            )
             if (containerCheckError != null) {
                 return TagEditResult.Failure(reason = containerCheckError)
             }
 
-            TagEditResult.Success(verifiedTitle = cleanTitle)
+            TagEditResult.Success(
+                verifiedTitle = cleanTitle.orEmpty(),
+                verifiedHasPicture = verifiedHasPicture,
+            )
         } catch (t: Throwable) {
             TagEditResult.Failure(
                 reason = t.localizedMessage ?: t.javaClass.simpleName,
@@ -211,7 +444,23 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
         }
     }
 
-    private fun verifyPlayableAudioContainer(file: File): String? {
+    private fun readDurationMs(file: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun verifyPlayableAudioContainer(
+        file: File,
+        originalDurationMs: Long,
+        coverEdit: AudioCoverEdit,
+    ): String? {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.absolutePath)
@@ -242,10 +491,30 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
             retriever.setDataSource(file.absolutePath)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             if (durationMs <= 0L) {
-                "MediaMetadataRetriever reported invalid duration ($durationMs)"
-            } else {
-                null
+                return "MediaMetadataRetriever reported invalid duration ($durationMs)"
             }
+            if (originalDurationMs > 0L) {
+                val allowedDeltaMs = maxOf(2_000L, (originalDurationMs * 0.05).toLong())
+                if (abs(durationMs - originalDurationMs) > allowedDeltaMs) {
+                    return "Audio duration shifted unexpectedly after edit (before=${originalDurationMs}ms after=${durationMs}ms)"
+                }
+            }
+            when (coverEdit) {
+                is AudioCoverEdit.Replace -> {
+                    val embedded = runCatching { retriever.embeddedPicture }.getOrNull()
+                    if (embedded == null || embedded.isEmpty()) {
+                        return "MediaMetadataRetriever could not decode embedded cover on temp copy"
+                    }
+                }
+                AudioCoverEdit.Remove -> {
+                    val embedded = runCatching { retriever.embeddedPicture }.getOrNull()
+                    if (embedded != null && embedded.isNotEmpty()) {
+                        return "MediaMetadataRetriever still sees embedded cover after removal on temp copy"
+                    }
+                }
+                AudioCoverEdit.Keep -> Unit
+            }
+            null
         } catch (t: Throwable) {
             "MediaMetadataRetriever verification failed: ${t.localizedMessage ?: t.javaClass.simpleName}"
         } finally {

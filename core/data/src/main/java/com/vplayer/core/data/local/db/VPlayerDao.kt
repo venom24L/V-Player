@@ -399,6 +399,8 @@ interface TrackDao {
         fontKey: String?,
         durationFallbackMs: Long = 0L,
         newTrackId: Long = trackId,
+        clearCoverOverride: Boolean = false,
+        edgeSoftnessOverride: Float? = null,
     ): String {
         val targetId = if (newTrackId > 0L) newTrackId else trackId
         val existingTrack = getTrackById(trackId)
@@ -498,9 +500,17 @@ interface TrackDao {
                 deleteTrackStatsByTrackIdInternal(trackId)
             }
 
-            val preservedCoverPath = oldOverride?.coverPath?.takeIf { it.isNotBlank() }
-                ?: targetOverride?.coverPath?.takeIf { it.isNotBlank() }
-            val preservedEdgeSoftness = oldOverride?.edgeSoftness ?: targetOverride?.edgeSoftness
+            val preservedCoverPath = if (clearCoverOverride) {
+                null
+            } else {
+                oldOverride?.coverPath?.takeIf { it.isNotBlank() }
+                    ?: targetOverride?.coverPath?.takeIf { it.isNotBlank() }
+            }
+            val preservedEdgeSoftness = when {
+                clearCoverOverride -> edgeSoftnessOverride?.coerceIn(0f, 1f)
+                edgeSoftnessOverride != null -> edgeSoftnessOverride.coerceIn(0f, 1f)
+                else -> oldOverride?.edgeSoftness ?: targetOverride?.edgeSoftness
+            }
             val mergedFontKey = normalizedFontKey ?: oldOverride?.fontKey ?: targetOverride?.fontKey
             if (mergedFontKey == null && preservedCoverPath.isNullOrBlank() && preservedEdgeSoftness == null) {
                 deleteTrackOverrideByTrackId(targetId)
@@ -558,8 +568,12 @@ interface TrackDao {
         updateBookmarksFingerprintByTrackId(trackId = trackId, fingerprint = newFingerprint)
 
         val existingOverride = getTrackOverrideByTrackId(trackId)
-        val preservedCoverPath = existingOverride?.coverPath
-        val preservedEdgeSoftness = existingOverride?.edgeSoftness
+        val preservedCoverPath = if (clearCoverOverride) null else existingOverride?.coverPath
+        val preservedEdgeSoftness = when {
+            clearCoverOverride -> edgeSoftnessOverride?.coerceIn(0f, 1f)
+            edgeSoftnessOverride != null -> edgeSoftnessOverride.coerceIn(0f, 1f)
+            else -> existingOverride?.edgeSoftness
+        }
         if (
             normalizedFontKey == null &&
             preservedCoverPath.isNullOrBlank() &&
