@@ -104,7 +104,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.sp
+import android.text.format.Formatter
+import androidx.compose.foundation.lazy.itemsIndexed
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
+import com.vplayer.core.data.local.mediastore.RecoveryCandidate
+import com.vplayer.core.data.local.mediastore.RecoveryCandidateSource
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.logging.LogShareRange
@@ -116,6 +120,7 @@ import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerTheme
@@ -135,6 +140,7 @@ enum class SettingsSubPage {
     HUB,
     LANGUAGE,
     FILES,
+    RECOVERY,
     PLAYBACK,
     PLAY_TIME,
     ERROR_LOG,
@@ -156,10 +162,26 @@ fun SettingsRoute(
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
     val hiddenTracks by viewModel.hiddenTracks.collectAsStateWithLifecycle()
     val trashedTracks by viewModel.trashedTracks.collectAsStateWithLifecycle()
+    val recoveryState by viewModel.recoveryState.collectAsStateWithLifecycle()
+    val recoveryEvent by viewModel.recoveryEvent.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var permissionRevision by remember { mutableStateOf(0) }
+
+    LaunchedEffect(recoveryEvent) {
+        val event = recoveryEvent ?: return@LaunchedEffect
+        val message = when {
+            event.exportedCount > 0 && event.failedCount == 0 ->
+                context.getString(DsR.string.settings_recovery_success_fmt, event.exportedCount)
+            event.exportedCount > 0 ->
+                context.getString(DsR.string.settings_recovery_partial_fmt, event.exportedCount, event.failedCount)
+            else ->
+                context.getString(DsR.string.settings_recovery_failed)
+        }
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearRecoveryEvent()
+    }
 
     val safFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -258,6 +280,11 @@ fun SettingsRoute(
         },
         onPickSafFolder = { safFolderPickerLauncher.launch(null) },
         onRemoveSafFolder = viewModel::removeSafHiddenFolder,
+        recoveryState = recoveryState,
+        recoveryListState = viewModel.settingsRecoveryListState,
+        onScanRecoverableAudio = viewModel::scanRecoverableAudio,
+        onRecoverAll = { viewModel.recoverCandidates(recoveryState.candidates) },
+        onRecoverCandidate = { candidate -> viewModel.recoverCandidates(listOf(candidate)) },
         hubScrollState = viewModel.settingsHubScrollState,
         languageListState = viewModel.settingsLanguageListState,
         filesListState = viewModel.settingsFilesListState,
@@ -304,6 +331,11 @@ fun SettingsScreen(
     onToggleSystemHiddenFiles: (Boolean) -> Unit = {},
     onPickSafFolder: () -> Unit = {},
     onRemoveSafFolder: (String) -> Unit = {},
+    recoveryState: RecoveryUiState = RecoveryUiState(),
+    recoveryListState: LazyListState = rememberLazyListState(),
+    onScanRecoverableAudio: () -> Unit = {},
+    onRecoverAll: () -> Unit = {},
+    onRecoverCandidate: (RecoveryCandidate) -> Unit = {},
     hubScrollState: ScrollState = rememberScrollState(),
     languageListState: LazyListState = rememberLazyListState(),
     filesListState: LazyListState = rememberLazyListState(),
@@ -319,10 +351,10 @@ fun SettingsScreen(
     val animationsEnabled = LocalAnimationsEnabled.current
 
     val handleBack: () -> Unit = {
-        if (activeSubPage != SettingsSubPage.HUB) {
-            activeSubPage = SettingsSubPage.HUB
-        } else {
-            onDismiss()
+        when (activeSubPage) {
+            SettingsSubPage.RECOVERY -> activeSubPage = SettingsSubPage.FILES
+            SettingsSubPage.HUB -> onDismiss()
+            else -> activeSubPage = SettingsSubPage.HUB
         }
     }
     BackHandler(onBack = handleBack)
@@ -331,6 +363,7 @@ fun SettingsScreen(
         SettingsSubPage.HUB -> DsR.string.settings_title
         SettingsSubPage.LANGUAGE -> DsR.string.settings_nav_language
         SettingsSubPage.FILES -> DsR.string.settings_nav_files
+        SettingsSubPage.RECOVERY -> DsR.string.settings_recovery_title
         SettingsSubPage.PLAYBACK -> DsR.string.settings_nav_playback
         SettingsSubPage.PLAY_TIME -> DsR.string.settings_nav_playtime
         SettingsSubPage.ERROR_LOG -> DsR.string.settings_nav_error_log
@@ -440,17 +473,30 @@ fun SettingsScreen(
                         SettingsSubPage.FILES -> SettingsFilesPage(
                             appPreferences = appPreferences,
                             hiddenTracksCount = hiddenTracksCount,
+                            recoverableCount = recoveryState.candidates.size,
                             hasAudioPermission = hasAudioPermission,
                             hasVideoPermission = hasVideoPermission,
                             hasNotificationPermission = hasNotificationPermission,
                             listState = filesListState,
                             onToggleShortAudio = onToggleShortAudio,
                             onOpenHiddenFiles = onOpenHiddenFiles,
+                            onOpenRecoveryTool = {
+                                onScanRecoverableAudio()
+                                activeSubPage = SettingsSubPage.RECOVERY
+                            },
                             onToggleSystemHiddenFiles = onToggleSystemHiddenFiles,
                             onPickSafFolder = onPickSafFolder,
                             onRemoveSafFolder = onRemoveSafFolder,
                             onRequestMissingPermissions = onRequestMissingPermissions,
                             onOpenAppSettings = onOpenAppSettings,
+                        )
+
+                        SettingsSubPage.RECOVERY -> SettingsRecoveryPage(
+                            recoveryState = recoveryState,
+                            listState = recoveryListState,
+                            onScanRecoverableAudio = onScanRecoverableAudio,
+                            onRecoverAll = onRecoverAll,
+                            onRecoverCandidate = onRecoverCandidate,
                         )
 
                         SettingsSubPage.PLAYBACK -> SettingsPlaybackPage(
@@ -887,12 +933,14 @@ private fun SettingsLanguagePage(
 private fun SettingsFilesPage(
     appPreferences: AppPreferences,
     hiddenTracksCount: Int,
+    recoverableCount: Int = 0,
     hasAudioPermission: Boolean,
     hasVideoPermission: Boolean,
     hasNotificationPermission: Boolean,
     listState: LazyListState = rememberLazyListState(),
     onToggleShortAudio: (Boolean) -> Unit,
     onOpenHiddenFiles: () -> Unit,
+    onOpenRecoveryTool: () -> Unit = {},
     onToggleSystemHiddenFiles: (Boolean) -> Unit,
     onPickSafFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
@@ -909,6 +957,23 @@ private fun SettingsFilesPage(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item(key = "recovery_tool") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_recovery_title),
+                subtitle = stringResource(DsR.string.settings_recovery_subtitle),
+                iconPainter = painterResource(VPlayerUiIcons.Refresh),
+                testTag = "settings_group_recovery",
+            ) {
+                SettingsNavRow(
+                    iconPainter = painterResource(VPlayerUiIcons.Refresh),
+                    label = stringResource(DsR.string.settings_recovery_open_btn),
+                    badge = if (recoverableCount > 0) recoverableCount.toString() else "V",
+                    onClick = onOpenRecoveryTool,
+                    testTag = "settings_recovery_open_button",
+                )
+            }
+        }
+
         item(key = "short_audio") {
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_short_audio_label),
@@ -1110,6 +1175,241 @@ private fun SettingsFilesPage(
                                         maxLines = 1,
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRecoveryPage(
+    recoveryState: RecoveryUiState,
+    listState: LazyListState = rememberLazyListState(),
+    onScanRecoverableAudio: () -> Unit,
+    onRecoverAll: () -> Unit,
+    onRecoverCandidate: (RecoveryCandidate) -> Unit,
+) {
+    val context = LocalContext.current
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_subpage_recovery"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "recovery_controls") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_recovery_title),
+                subtitle = stringResource(DsR.string.settings_recovery_subtitle),
+                iconPainter = painterResource(VPlayerUiIcons.Refresh),
+                testTag = "settings_recovery_controls_card",
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        onClick = onScanRecoverableAudio,
+                        enabled = !recoveryState.isScanning && !recoveryState.isRecovering,
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        contentColor = MaterialTheme.colorScheme.background,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_recovery_scan_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (recoveryState.isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.background,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(DsR.string.settings_recovery_scanning),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(VPlayerUiIcons.Search),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(DsR.string.settings_recovery_scan_btn),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (recoveryState.candidates.isNotEmpty()) {
+                        Surface(
+                            onClick = onRecoverAll,
+                            enabled = !recoveryState.isScanning && !recoveryState.isRecovering,
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_recovery_recover_all_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (recoveryState.isRecovering) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(DsR.string.settings_recovery_recovering),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Icon(
+                                        painter = painterResource(VPlayerUiIcons.Refresh),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(
+                                            DsR.string.settings_recovery_recover_all_btn,
+                                            recoveryState.candidates.size,
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recoveryState.candidates.isEmpty() && !recoveryState.isScanning) {
+            item(key = "recovery_empty") {
+                NothingSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_recovery_empty_state"),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (recoveryState.hasScanned) {
+                                DsR.string.settings_recovery_empty
+                            } else {
+                                DsR.string.settings_recovery_tap_to_scan
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = recoveryState.candidates,
+                key = { _, item -> item.id },
+            ) { index, candidate ->
+                val sourceLabelRes = when (candidate.source) {
+                    RecoveryCandidateSource.FILES_DIR_BACKUP -> DsR.string.settings_recovery_source_files_dir
+                    RecoveryCandidateSource.CACHE_DIR_TEMP -> DsR.string.settings_recovery_source_cache_dir
+                    RecoveryCandidateSource.MEDIASTORE_PENDING -> DsR.string.settings_recovery_source_ms_pending
+                    RecoveryCandidateSource.MEDIASTORE_TRASHED -> DsR.string.settings_recovery_source_ms_trashed
+                }
+                val sizeLabel = remember(candidate.sizeBytes) {
+                    Formatter.formatShortFileSize(context, candidate.sizeBytes)
+                }
+                val durationLabel = if (candidate.durationMs > 0L) {
+                    " · ${formatDurationMs(candidate.durationMs)}"
+                } else {
+                    ""
+                }
+
+                NothingSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_recovery_item_$index"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = candidate.displayName,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${stringResource(sourceLabelRes)} · $sizeLabel$durationLabel",
+                                style = VPlayerThemeExtras.textStyles.monoDetail,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Surface(
+                            onClick = { onRecoverCandidate(candidate) },
+                            enabled = !recoveryState.isScanning && !recoveryState.isRecovering,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_recovery_recover_item_$index"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(DsR.string.settings_recovery_recover_one_btn),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = VPlayerThemeExtras.colors.readableAccentOnSurface,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }

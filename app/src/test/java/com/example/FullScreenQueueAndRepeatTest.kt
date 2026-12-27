@@ -5,11 +5,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
@@ -155,10 +158,25 @@ class FullScreenQueueAndRepeatTest {
         composeRule.onNodeWithTag("queue_mode_sequential").performClick()
         assertEquals(false, selectedShuffle)
 
-        // Queue tap & remove callbacks
+        // Queue rows omit X button; drag handle sits at the end (left of art in RTL), row height ~80dp, art 56dp
+        composeRule.onNodeWithTag("queue_remove_0").assertDoesNotExist()
+        composeRule.onNodeWithTag("queue_remove_1").assertDoesNotExist()
+        val art1Bounds = composeRule.onNodeWithTag("queue_art_1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val drag1Bounds = composeRule.onNodeWithTag("queue_drag_1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val row1Bounds = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot()
+        assertTrue("Expected drag handle (${drag1Bounds.left}) left of art (${art1Bounds.left}) in RTL", drag1Bounds.right <= art1Bounds.left)
+        assertTrue("Expected row height >= 80dp, was ${row1Bounds.bottom - row1Bounds.top}", (row1Bounds.bottom - row1Bounds.top).value >= 79.9f)
+        assertTrue("Expected artwork 56dp, was ${art1Bounds.right - art1Bounds.left}", kotlin.math.abs((art1Bounds.right - art1Bounds.left).value - 56f) <= 1f)
+
+        // Queue tap & swipe (>50%) remove callbacks
         composeRule.onNodeWithTag("queue_item_1").performClick()
         assertEquals(1, playedIndex)
-        composeRule.onNodeWithTag("queue_remove_1").performClick()
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.85f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.7f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
         assertEquals(1, removedIndex)
 
         // Open Repeat counter and verify LTR ordering: `-` | count | `+`
@@ -587,7 +605,7 @@ class FullScreenQueueAndRepeatTest {
         assertTrue("Expected dragging row body not to reorder, got $moves", moves.isEmpty())
 
         // Dragging vertically from the two-line handle moves track 2 down by at least 2 slots continuously
-        val stepPx = with(composeRule.density) { 64.dp.toPx() }
+        val stepPx = with(composeRule.density) { 80.dp.toPx() }
         composeRule.onNodeWithTag("queue_drag_1", useUnmergedTree = true).performTouchInput {
             down(center)
             moveBy(androidx.compose.ui.geometry.Offset(0f, stepPx * 1.2f))
@@ -920,5 +938,248 @@ class FullScreenQueueAndRepeatTest {
 
         assertEquals(0, repeatCount.value)
         composeRule.onNodeWithTag("queue_repeat_count_value", useUnmergedTree = true).assertTextEquals("∞")
+    }
+
+    @Test
+    fun `ltr queue places drag handle at end with 80dp row height and 56dp thumbnail`() {
+        val tracks = (1L..3L).map { id -> track(id, "English Track $id") }
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = tracks,
+                    currentTrack = tracks.first(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("queue_remove_0").assertDoesNotExist()
+        composeRule.onNodeWithTag("queue_remove_1").assertDoesNotExist()
+        val artBounds = composeRule.onNodeWithTag("queue_art_1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val dragBounds = composeRule.onNodeWithTag("queue_drag_1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val rowBounds = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected drag handle (${dragBounds.left}) on the right of art (${artBounds.right}) in LTR",
+            dragBounds.left >= artBounds.right,
+        )
+        assertTrue("Expected row height >= 80dp, was ${rowBounds.bottom - rowBounds.top}", (rowBounds.bottom - rowBounds.top).value >= 79.9f)
+        assertTrue("Expected artwork 56dp", kotlin.math.abs((artBounds.right - artBounds.left).value - 56f) <= 1f)
+    }
+
+    @Test
+    fun `short fast fling under 50 percent does not delete and snaps row back`() {
+        val initialTracks = (1L..4L).map { id -> track(id, "Track $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+        var removedCount = 0
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        removedCount++
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, _ ->
+                        queueState.value = queueState.value.toMutableList().apply {
+                            add(rawIndex.coerceIn(0, size), restoredTrack)
+                        }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val baselineLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+
+        // Fast short swipe right (< 50% width) must bounce back without deleting
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            swipeRight(
+                startX = width * 0.10f,
+                endX = width * 0.45f,
+                durationMillis = 25L,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Fast short swipe left (< 50% width) must also bounce back without deleting
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            swipeLeft(
+                startX = width * 0.90f,
+                endX = width * 0.55f,
+                durationMillis = 25L,
+            )
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, removedCount)
+        assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_undo_banner").assertDoesNotExist()
+        composeRule.onNodeWithTag("queue_swipe_bg_1", useUnmergedTree = true).assertDoesNotExist()
+        val settledLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+        assertTrue(
+            "Expected row to settle back near $baselineLeft, was $settledLeft",
+            kotlin.math.abs((settledLeft - baselineLeft).value) <= 1f,
+        )
+    }
+
+    @Test
+    fun `repeated delete and undo on same and different songs resets swipe background in English LTR`() {
+        val initialTracks = (1L..4L).map { id -> track(id, "English Song $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, _ ->
+                        queueState.value = queueState.value.toMutableList().apply {
+                            add(rawIndex.coerceIn(0, size), restoredTrack)
+                        }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val baselineLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+
+        fun swipeOutAndUndo(displayIndex: Int) {
+            composeRule.onNodeWithTag("queue_swipe_$displayIndex").performTouchInput {
+                down(androidx.compose.ui.geometry.Offset(width * 0.85f, height / 2f))
+                moveBy(androidx.compose.ui.geometry.Offset(-width * 0.70f, 0f))
+                up()
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("queue_undo_button").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+            composeRule.onNodeWithTag("queue_undo_banner").assertDoesNotExist()
+            composeRule.onNodeWithTag("queue_swipe_bg_$displayIndex", useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(0, composeRule.onAllNodesWithText("Remove", useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("إزالة", useUnmergedTree = true).fetchSemanticsNodes().size)
+            val restoredRow = composeRule.onNodeWithTag("queue_item_$displayIndex").assertIsDisplayed()
+            val restoredLeft = restoredRow.getUnclippedBoundsInRoot().left
+            assertTrue(
+                "Expected restored row $displayIndex left ($restoredLeft) at baseline ($baselineLeft)",
+                kotlin.math.abs((restoredLeft - baselineLeft).value) <= 1f,
+            )
+        }
+
+        // Repeat 3 consecutive delete + undo cycles on the SAME song (index 1)
+        repeat(3) {
+            swipeOutAndUndo(1)
+        }
+        // Then delete + undo DIFFERENT songs (index 2 and index 3)
+        swipeOutAndUndo(2)
+        swipeOutAndUndo(3)
+        // And delete + undo index 1 one more time
+        swipeOutAndUndo(1)
+    }
+
+    @Test
+    fun `repeated delete and undo on same and different songs resets swipe background in Arabic RTL`() {
+        val initialTracks = (1L..4L).map { id -> track(id, "أغنية عربية $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, _ ->
+                        queueState.value = queueState.value.toMutableList().apply {
+                            add(rawIndex.coerceIn(0, size), restoredTrack)
+                        }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val baselineLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+
+        fun swipeOutAndUndoRtl(displayIndex: Int, swipeRightToDismiss: Boolean) {
+            composeRule.onNodeWithTag("queue_swipe_$displayIndex").performTouchInput {
+                if (swipeRightToDismiss) {
+                    down(androidx.compose.ui.geometry.Offset(width * 0.15f, height / 2f))
+                    moveBy(androidx.compose.ui.geometry.Offset(width * 0.70f, 0f))
+                } else {
+                    down(androidx.compose.ui.geometry.Offset(width * 0.85f, height / 2f))
+                    moveBy(androidx.compose.ui.geometry.Offset(-width * 0.70f, 0f))
+                }
+                up()
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("queue_undo_button").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+            composeRule.onNodeWithTag("queue_undo_banner").assertDoesNotExist()
+            composeRule.onNodeWithTag("queue_swipe_bg_$displayIndex", useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(0, composeRule.onAllNodesWithText("Remove", useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("إزالة", useUnmergedTree = true).fetchSemanticsNodes().size)
+            val restoredRow = composeRule.onNodeWithTag("queue_item_$displayIndex").assertIsDisplayed()
+            val restoredLeft = restoredRow.getUnclippedBoundsInRoot().left
+            assertTrue(
+                "Expected restored RTL row $displayIndex left ($restoredLeft) at baseline ($baselineLeft)",
+                kotlin.math.abs((restoredLeft - baselineLeft).value) <= 1f,
+            )
+        }
+
+        // Repeat 3 consecutive delete + undo cycles on the SAME song (alternating swipe directions)
+        swipeOutAndUndoRtl(1, swipeRightToDismiss = true)
+        swipeOutAndUndoRtl(1, swipeRightToDismiss = false)
+        swipeOutAndUndoRtl(1, swipeRightToDismiss = true)
+        // Then delete + undo DIFFERENT songs in Arabic RTL
+        swipeOutAndUndoRtl(2, swipeRightToDismiss = false)
+        swipeOutAndUndoRtl(3, swipeRightToDismiss = true)
     }
 }

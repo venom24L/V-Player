@@ -63,6 +63,8 @@ internal fun ArtistsContent(
     onPlayAll: (List<MediaTrack>) -> Unit,
     onShufflePlay: (List<MediaTrack>) -> Unit,
     onTrackClick: (Int) -> Unit,
+    artistSearchQuery: String = "",
+    onArtistSearchQueryChange: (String) -> Unit = {},
     selectedTrackIds: Set<Long> = emptySet(),
     onTrackLongClick: (MediaTrack) -> Unit = {},
     onToggleSelectAllTracks: (() -> Unit)? = null,
@@ -96,7 +98,7 @@ internal fun ArtistsContent(
         return
     }
 
-    if (artists.isEmpty()) {
+    if (artists.isEmpty() && artistSearchQuery.isBlank()) {
         CenteredStateCard(
             iconPainter = painterResource(VPlayerUiIcons.Artist),
             title = stringResource(DsR.string.lib_state_artists_empty_title),
@@ -106,37 +108,68 @@ internal fun ArtistsContent(
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
+    Column(modifier = Modifier.fillMaxSize()) {
+        DottedSearchBar(
+            query = artistSearchQuery,
+            onQueryChange = onArtistSearchQueryChange,
+            placeholder = stringResource(DsR.string.lib_artists_search_placeholder),
+            barTestTag = "artists_search_bar",
+            inputTestTag = "artists_search_input",
+            clearTestTag = "artists_search_clear",
+            clearContentDescription = stringResource(DsR.string.lib_cd_clear_artists_search),
             modifier = Modifier
-                .fillMaxSize()
-                .testTag("artists_lazy_column"),
-            contentPadding = PaddingValues(bottom = 16.dp),
-        ) {
-            itemsIndexed(
-                items = artists,
-                key = { _, artist -> artist.key },
-                contentType = { _, _ -> "artist" },
-            ) { index, artist ->
-                val displayName = if (artist.isUnknown) unknownLabel else artist.name
-                CollectionRow(
-                    title = displayName,
-                    subtitle = "${pluralStringResource(DsR.plurals.tracks_count, artist.trackCount, artist.trackCount)} · ${formatDurationMs(artist.totalDurationMs)}",
-                    artworkUri = artist.artworkUri,
-                    onClick = { onOpenArtist(artist) },
-                    testTag = "artist_row_${artist.key}",
-                )
-                if (index < artists.lastIndex) {
-                    DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        DottedDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+
+        if (artists.isEmpty()) {
+            CenteredStateCard(
+                iconPainter = painterResource(VPlayerUiIcons.SearchOff),
+                title = stringResource(DsR.string.lib_artists_search_empty_title, artistSearchQuery.trim()),
+                subtitle = stringResource(DsR.string.lib_artists_search_empty_subtitle),
+                actionLabel = stringResource(DsR.string.lib_cd_clear_artists_search),
+                onActionClick = { onArtistSearchQueryChange("") },
+                testTag = "library_state_artists_no_results",
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("artists_lazy_column"),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    itemsIndexed(
+                        items = artists,
+                        key = { _, artist -> artist.key },
+                        contentType = { _, _ -> "artist" },
+                    ) { index, artist ->
+                        val displayName = if (artist.isUnknown) unknownLabel else artist.name
+                        CollectionRow(
+                            title = displayName,
+                            subtitle = "${pluralStringResource(DsR.plurals.tracks_count, artist.trackCount, artist.trackCount)} · ${formatDurationMs(artist.totalDurationMs)}",
+                            artworkUri = artist.artworkUri,
+                            onClick = { onOpenArtist(artist) },
+                            testTag = "artist_row_${artist.key}",
+                        )
+                        if (index < artists.lastIndex) {
+                            DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                    }
                 }
+                ElevatorFastScroller(
+                    listState = listState,
+                    itemCount = artists.size,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
-        ElevatorFastScroller(
-            listState = listState,
-            itemCount = artists.size,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
     }
 }
 

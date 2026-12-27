@@ -619,4 +619,29 @@
     <string name="settings_samsung_guide_step_2">2. Tap Background usage limits → Never sleeping apps.</string>
     <string name="settings_samsung_guide_step_3">3. Tap (+) and add V-Player, or select Unrestricted inside App info → Battery.</string>
     <string name="settings_samsung_guide_open_btn">Open app info</string>
+
+    <!-- Lost File Recovery Tool -->
+    <string name="settings_recovery_title">Recover lost files</string>
+    <string name="settings_recovery_subtitle">Scans app cache, internal backup folders, and pending or trashed system media without deleting anything, and saves found tracks to Music/V-Player Recovered.</string>
+    <string name="settings_recovery_open_btn">Open recovery tool</string>
+    <string name="settings_recovery_scan_btn">Scan for recoverable files</string>
+    <string name="settings_recovery_scanning">Scanning…</string>
+    <string name="settings_recovery_recover_all_btn">Recover all (%1$d)</string>
+    <string name="settings_recovery_recover_one_btn">Recover</string>
+    <string name="settings_recovery_recovering">Saving to Music/V-Player Recovered…</string>
+    <string name="settings_recovery_empty">No recoverable audio files found in cacheDir, filesDir, or pending/trashed MediaStore.</string>
+    <string name="settings_recovery_tap_to_scan">Tap Scan to search temporary workspaces, backups, and MediaStore.</string>
+    <string name="settings_recovery_source_files_dir">Backup (filesDir)</string>
+    <string name="settings_recovery_source_cache_dir">Temp cache (cacheDir)</string>
+    <string name="settings_recovery_source_ms_pending">MediaStore pending</string>
+    <string name="settings_recovery_source_ms_trashed">MediaStore trashed</string>
+    <string name="settings_recovery_success_fmt">Recovered %1$d file(s) to Music/V-Player Recovered and refreshed library</string>
+    <string name="settings_recovery_partial_fmt">Recovered %1$d, failed %2$d; no source copy was deleted</string>
+    <string name="settings_recovery_failed">Could not export recovered files; source copies remain safely preserved</string>
+
+    <!-- Artists Search -->
+    <string name="lib_artists_search_placeholder">Search artists…</string>
+    <string name="lib_artists_search_empty_title">No artist matches "%1$s"</string>
+    <string name="lib_artists_search_empty_subtitle">Try another name or clear search to show all artists.</string>
+    <string name="lib_cd_clear_artists_search">Clear artists search</string>
 </resources>

@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +84,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -105,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
@@ -175,7 +178,7 @@ fun QueueScreen(
 
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val itemStepPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val itemStepPx = remember(density) { with(density) { 80.dp.toPx() } }
     val autoScrollEdgeZonePx = remember(density) { with(density) { 72.dp.toPx() } }
     val autoScrollMaxStepPx = remember(density) { with(density) { 14.dp.toPx() } }
     val normalizedRepeatCount = remember(trackRepeatCount) {
@@ -190,6 +193,7 @@ fun QueueScreen(
     var listViewportBottomRootY by remember { mutableFloatStateOf(0f) }
     var showRepeatCounter by remember { mutableStateOf(false) }
     var pendingUndo by remember { mutableStateOf<QueueUndoEntry?>(null) }
+    var restoredTrackEpochs by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     LaunchedEffect(pendingUndo) {
         if (pendingUndo != null) {
             delay(QUEUE_UNDO_TIMEOUT_MS)
@@ -224,7 +228,7 @@ fun QueueScreen(
     } else {
         displayEntries.size
     }
-    val rowHeightEstimatePx = remember(density) { with(density) { 67.dp.toPx().toInt() } }
+    val rowHeightEstimatePx = remember(density) { with(density) { 81.dp.toPx().toInt() } }
     val playedHeaderHeightPx = remember(density) { with(density) { 28.dp.toPx().toInt() } }
     val playedStateLabel = stringResource(DsR.string.queue_state_played)
     val nowPlayingStateLabel = stringResource(DsR.string.queue_state_now_playing)
@@ -406,12 +410,18 @@ fun QueueScreen(
                     ) {
                         itemsIndexed(
                             items = displayEntries,
-                            key = { index, entry -> stableDragKeys.getOrNull(index) ?: "${entry.value.id}#${entry.index}" },
+                            key = { index, entry ->
+                                val baseKey = stableDragKeys.getOrNull(index) ?: "${entry.value.id}#${entry.index}"
+                                val trackEpoch = restoredTrackEpochs[entry.value.id] ?: 0
+                                if (trackEpoch == 0) baseKey else "$baseKey@u$trackEpoch"
+                            },
                             contentType = { _, _ -> "queue_item" },
                         ) { index, entry ->
                             val realIndex = entry.index
                             val track = entry.value
-                            val entryKey = stableDragKeys.getOrNull(index) ?: "${track.id}#$realIndex"
+                            val baseKey = stableDragKeys.getOrNull(index) ?: "${track.id}#$realIndex"
+                            val trackEpoch = restoredTrackEpochs[track.id] ?: 0
+                            val entryKey = if (trackEpoch == 0) baseKey else "$baseKey@u$trackEpoch"
                             val isActive = currentRealIndex >= 0 && realIndex == currentRealIndex
                             val isPlayed = activeDisplayIndex > 0 && index < activeDisplayIndex
                             val showPlayedHeader = playedCount > 0 && index == 0
@@ -485,14 +495,24 @@ fun QueueScreen(
 
                                 val latestTrack by rememberUpdatedState(track)
                                 val latestRealIndex by rememberUpdatedState(realIndex)
+                                var rowWidthPx by remember(entryKey) { mutableFloatStateOf(0f) }
+                                val latestRowWidthPx by rememberUpdatedState(rowWidthPx)
                                 var swipeRemoveDispatched by remember(entryKey) { mutableStateOf(false) }
+                                val dismissStateRef = remember(entryKey) { arrayOfNulls<SwipeToDismissBoxState>(1) }
                                 val dismissState = rememberSwipeToDismissBoxState(
                                     initialValue = SwipeToDismissBoxValue.Settled,
+                                    positionalThreshold = { totalDistance -> totalDistance * 0.50f },
                                     confirmValueChange = { targetValue ->
                                         if (targetValue == SwipeToDismissBoxValue.StartToEnd ||
                                             targetValue == SwipeToDismissBoxValue.EndToStart
                                         ) {
-                                            if (draggingIndex != null) {
+                                            val state = dismissStateRef[0]
+                                            val offsetAbs = state?.let {
+                                                runCatching { kotlin.math.abs(it.requireOffset()) }.getOrDefault(0f)
+                                            } ?: 0f
+                                            val thresholdPx = latestRowWidthPx * 0.50f
+                                            val exceededHalfWidth = latestRowWidthPx > 0f && offsetAbs > thresholdPx
+                                            if (draggingIndex != null || !exceededHalfWidth) {
                                                 false
                                             } else {
                                                 if (!swipeRemoveDispatched) {
@@ -507,6 +527,7 @@ fun QueueScreen(
                                         }
                                     },
                                 )
+                                dismissStateRef[0] = dismissState
 
                                 SwipeToDismissBox(
                                     state = dismissState,
@@ -515,12 +536,18 @@ fun QueueScreen(
                                     gesturesEnabled = draggingIndex == null,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .onSizeChanged { rowWidthPx = it.width.toFloat() }
                                         .zIndex(if (isDragging) 1f else 0f)
                                         .testTag("queue_swipe_$index"),
                                     backgroundContent = {
                                         val direction = dismissState.dismissDirection
-                                        val isDismissing = direction == SwipeToDismissBoxValue.StartToEnd ||
-                                            direction == SwipeToDismissBoxValue.EndToStart
+                                        val swipeOffsetPx = runCatching {
+                                            kotlin.math.abs(dismissState.requireOffset())
+                                        }.getOrDefault(0f)
+                                        val isDismissing = swipeOffsetPx > 1f && (
+                                            direction == SwipeToDismissBoxValue.StartToEnd ||
+                                                direction == SwipeToDismissBoxValue.EndToStart
+                                        )
                                         val bgColor by animateColorAsState(
                                             targetValue = if (isDismissing) {
                                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
@@ -544,6 +571,7 @@ fun QueueScreen(
                                         ) {
                                             if (isDismissing) {
                                                 Row(
+                                                    modifier = Modifier.testTag("queue_swipe_bg_$index"),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
@@ -577,7 +605,11 @@ fun QueueScreen(
                                         }
                                     },
                                 ) {
-                                val isRowSwiping = dismissState.dismissDirection != SwipeToDismissBoxValue.Settled
+                                val rowSwipeOffsetPx = runCatching {
+                                    kotlin.math.abs(dismissState.requireOffset())
+                                }.getOrDefault(0f)
+                                val isRowSwiping = rowSwipeOffsetPx > 1f &&
+                                    dismissState.dismissDirection != SwipeToDismissBoxValue.Settled
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -599,7 +631,7 @@ fun QueueScreen(
                                                 Color.Transparent
                                             },
                                         )
-                                        .heightIn(min = 58.dp)
+                                        .heightIn(min = 80.dp)
                                         .clickable { onPlayIndex(realIndex) }
                                         .semantics {
                                             if (isActive) {
@@ -608,7 +640,12 @@ fun QueueScreen(
                                                 stateDescription = playedStateLabel
                                             }
                                         }
-                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                        .padding(
+                                            start = if (isActive) 4.dp else 12.dp,
+                                            end = 4.dp,
+                                            top = 8.dp,
+                                            bottom = 8.dp,
+                                        )
                                         .testTag("queue_item_$index"),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -616,11 +653,69 @@ fun QueueScreen(
                                         Box(
                                             modifier = Modifier
                                                 .width(3.dp)
-                                                .height(34.dp)
+                                                .height(44.dp)
                                                 .clip(CircleShape)
                                                 .background(MaterialTheme.colorScheme.primary),
                                         )
+                                        Spacer(modifier = Modifier.width(5.dp))
                                     }
+
+                                    QueueTrackThumbnail(
+                                        artUri = resolvedArtUri,
+                                        contentDescription = null,
+                                        size = 56.dp,
+                                        modifier = Modifier
+                                            .graphicsLayer { alpha = if (isPlayed) 0.52f else 1f }
+                                            .testTag("queue_art_$index"),
+                                    )
+
+                                    Spacer(modifier = Modifier.width(12.dp))
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (isActive) {
+                                                NothingStatusDot(
+                                                    isActive = true,
+                                                    contentDescription = track.title,
+                                                    size = 7.dp,
+                                                )
+                                            }
+                                            val defaultRowFont = MaterialTheme.typography.titleMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
+                                            Text(
+                                                text = track.title,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontSize = 17.sp,
+                                                    lineHeight = 23.sp,
+                                                    fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultRowFont),
+                                                    textDirection = TextDirection.ContentOrRtl,
+                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = itemTitleColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${track.artist} · ${formatDurationMs(track.durationMs)}",
+                                            style = VPlayerThemeExtras.textStyles.monoDetail.copy(
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                textDirection = TextDirection.ContentOrRtl,
+                                            ),
+                                            color = itemSubtitleColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(4.dp))
+
                                     var handleRootTopY by remember { mutableFloatStateOf(0f) }
                                     val latestHandleRootTopY by rememberUpdatedState(handleRootTopY)
                                     val dragHandleCd = stringResource(DsR.string.queue_cd_drag, track.title)
@@ -661,77 +756,6 @@ fun QueueScreen(
                                         TwoLineDragHandle(
                                             tint = itemIconTint,
                                             modifier = Modifier.size(width = 20.dp, height = 14.dp),
-                                        )
-                                    }
-
-                                    QueueTrackThumbnail(
-                                        artUri = resolvedArtUri,
-                                        contentDescription = null,
-                                        size = 48.dp,
-                                        modifier = Modifier
-                                            .graphicsLayer { alpha = if (isPlayed) 0.52f else 1f }
-                                            .testTag("queue_art_$index"),
-                                    )
-
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            if (isActive) {
-                                                NothingStatusDot(
-                                                    isActive = true,
-                                                    contentDescription = track.title,
-                                                    size = 7.dp,
-                                                )
-                                            }
-                                            val defaultRowFont = MaterialTheme.typography.titleMedium.fontFamily ?: androidx.compose.ui.text.font.FontFamily.Default
-                                            Text(
-                                                text = track.title,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontFamily = resolveTrackTitleFontFamily(track.fontKey, defaultRowFont),
-                                                    textDirection = TextDirection.ContentOrRtl,
-                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                                ),
-                                                color = itemTitleColor,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Text(
-                                            text = "${track.artist} · ${formatDurationMs(track.durationMs)}",
-                                            style = VPlayerThemeExtras.textStyles.monoDetail.copy(
-                                                textDirection = TextDirection.ContentOrRtl,
-                                            ),
-                                            color = itemSubtitleColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-
-                                    IconButton(
-                                        onClick = {
-                                            if (!swipeRemoveDispatched) {
-                                                swipeRemoveDispatched = true
-                                                triggerRemove(track, realIndex, index)
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("queue_remove_$index"),
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(VPlayerUiIcons.Close),
-                                            contentDescription = stringResource(DsR.string.queue_cd_remove, track.title),
-                                            tint = if (isPlayed) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.50f)
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
@@ -829,6 +853,9 @@ fun QueueScreen(
                             )
                             TextButton(
                                 onClick = {
+                                    restoredTrackEpochs = restoredTrackEpochs.toMutableMap().apply {
+                                        put(entry.track.id, (this[entry.track.id] ?: 0) + 1)
+                                    }
                                     onRestoreItem.invoke(
                                         entry.track,
                                         entry.rawIndex,

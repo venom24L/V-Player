@@ -619,4 +619,29 @@
     <string name="settings_samsung_guide_step_2">2. اختر «حدود استخدام الخلفية» ← «التطبيقات التي لا تنام أبداً».</string>
     <string name="settings_samsung_guide_step_3">3. اضغط (+) ثم أضف V-Player، أو اختر «غير مقيّد» داخل معلومات التطبيق ← البطارية.</string>
     <string name="settings_samsung_guide_open_btn">فتح معلومات التطبيق</string>
+
+    <!-- Lost File Recovery Tool -->
+    <string name="settings_recovery_title">استرجاع الملفات المفقودة</string>
+    <string name="settings_recovery_subtitle">يفحص ذاكرة التطبيق المؤقتة ومجلدات النسخ الاحتياطي وملفات النظام المعلّقة أو المحذوفة مؤقتاً دون مسح أي ملف، وينسخ ما يجده إلى Music/V-Player Recovered.</string>
+    <string name="settings_recovery_open_btn">فتح أداة الاسترجاع</string>
+    <string name="settings_recovery_scan_btn">بحث عن ملفات قابلة للاسترجاع</string>
+    <string name="settings_recovery_scanning">جاري الفحص…</string>
+    <string name="settings_recovery_recover_all_btn">استرجاع الكل (%1$d)</string>
+    <string name="settings_recovery_recover_one_btn">استرجاع</string>
+    <string name="settings_recovery_recovering">جاري النسخ إلى Music/V-Player Recovered…</string>
+    <string name="settings_recovery_empty">لم يتم العثور على ملفات صوتية قابلة للاسترجاع في cacheDir أو filesDir أو MediaStore المعلّق/المحذوف.</string>
+    <string name="settings_recovery_tap_to_scan">اضغط على زر البحث لفحص الملفات المؤقتة والنسخ الاحتياطية وMediaStore.</string>
+    <string name="settings_recovery_source_files_dir">نسخة احتياطية (filesDir)</string>
+    <string name="settings_recovery_source_cache_dir">ملف مؤقت (cacheDir)</string>
+    <string name="settings_recovery_source_ms_pending">MediaStore معلّق</string>
+    <string name="settings_recovery_source_ms_trashed">MediaStore محذوف مؤقتاً</string>
+    <string name="settings_recovery_success_fmt">تم استرجاع %1$d ملف إلى Music/V-Player Recovered وتحديث المكتبة</string>
+    <string name="settings_recovery_partial_fmt">تم استرجاع %1$d وتعذّر %2$d؛ لم تُحذف أي نسخة مصدرية</string>
+    <string name="settings_recovery_failed">تعذر حفظ الملفات المسترجعة؛ بقيت النسخ المصدرية محفوظة بأمان</string>
+
+    <!-- Artists Search -->
+    <string name="lib_artists_search_placeholder">ابحث في الفنانين…</string>
+    <string name="lib_artists_search_empty_title">لا يوجد فنان يطابق «%1$s»</string>
+    <string name="lib_artists_search_empty_subtitle">جرّب اسماً آخر أو امسح البحث لعرض جميع الفنانين.</string>
+    <string name="lib_cd_clear_artists_search">مسح بحث الفنانين</string>
 </resources>

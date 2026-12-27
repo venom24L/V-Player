@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.LayoutDirection
 import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
@@ -222,5 +223,142 @@ class ArtistsAlbumsRobolectricTest {
 
         composeRule.onNodeWithTag("artist_detail_back_button").performClick()
         assertTrue(closed)
+    }
+
+    @Test
+    fun `clicking track in Tracks search results enqueues entire library starting from clicked track and respects shuffle`() {
+        val fullLibrary = listOf(
+            track(1L, "Alpha Dawn", "Fairuz", "Best"),
+            track(2L, "Night Breeze", "Amr Diab", "Night"),
+            track(3L, "نشيد الفجر", "مشاري", "الفجر"),
+            track(4L, "Last Echo", "Ziad", "End"),
+        )
+        val filteredSearch = listOf(fullLibrary[2])
+        var playedQueue: List<MediaTrack>? = null
+        var playedIndex: Int = -1
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                LibraryScreen(
+                    uiState = LibraryUiState.Content(
+                        selectedTab = LibraryTab.TRACKS,
+                        searchQuery = "الفجر",
+                        tracks = filteredSearch,
+                        allAudioTracks = fullLibrary,
+                    ),
+                    playerState = PlayerUiState(isShuffleEnabled = true),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onRequestPermission = {},
+                    onRefresh = {},
+                    onSelectTab = {},
+                    onSearchQueryChange = {},
+                    onSelectSort = {},
+                    onPlayTrack = { queue, idx ->
+                        playedQueue = queue
+                        playedIndex = idx
+                    },
+                    onOpenFolder = {},
+                    onCloseFolder = {},
+                    onCreatePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onShareTrack = {},
+                    onSetRingtone = {},
+                    onDeleteTrack = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onOpenFullPlayer = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("track_row_3").performClick()
+
+        assertEquals(
+            "Playing from Tracks search results must enqueue full library, not filtered search subset",
+            fullLibrary,
+            playedQueue,
+        )
+        assertEquals(
+            "Start index must point to clicked track inside full library queue",
+            2,
+            playedIndex,
+        )
+    }
+
+    @Test
+    fun `artists tab shows search bar filters Arabic and English artists and handles empty results`() {
+        val sample = listOf(
+            track(1L, "Track 1", "Fairuz", "Best"),
+            track(2L, "Track 2", "Amr Diab", "Night"),
+            track(3L, "Track 3", "مشاري راشد", "أناشيد"),
+        )
+        val (allArtists, _) = MediaGrouping.groupByArtist(sample)
+        var currentQuery = ""
+        val filteredArtists = mutableListOf<com.vplayer.core.data.model.MediaArtist>().apply {
+            addAll(allArtists)
+        }
+
+        composeRule.setContent {
+            val queryState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+            val visibleArtists = androidx.compose.runtime.remember(queryState.value) {
+                val q = queryState.value.trim()
+                if (q.isEmpty()) allArtists
+                else allArtists.filter { it.name.contains(q, ignoreCase = true) }
+            }
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Rtl, languageTag = "ar") {
+                LibraryScreen(
+                    uiState = LibraryUiState.Content(
+                        selectedTab = LibraryTab.ARTISTS,
+                        tracks = sample,
+                        artists = visibleArtists,
+                        artistSearchQuery = queryState.value,
+                    ),
+                    playerState = PlayerUiState(),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onRequestPermission = {},
+                    onRefresh = {},
+                    onSelectTab = {},
+                    onSearchQueryChange = {},
+                    onArtistSearchQueryChange = {
+                        currentQuery = it
+                        queryState.value = it
+                        filteredArtists.clear()
+                        filteredArtists.addAll(allArtists.filter { a -> a.name.contains(it, ignoreCase = true) })
+                    },
+                    onSelectSort = {},
+                    onPlayTrack = { _, _ -> },
+                    onOpenFolder = {},
+                    onCloseFolder = {},
+                    onCreatePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onShareTrack = {},
+                    onSetRingtone = {},
+                    onDeleteTrack = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onOpenFullPlayer = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("artists_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("artists_search_input").performTextInput("مشاري")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("مشاري راشد").assertIsDisplayed()
+        assertEquals(1, filteredArtists.size)
+
+        // Clear search and test unmatched query shows empty search state
+        composeRule.onNodeWithTag("artists_search_clear").performClick()
+        composeRule.waitForIdle()
+        assertEquals("", currentQuery)
+
+        composeRule.onNodeWithTag("artists_search_input").performTextInput("NonExistentArtistXYZ")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_state_artists_no_results").assertIsDisplayed()
     }
 }

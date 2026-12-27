@@ -19,6 +19,7 @@ import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
@@ -1265,12 +1266,27 @@ class Media3PlayerController private constructor(
             _uiState.update { state ->
                 val updatedCurrent = state.currentTrack?.let { current ->
                     if (current.id == trackId) {
+                        val resolvedUri = contentUri.ifBlank { current.contentUri }
+                        val refreshedModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else current.dateModifiedSec
+                        val refreshedArtUri = if (current.mediaType == MediaType.AUDIO) {
+                            EmbeddedTrackArtwork.resolveArtUri(
+                                trackId = trackId,
+                                dateModifiedSec = refreshedModifiedSec,
+                                contentUri = resolvedUri,
+                                albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(current.albumArtUri)) null else current.albumArtUri,
+                                coverPath = current.coverPath,
+                                isAudio = true,
+                            )
+                        } else {
+                            current.albumArtUri
+                        }
                         current.copy(
                             title = normalizedTitle.ifBlank { current.title },
                             originalTitle = normalizedTitle.ifBlank { current.originalTitle.ifBlank { current.title } },
                             fontKey = normalizedFontKey,
-                            contentUri = contentUri.ifBlank { current.contentUri },
-                            dateModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else current.dateModifiedSec,
+                            contentUri = resolvedUri,
+                            dateModifiedSec = refreshedModifiedSec,
+                            albumArtUri = refreshedArtUri,
                         )
                     } else {
                         current
@@ -1279,12 +1295,27 @@ class Media3PlayerController private constructor(
                 val updatedQueue = if (state.queue.any { it.id == trackId }) {
                     state.queue.map { item ->
                         if (item.id == trackId) {
+                            val resolvedUri = contentUri.ifBlank { item.contentUri }
+                            val refreshedModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else item.dateModifiedSec
+                            val refreshedArtUri = if (item.mediaType == MediaType.AUDIO) {
+                                EmbeddedTrackArtwork.resolveArtUri(
+                                    trackId = trackId,
+                                    dateModifiedSec = refreshedModifiedSec,
+                                    contentUri = resolvedUri,
+                                    albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(item.albumArtUri)) null else item.albumArtUri,
+                                    coverPath = item.coverPath,
+                                    isAudio = true,
+                                )
+                            } else {
+                                item.albumArtUri
+                            }
                             item.copy(
                                 title = normalizedTitle.ifBlank { item.title },
                                 originalTitle = normalizedTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
                                 fontKey = normalizedFontKey,
-                                contentUri = contentUri.ifBlank { item.contentUri },
-                                dateModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else item.dateModifiedSec,
+                                contentUri = resolvedUri,
+                                dateModifiedSec = refreshedModifiedSec,
+                                albumArtUri = refreshedArtUri,
                             )
                         } else {
                             item

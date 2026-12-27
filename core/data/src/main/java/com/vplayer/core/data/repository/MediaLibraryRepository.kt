@@ -297,6 +297,23 @@ class LocalMediaLibraryRepository @Inject constructor(
         audioFileTitleUpdater = null,
     )
 
+    private val activeEditTrackIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private val recentEditExpiryByTrackId = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    private fun currentProtectedEditIds(nowMs: Long = System.currentTimeMillis()): Set<Long> {
+        val protectedIds = HashSet<Long>(activeEditTrackIds)
+        val it = recentEditExpiryByTrackId.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.value > nowMs) {
+                protectedIds.add(entry.key)
+            } else {
+                it.remove()
+            }
+        }
+        return protectedIds
+    }
+
     override fun observeAudioTracks(
         sortOption: TrackSortOption,
         includeShortAudio: Boolean,
@@ -610,8 +627,16 @@ class LocalMediaLibraryRepository @Inject constructor(
                         val trashedScan = audioScanner.scanTrashedAudioTracks(existingById = existingById)
                         val scannedTrashedTracks = (trashedScan as? TrashedAudioScanResult.Success)?.tracks.orEmpty()
                         val scannedTrashedIds = scannedTrashedTracks.mapTo(HashSet(scannedTrashedTracks.size)) { it.id }
+                        val activeEditIds = currentProtectedEditIds()
                         val safeDeletedIds = scanResult.deletedIds.filter { deletedId ->
-                            deletedId !in scannedTrashedIds && deletedId !in pendingTrashIds
+                            val keepForEdit = deletedId in activeEditIds
+                            if (keepForEdit) {
+                                com.vplayer.core.data.logging.AppErrorLog.info(
+                                    tag = "LibrarySync",
+                                    message = "Skipped deletion of trackId=$deletedId during active/recent file edit",
+                                )
+                            }
+                            deletedId !in scannedTrashedIds && deletedId !in pendingTrashIds && !keepForEdit
                         }
 
                         if (scanResult.hiddenFileNameBackfills.isNotEmpty()) {
@@ -1295,35 +1320,51 @@ class LocalMediaLibraryRepository @Inject constructor(
                 kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
                 message = "AudioFileTitleUpdater unavailable",
             )
-        val result = updater.updateTitleAndFileName(
-            track = track,
-            requestedTitle = newTitle,
-            beforeReplaceOriginal = beforeReplaceOriginal,
-            onRollbackAfterPrepare = onRollbackAfterPrepare,
-        )
-        if (result is AudioFileUpdateResult.Success) {
-            val newArtUri = if (track.mediaType == MediaType.AUDIO) {
-                EmbeddedTrackArtwork.buildUri(
-                    trackId = track.id,
-                    dateModifiedSec = result.newDateModifiedSec,
-                    contentUri = result.newContentUri,
-                )
-            } else {
-                track.albumArtUri
-            }
-            trackDao.applyTrackFileRenameAndMetadataUpdate(
-                trackId = track.id,
-                newTitle = result.newTitle,
-                newFileName = result.newFileName,
-                newSizeBytes = result.newSizeBytes,
-                newDateModifiedSec = result.newDateModifiedSec,
-                newUri = result.newContentUri,
-                newAlbumArtUri = newArtUri,
-                fontKey = fontKey,
-                durationFallbackMs = track.durationMs,
+        activeEditTrackIds.add(track.id)
+        try {
+            val result = updater.updateTitleAndFileName(
+                track = track,
+                requestedTitle = newTitle,
+                beforeReplaceOriginal = beforeReplaceOriginal,
+                onRollbackAfterPrepare = onRollbackAfterPrepare,
             )
+            if (result is AudioFileUpdateResult.Success) {
+                val newArtUri = if (track.mediaType == MediaType.AUDIO) {
+                    EmbeddedTrackArtwork.buildUri(
+                        trackId = track.id,
+                        dateModifiedSec = result.newDateModifiedSec,
+                        contentUri = result.newContentUri,
+                    )
+                } else {
+                    track.albumArtUri
+                }
+                trackDao.applyTrackFileRenameAndMetadataUpdate(
+                    trackId = track.id,
+                    newTitle = result.newTitle,
+                    newFileName = result.newFileName,
+                    newSizeBytes = result.newSizeBytes,
+                    newDateModifiedSec = result.newDateModifiedSec,
+                    newUri = result.newContentUri,
+                    newAlbumArtUri = newArtUri,
+                    fontKey = fontKey,
+                    durationFallbackMs = track.durationMs,
+                )
+                com.vplayer.core.data.logging.AppErrorLog.info(
+                    tag = "MediaLibraryRepository",
+                    message = "applyTrackTitleToFile DB updated trackId=${track.id} title='${result.newTitle}' file='${result.newFileName}' (stats/cover/position/playlists preserved)",
+                )
+            } else if (result is AudioFileUpdateResult.Failure) {
+                com.vplayer.core.data.logging.AppErrorLog.warn(
+                    tag = "MediaLibraryRepository",
+                    message = "applyTrackTitleToFile failed trackId=${track.id} kind=${result.kind} msg=${result.message}",
+                    throwable = result.cause,
+                )
+            }
+            result
+        } finally {
+            recentEditExpiryByTrackId[track.id] = System.currentTimeMillis() + EDIT_SYNC_GRACE_MS
+            activeEditTrackIds.remove(track.id)
         }
-        result
     }
 
     override fun observeBookmarks(trackId: Long): Flow<List<com.vplayer.core.data.model.TrackBookmark>> =
@@ -1420,5 +1461,6 @@ class LocalMediaLibraryRepository @Inject constructor(
         const val LYRICS_SCANNER_PREFS_NAME = "vplayer_lyrics_scanner_prefs"
         const val KEY_LYRICS_SCANNER_VERSION = "lyrics_scanner_version"
         const val CURRENT_LYRICS_SCANNER_VERSION = 2
+        const val EDIT_SYNC_GRACE_MS = 10_000L
     }
 }

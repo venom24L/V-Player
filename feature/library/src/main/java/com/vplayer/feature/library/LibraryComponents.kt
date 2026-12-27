@@ -116,6 +116,10 @@ fun DottedSearchBar(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = stringResource(DsR.string.lib_search_placeholder),
+    barTestTag: String = "library_search_bar",
+    inputTestTag: String = "library_search_input",
+    clearTestTag: String = "library_search_clear",
+    clearContentDescription: String = stringResource(DsR.string.lib_cd_clear_search),
 ) {
     val outlineColor = MaterialTheme.colorScheme.outline
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -141,7 +145,7 @@ fun DottedSearchBar(
                 }
             }
             .padding(start = 14.dp, end = 4.dp)
-            .testTag("library_search_bar"),
+            .testTag(barTestTag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -172,17 +176,17 @@ fun DottedSearchBar(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("library_search_input"),
+                    .testTag(inputTestTag),
             )
         }
         if (query.isNotEmpty()) {
             IconButton(
                 onClick = { onQueryChange("") },
-                modifier = Modifier.testTag("library_search_clear"),
+                modifier = Modifier.testTag(clearTestTag),
             ) {
                 Icon(
                     painter = painterResource(VPlayerUiIcons.Close),
-                    contentDescription = stringResource(DsR.string.lib_cd_clear_search),
+                    contentDescription = clearContentDescription,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )

@@ -1,8 +1,11 @@
 package com.vplayer.core.data.local.mediastore
 
+import android.content.ContentResolver
+import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.kyant.taglib.TagLib
 import java.io.File
@@ -28,6 +31,14 @@ interface AudioFileTagEditor {
         newTitle: String,
         mimeType: String,
     ): TagEditResult
+
+    fun verifyDestinationUri(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        expectedTitle: String,
+        mimeType: String,
+    ): TagEditResult = TagEditResult.Success(verifiedTitle = expectedTitle)
 }
 
 /**
@@ -36,6 +47,91 @@ interface AudioFileTagEditor {
  */
 @Singleton
 class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
+
+    override fun verifyDestinationUri(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        expectedTitle: String,
+        mimeType: String,
+    ): TagEditResult {
+        return try {
+            val cleanExpected = expectedTitle.trim()
+            val pfd = contentResolver.openFileDescriptor(uri, "r")
+                ?: return TagEditResult.Failure(reason = "Destination URI could not be opened for verification")
+            pfd.use { descriptor ->
+                val fd = descriptor.fileDescriptor
+                val statSize = runCatching { descriptor.statSize }.getOrDefault(-1L)
+                if (statSize == 0L) {
+                    return TagEditResult.Failure(reason = "Destination URI has 0 bytes after write/rename")
+                }
+
+                // Verify readable title tag back from destination URI FD.
+                val readBackTitle = runCatching {
+                    descriptor.dup().use { dupPfd ->
+                        TagLib.getMetadata(dupPfd.detachFd(), readPictures = false)
+                            ?.propertyMap
+                            ?.entries
+                            ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
+                            ?.value
+                            ?.firstOrNull()
+                            ?.trim()
+                    }
+                }.getOrNull()
+                if (readBackTitle != null && cleanExpected.isNotEmpty() && readBackTitle != cleanExpected) {
+                    return TagEditResult.Failure(
+                        reason = "Destination tag mismatch after write: expected='$cleanExpected' actual='$readBackTitle'",
+                    )
+                }
+
+                // Verify MediaExtractor sees at least one audio track on destination URI.
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(fd)
+                    val trackCount = extractor.trackCount
+                    if (trackCount <= 0) {
+                        return TagEditResult.Failure(reason = "Destination URI has no media tracks")
+                    }
+                    var hasAudioTrack = false
+                    for (i in 0 until trackCount) {
+                        val format = extractor.getTrackFormat(i)
+                        val trackMime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                        if (trackMime.startsWith("audio/", ignoreCase = true)) {
+                            hasAudioTrack = true
+                            break
+                        }
+                    }
+                    if (!hasAudioTrack) {
+                        return TagEditResult.Failure(reason = "Destination URI contains no audio track")
+                    }
+                } finally {
+                    runCatching { extractor.release() }
+                }
+            }
+
+            // Second independent check via ContentUri on MediaMetadataRetriever (same API ExoPlayer / MediaStore use).
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                if (durationMs <= 0L) {
+                    return TagEditResult.Failure(
+                        reason = "Destination URI reported invalid duration ($durationMs) via MediaMetadataRetriever",
+                    )
+                }
+            } finally {
+                runCatching { retriever.release() }
+            }
+
+            TagEditResult.Success(verifiedTitle = expectedTitle.trim())
+        } catch (t: Throwable) {
+            TagEditResult.Failure(
+                reason = "Destination URI verification failed: ${t.localizedMessage ?: t.javaClass.simpleName}",
+                cause = t,
+            )
+        }
+    }
 
     override fun writeTitleAndVerify(
         tempFile: File,

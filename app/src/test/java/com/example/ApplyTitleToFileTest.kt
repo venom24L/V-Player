@@ -1,6 +1,9 @@
 package com.example
 
+import android.Manifest
+import android.app.Application
 import android.content.ContentProvider
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ProviderInfo
@@ -9,6 +12,8 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import com.vplayer.core.data.model.LibrarySyncResult
+import com.vplayer.core.data.repository.MediaLibraryRepository
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.vplayer.core.data.local.db.BookmarkEntity
@@ -590,6 +595,261 @@ class ApplyTitleToFileTest {
             assertEquals(true, failController.lastReload?.wasPlaying)
             assertEquals(DsR.string.edit_info_file_failed, failVm.fileEditMessageResId.value)
         }
+
+    @Test
+    fun `post-write verification failure rolls back original bytes AND retains backup in filesDir`() =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
+            backupDir.listFiles()?.forEach { it.delete() }
+
+            val originalBytes = "ORIGINAL_PERSISTENT_506".toByteArray()
+            val writtenBytes = "TAGGED_506_BYTES".toByteArray()
+            val backingFile = createTempAudioFile("track_506.mp3", originalBytes)
+            val provider = FakeMediaStoreProvider(
+                trackId = 506L,
+                backingFile = backingFile,
+                initialDisplayName = "track_506.mp3",
+                siblingNames = emptyList(),
+            )
+            registerMediaStoreProvider(context, provider)
+
+            var backupExistedBeforeWrite = false
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(
+                    tempFile: File,
+                    newTitle: String,
+                    mimeType: String,
+                ): TagEditResult {
+                    backupExistedBeforeWrite = backupDir.listFiles()
+                        ?.any { it.name.startsWith("bak_506_") && it.readBytes().contentEquals(originalBytes) } == true
+                    tempFile.writeBytes(writtenBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+
+                override fun verifyDestinationUri(
+                    context: Context,
+                    contentResolver: ContentResolver,
+                    uri: Uri,
+                    expectedTitle: String,
+                    mimeType: String,
+                ): TagEditResult = TagEditResult.Failure(reason = "Simulated post-write verification failure")
+            }
+
+            val updater = AudioFileTitleUpdater(
+                context = context,
+                contentResolver = context.contentResolver,
+                tagEditor = tagEditor,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            var rollbackCalled = false
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(id = 506L, title = "track_506", fileName = "track_506.mp3"),
+                requestedTitle = "Renamed 506",
+                beforeReplaceOriginal = {},
+                onRollbackAfterPrepare = { rollbackCalled = true },
+            )
+
+            assertTrue("Backup must exist inside filesDir BEFORE tag edit/write", backupExistedBeforeWrite)
+            assertTrue(result is AudioFileUpdateResult.Failure)
+            assertTrue(rollbackCalled)
+            assertArrayEquals(originalBytes, backingFile.readBytes())
+            assertEquals("track_506.mp3", provider.displayName)
+            val retainedBackups = backupDir.listFiles()?.filter { it.name.startsWith("bak_506_") }.orEmpty()
+            assertTrue(
+                "Backup in filesDir MUST be retained when post-write verification fails",
+                retainedBackups.isNotEmpty() && retainedBackups.first().readBytes().contentEquals(originalBytes),
+            )
+            // Clean test artifacts created by this test case
+            retainedBackups.forEach { it.delete() }
+        }
+
+    @Test
+    fun `verified post-write success cleans backup ONLY after destination verification passes`() =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
+            backupDir.listFiles()?.forEach { it.delete() }
+
+            val originalBytes = "ORIGINAL_507".toByteArray()
+            val updatedBytes = "UPDATED_507_VERIFIED".toByteArray()
+            val backingFile = createTempAudioFile("track_507.mp3", originalBytes)
+            val provider = FakeMediaStoreProvider(
+                trackId = 507L,
+                backingFile = backingFile,
+                initialDisplayName = "track_507.mp3",
+                siblingNames = emptyList(),
+            )
+            registerMediaStoreProvider(context, provider)
+
+            var backupExistedDuringPostVerify = false
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(
+                    tempFile: File,
+                    newTitle: String,
+                    mimeType: String,
+                ): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+
+                override fun verifyDestinationUri(
+                    context: Context,
+                    contentResolver: ContentResolver,
+                    uri: Uri,
+                    expectedTitle: String,
+                    mimeType: String,
+                ): TagEditResult {
+                    backupExistedDuringPostVerify = backupDir.listFiles()
+                        ?.any { it.name.startsWith("bak_507_") } == true
+                    return TagEditResult.Success(verifiedTitle = expectedTitle)
+                }
+            }
+
+            val updater = AudioFileTitleUpdater(
+                context = context,
+                contentResolver = context.contentResolver,
+                tagEditor = tagEditor,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(id = 507L, title = "track_507", fileName = "track_507.mp3"),
+                requestedTitle = "Verified 507",
+                beforeReplaceOriginal = {},
+            )
+
+            assertTrue(result is AudioFileUpdateResult.Success)
+            assertTrue(
+                "Backup in filesDir must STILL exist while verifying final destination URI",
+                backupExistedDuringPostVerify,
+            )
+            assertTrue(
+                "Backup in filesDir can be deleted after post-write verification succeeded",
+                backupDir.listFiles()?.none { it.name.startsWith("bak_507_") } ?: true,
+            )
+        }
+
+    @Test
+    fun `LibrarySync skips deletion while active edit grace window protects edited track`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            org.robolectric.Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+            val context: Context = app
+            val db = Room.inMemoryDatabaseBuilder(context, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+
+            val trackId = 1000117573L
+            val backingFile = createTempAudioFile("protected_song.mp3", "PROTECTED_BYTES".toByteArray())
+            val entity = TrackEntity(
+                id = trackId,
+                title = "Protected Song",
+                artist = "Artist",
+                album = "Album",
+                folderName = "Music",
+                folderPath = "Music/",
+                duration = 200_000L,
+                size = backingFile.length(),
+                mimeType = "audio/mpeg",
+                dateAdded = 2_000L,
+                uri = "content://media/external/audio/media/$trackId",
+                albumArtUri = null,
+                mediaType = MediaType.AUDIO.name,
+                dateModified = 1_700_000_000L,
+                fileName = "protected_song.mp3",
+            )
+            db.trackDao().insertNewTracks(listOf(entity))
+
+            // Provider reports empty media scan while edit just occurred (simulating transient MediaStore gap)
+            val emptyScanProvider = EmptyScanMediaStoreProvider(trackId, backingFile, "protected_song.mp3")
+            registerMediaStoreProvider(context, emptyScanProvider)
+
+            val repo = LocalMediaLibraryRepository(
+                context = context,
+                trackDao = db.trackDao(),
+                playlistDao = db.playlistDao(),
+                trackLyricsDao = db.trackLyricsDao(),
+                trackStatsDao = db.trackStatsDao(),
+                trackOverrideDao = db.trackOverrideDao(),
+                bookmarkDao = db.bookmarkDao(),
+                audioScanner = AudioScanner(context, context.contentResolver, Dispatchers.Unconfined),
+                safHiddenAudioScanner = SafHiddenAudioScanner(context, context.contentResolver, Dispatchers.Unconfined),
+                contentResolver = context.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+                audioFileTitleUpdater = AudioFileTitleUpdater(
+                    context = context,
+                    contentResolver = context.contentResolver,
+                    tagEditor = object : AudioFileTagEditor {
+                        override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                            tempFile.writeBytes("UPDATED_PROTECTED_BYTES".toByteArray())
+                            return TagEditResult.Success(newTitle)
+                        }
+                    },
+                    ioDispatcher = Dispatchers.Unconfined,
+                ),
+            )
+
+            // Trigger file edit (adds trackId to recentEditExpiryByTrackId grace window on completion)
+            val editRes = repo.applyTrackTitleToFile(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "Protected Song",
+                    fileName = "protected_song.mp3",
+                    sizeBytes = backingFile.length(),
+                ),
+                newTitle = "Protected Renamed",
+                fontKey = null,
+            )
+            assertTrue(editRes is AudioFileUpdateResult.Success)
+
+            // Immediate LibrarySync where MediaStore scan returns 0 rows must NOT delete trackId
+            val syncResult = repo.refreshAudioLibrary(includeShortAudio = true, pendingTrashIds = emptySet())
+            assertTrue(syncResult is LibrarySyncResult.Success)
+            val stillInDb = db.trackDao().getTrackById(trackId)
+            assertNotNull(
+                "LibrarySync must NOT delete track during/immediately after file edit grace window",
+                stillInDb,
+            )
+        }
+
+    private class EmptyScanMediaStoreProvider(
+        private val trackId: Long,
+        private val backingFile: File,
+        initialName: String,
+    ) : ContentProvider() {
+        var displayName: String = initialName
+        override fun onCreate(): Boolean = true
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+            return if (uri.lastPathSegment == trackId.toString()) {
+                MatrixCursor(arrayOf(MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED, MediaStore.Audio.Media.RELATIVE_PATH)).apply {
+                    addRow(arrayOf<Any>(displayName, backingFile.length(), 1_700_000_500L, "Music/"))
+                }
+            } else {
+                // Empty collection cursor simulating MediaStore temporarily omitting item mid-edit
+                MatrixCursor(
+                    arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.DURATION,
+                    ),
+                )
+            }
+        }
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            val pfdMode = if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE else ParcelFileDescriptor.MODE_READ_ONLY
+            return ParcelFileDescriptor.open(backingFile, pfdMode)
+        }
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+            values?.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)?.let { displayName = it }
+            return 1
+        }
+        override fun getType(uri: Uri): String = "audio/mpeg"
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    }
 
     private fun registerMediaStoreProvider(context: Context, provider: ContentProvider) {
         val info = ProviderInfo().apply {

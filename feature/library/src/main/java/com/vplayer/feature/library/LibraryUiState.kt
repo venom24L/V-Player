@@ -1,6 +1,7 @@
 package com.vplayer.feature.library
 
 import androidx.annotation.StringRes
+import com.vplayer.core.data.local.mediastore.RecoveryCandidate
 import com.vplayer.core.data.model.MediaAlbum
 import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
@@ -19,6 +20,15 @@ enum class LibraryTab(@param:StringRes val labelRes: Int, val isComingSoon: Bool
     VIDEOS(DsR.string.lib_tab_videos, isComingSoon = true),
 }
 
+data class RecoveryUiState(
+    val isScanning: Boolean = false,
+    val isRecovering: Boolean = false,
+    val hasScanned: Boolean = false,
+    val candidates: List<RecoveryCandidate> = emptyList(),
+    val lastExportedCount: Int = 0,
+    val lastFailedCount: Int = 0,
+)
+
 sealed interface LibraryUiState {
     data object Loading : LibraryUiState
     data object PermissionDenied : LibraryUiState
@@ -28,6 +38,7 @@ sealed interface LibraryUiState {
         val selectedTab: LibraryTab = LibraryTab.TRACKS,
         val sortOption: TrackSortOption = TrackSortOption(),
         val searchQuery: String = "",
+        val artistSearchQuery: String = "",
         val tracks: List<MediaTrack> = emptyList(),
         val artists: List<MediaArtist> = emptyList(),
         val albums: List<MediaAlbum> = emptyList(),

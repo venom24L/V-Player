@@ -282,6 +282,7 @@ fun LibraryRoute(
         onRefresh = { viewModel.refreshLibrary(initial = false) },
         onSelectTab = viewModel::selectTab,
         onSearchQueryChange = viewModel::updateSearchQuery,
+        onArtistSearchQueryChange = viewModel::updateArtistSearchQuery,
         onSelectSort = viewModel::updateSortOption,
         onPlayTrack = { tracks, index ->
             if (tracks.getOrNull(index) != null) {
@@ -653,6 +654,7 @@ fun LibraryScreen(
     onRefresh: () -> Unit,
     onSelectTab: (LibraryTab) -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onArtistSearchQueryChange: (String) -> Unit = {},
     onSelectSort: (TrackSortOption) -> Unit,
     onPlayTrack: (List<MediaTrack>, Int) -> Unit,
     onPlayAll: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(tracks, 0) },
@@ -850,6 +852,8 @@ fun LibraryScreen(
         selectedTrackIds = selectedTrackIds + track.id
     }
 
+    val currentArtistSearch = contentState?.artistSearchQuery.orEmpty()
+
     BackHandler(
         enabled = selectedTrackIds.isNotEmpty() ||
             selectedPlaylistIds.isNotEmpty() ||
@@ -862,7 +866,8 @@ fun LibraryScreen(
             isWithLyricsPlaylistSelected ||
             isRecentlyPlayedPlaylistSelected ||
             currentTab != LibraryTab.TRACKS ||
-            currentSearch.isNotBlank(),
+            currentSearch.isNotBlank() ||
+            currentArtistSearch.isNotBlank(),
     ) {
         when {
             selectedTrackIds.isNotEmpty() -> {
@@ -880,6 +885,7 @@ fun LibraryScreen(
             contentState?.selectedArtist != null -> onCloseArtist()
             contentState?.selectedAlbum != null -> onCloseAlbum()
             contentState?.selectedFolder != null -> onCloseFolder()
+            currentTab == LibraryTab.ARTISTS && currentArtistSearch.isNotBlank() -> onArtistSearchQueryChange("")
             currentTab != LibraryTab.TRACKS -> onSelectTab(LibraryTab.TRACKS)
             currentSearch.isNotBlank() -> onSearchQueryChange("")
         }
@@ -1280,7 +1286,24 @@ fun LibraryScreen(
                                 activeTrackId = playerState.currentTrack?.id,
                                 isPlaying = playerState.isPlaying,
                                 enableItemAnimations = uiState.searchQuery.isBlank(),
-                                onTrackClick = { idx -> handleTrackClick(uiState.tracks, idx) },
+                                onTrackClick = { idx ->
+                                    val clicked = uiState.tracks.getOrNull(idx)
+                                    if (clicked != null) {
+                                        if (selectedTrackIds.isNotEmpty()) {
+                                            selectedTrackIds = if (clicked.id in selectedTrackIds) {
+                                                selectedTrackIds - clicked.id
+                                            } else {
+                                                selectedTrackIds + clicked.id
+                                            }
+                                        } else {
+                                            val fullLibraryQueue = uiState.allAudioTracks.ifEmpty { uiState.tracks }
+                                            val libraryIndex = fullLibraryQueue.indexOfFirst { it.id == clicked.id }
+                                                .takeIf { it >= 0 }
+                                                ?: idx.coerceIn(0, (fullLibraryQueue.size - 1).coerceAtLeast(0))
+                                            onPlayTrack(fullLibraryQueue, libraryIndex)
+                                        }
+                                    }
+                                },
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
                                 listState = tracksListState,
@@ -1297,6 +1320,8 @@ fun LibraryScreen(
                                 onPlayAll = onPlayAll,
                                 onShufflePlay = onShufflePlay,
                                 onTrackClick = { idx -> handleTrackClick(uiState.artistTracks, idx) },
+                                artistSearchQuery = uiState.artistSearchQuery,
+                                onArtistSearchQueryChange = onArtistSearchQueryChange,
                                 selectedTrackIds = selectedTrackIds,
                                 onTrackLongClick = handleTrackLongClick,
                                 onToggleSelectAllTracks = {

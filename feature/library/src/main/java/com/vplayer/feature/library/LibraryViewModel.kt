@@ -13,9 +13,11 @@ import androidx.lifecycle.viewModelScope
 import com.vplayer.core.data.local.lyrics.LyricsSafFolderProvider
 import com.vplayer.core.data.local.mediastore.AudioFileEditFailureKind
 import com.vplayer.core.data.local.mediastore.AudioFileUpdateResult
+import com.vplayer.core.data.local.mediastore.AudioRecoveryManager
 import com.vplayer.core.data.local.mediastore.AudioScanner
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.local.mediastore.MediaStoreChangeObserver
+import com.vplayer.core.data.local.mediastore.RecoveryCandidate
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaAlbum
@@ -72,6 +74,7 @@ class LibraryViewModel @Inject constructor(
     private val widgetPlaybackStore: WidgetPlaybackStore,
     private val playbackWidgetUpdater: PlaybackWidgetUpdater,
     private val lyricsSafFolderProvider: LyricsSafFolderProvider,
+    private val audioRecoveryManager: AudioRecoveryManager,
 ) : ViewModel() {
 
     private var refreshJob: Job? = null
@@ -90,15 +93,26 @@ class LibraryViewModel @Inject constructor(
         val removeCover: Boolean = false,
         val edgeSoftness: Float? = null,
     )
+    data class RecoveryUiEvent(
+        val exportedCount: Int,
+        val failedCount: Int,
+    )
+
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
     private val _fileEditMessageResId = MutableStateFlow<Int?>(null)
     val fileEditMessageResId: StateFlow<Int?> = _fileEditMessageResId.asStateFlow()
+
+    private val _recoveryState = MutableStateFlow(RecoveryUiState())
+    val recoveryState: StateFlow<RecoveryUiState> = _recoveryState.asStateFlow()
+    private val _recoveryEvent = MutableStateFlow<RecoveryUiEvent?>(null)
+    val recoveryEvent: StateFlow<RecoveryUiEvent?> = _recoveryEvent.asStateFlow()
 
     private val hasPermission = MutableStateFlow(MediaPermissionHelper.hasAudioReadPermission(context))
     private val isLoading = MutableStateFlow(true)
     private val selectedTab = MutableStateFlow(LibraryTab.TRACKS)
     private val sortOption = MutableStateFlow(TrackSortOption())
     private val searchQuery = MutableStateFlow("")
+    private val artistSearchQuery = MutableStateFlow("")
     private val selectedArtistKey = MutableStateFlow<String?>(null)
     private val selectedAlbumKey = MutableStateFlow<String?>(null)
     private val selectedFolder = MutableStateFlow<MediaFolder?>(null)
@@ -142,6 +156,7 @@ class LibraryViewModel @Inject constructor(
     val settingsHubScrollState = ScrollState(0)
     val settingsLanguageListState = LazyListState()
     val settingsFilesListState = LazyListState()
+    val settingsRecoveryListState = LazyListState()
     val settingsPlaybackListState = LazyListState()
     val settingsPlayTimeListState = LazyListState()
     val settingsErrorLogVerticalScrollState = ScrollState(0)
@@ -331,6 +346,7 @@ class LibraryViewModel @Inject constructor(
         val tab: LibraryTab,
         val sort: TrackSortOption,
         val query: String,
+        val artistQuery: String,
     )
 
     private val metaFlow = combine(
@@ -341,6 +357,7 @@ class LibraryViewModel @Inject constructor(
         selectedTab,
         sortOption,
         searchQuery,
+        artistSearchQuery,
     ) { values ->
         CoreMeta(
             permitted = values[0] as Boolean,
@@ -350,6 +367,7 @@ class LibraryViewModel @Inject constructor(
             tab = values[4] as LibraryTab,
             sort = values[5] as TrackSortOption,
             query = values[6] as String,
+            artistQuery = values[7] as String,
         )
     }
 
@@ -468,12 +486,30 @@ class LibraryViewModel @Inject constructor(
                     emptyList()
                 }
 
+                val trimmedArtistQuery = meta.artistQuery.trim()
+                val filteredArtists = if (trimmedArtistQuery.isEmpty()) {
+                    collections.artists
+                } else {
+                    val unknownLabel = context.getString(DsR.string.lib_unknown_label)
+                    collections.artists.filter { artist ->
+                        val displayName = if (artist.isUnknown) unknownLabel else artist.name
+                        displayName.contains(trimmedArtistQuery, ignoreCase = true) ||
+                            artist.name.contains(trimmedArtistQuery, ignoreCase = true)
+                    }
+                }
+                val sortedAllTracks = if (meta.query.isBlank()) {
+                    tracks
+                } else {
+                    sortTracksByOption(collections.allTracks, meta.sort)
+                }
+
                 LibraryUiState.Content(
                     selectedTab = meta.tab,
                     sortOption = meta.sort,
                     searchQuery = meta.query,
+                    artistSearchQuery = meta.artistQuery,
                     tracks = tracks,
-                    artists = collections.artists,
+                    artists = filteredArtists,
                     albums = collections.albums,
                     folders = folders,
                     playlists = playlists,
@@ -494,7 +530,7 @@ class LibraryViewModel @Inject constructor(
                     isWithLyricsPlaylistSelected = selection.withLyricsSelected && meta.tab == LibraryTab.PLAYLISTS,
                     isRecentlyPlayedPlaylistSelected = selection.recentlyPlayedSelected && meta.tab == LibraryTab.PLAYLISTS,
                     isScanningLyrics = selection.scanningLyrics,
-                    allAudioTracks = collections.allTracks,
+                    allAudioTracks = sortedAllTracks,
                     isRefreshing = meta.refreshing,
                 )
             }
@@ -729,6 +765,87 @@ class LibraryViewModel @Inject constructor(
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
+    }
+
+    fun updateArtistSearchQuery(query: String) {
+        artistSearchQuery.value = query
+    }
+
+    fun scanRecoverableAudio() {
+        if (_recoveryState.value.isScanning || _recoveryState.value.isRecovering) return
+        _recoveryState.value = _recoveryState.value.copy(isScanning = true)
+        viewModelScope.launch {
+            val found = runCatching { audioRecoveryManager.scanRecoverableAudio() }
+                .onFailure { t ->
+                    AppErrorLog.warn("LibraryViewModel.recovery", "Recovery scan failed", t)
+                }
+                .getOrDefault(emptyList())
+            _recoveryState.value = _recoveryState.value.copy(
+                isScanning = false,
+                hasScanned = true,
+                candidates = found,
+            )
+        }
+    }
+
+    fun recoverCandidates(candidates: List<RecoveryCandidate>) {
+        if (candidates.isEmpty() || _recoveryState.value.isRecovering) return
+        _recoveryState.value = _recoveryState.value.copy(isRecovering = true)
+        viewModelScope.launch {
+            val exportResult = runCatching { audioRecoveryManager.recoverToMusicFolder(candidates) }
+                .onFailure { t ->
+                    AppErrorLog.warn("LibraryViewModel.recovery", "Recovery export failed", t)
+                }
+                .getOrElse {
+                    com.vplayer.core.data.local.mediastore.RecoveryExportResult(
+                        exportedCount = 0,
+                        failedCount = candidates.size,
+                        exportedUris = emptyList(),
+                    )
+                }
+            _recoveryState.value = _recoveryState.value.copy(
+                isRecovering = false,
+                lastExportedCount = exportResult.exportedCount,
+                lastFailedCount = exportResult.failedCount,
+            )
+            _recoveryEvent.value = RecoveryUiEvent(
+                exportedCount = exportResult.exportedCount,
+                failedCount = exportResult.failedCount,
+            )
+            if (exportResult.exportedCount > 0) {
+                refreshLibrary(initial = false, silent = false)
+            }
+        }
+    }
+
+    fun clearRecoveryEvent() {
+        _recoveryEvent.value = null
+    }
+
+    private fun sortTracksByOption(
+        tracks: List<MediaTrack>,
+        option: TrackSortOption,
+    ): List<MediaTrack> = when (option.sortBy) {
+        TrackSortBy.NAME -> if (option.direction == SortDirection.ASC) {
+            tracks.sortedBy { it.title.lowercase() }
+        } else {
+            tracks.sortedByDescending { it.title.lowercase() }
+        }
+        TrackSortBy.DATE_ADDED -> if (option.direction == SortDirection.ASC) {
+            tracks.sortedWith(compareBy<MediaTrack> { it.dateAddedSec }.thenBy { it.id })
+        } else {
+            tracks.sortedWith(compareByDescending<MediaTrack> { it.dateAddedSec }.thenByDescending { it.id })
+        }
+        TrackSortBy.DURATION -> if (option.direction == SortDirection.ASC) {
+            tracks.sortedWith(compareBy<MediaTrack> { it.durationMs }.thenBy { it.id })
+        } else {
+            tracks.sortedWith(compareByDescending<MediaTrack> { it.durationMs }.thenByDescending { it.id })
+        }
+        TrackSortBy.SIZE -> if (option.direction == SortDirection.ASC) {
+            tracks.sortedWith(compareBy<MediaTrack> { it.sizeBytes }.thenBy { it.id })
+        } else {
+            tracks.sortedWith(compareByDescending<MediaTrack> { it.sizeBytes }.thenByDescending { it.id })
+        }
     }
 
     fun openArtist(artist: MediaArtist) {

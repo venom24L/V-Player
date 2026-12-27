@@ -14,12 +14,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.LayoutDirection
+import com.vplayer.core.data.local.mediastore.RecoveryCandidate
+import com.vplayer.core.data.local.mediastore.RecoveryCandidateSource
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.model.PlayerUiState
 import com.vplayer.feature.library.MiniPlayerBar
+import com.vplayer.feature.library.RecoveryUiState
 import com.vplayer.feature.library.SettingsScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -273,5 +276,61 @@ class SettingsScreenRobolectricTest {
         composeRule.onNodeWithText("2").assertIsDisplayed()
         composeRule.onNodeWithText("15s").assertIsDisplayed()
         composeRule.onNodeWithText("01:30:00").assertIsDisplayed()
+    }
+
+    @Test
+    fun `settings files recovery tool opens scans displays candidates and triggers recovery cleanly`() {
+        var scanCalls = 0
+        var recoverAllCalled = false
+        val candidate = RecoveryCandidate(
+            id = "file:/data/user/0/bak_1000117573.mp3",
+            displayName = "lost_song.mp3",
+            source = RecoveryCandidateSource.FILES_DIR_BACKUP,
+            sourceUriOrPath = "/data/user/0/bak_1000117573.mp3",
+            sizeBytes = 2_400_000L,
+            modifiedAtMs = 1_700_000_000L,
+            mimeType = "audio/mpeg",
+            durationMs = 185_000L,
+        )
+
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Rtl,
+                languageTag = "ar",
+            ) {
+                SettingsScreen(
+                    appPreferences = AppPreferences(isRtl = true, language = AppLanguage.ARABIC),
+                    recoveryState = RecoveryUiState(
+                        hasScanned = true,
+                        candidates = listOf(candidate),
+                    ),
+                    onScanRecoverableAudio = { scanCalls++ },
+                    onRecoverAll = { recoverAllCalled = true },
+                    onSelectLayoutDirection = {},
+                    onSelectLanguage = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_files_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_subpage_files").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_recovery_open_button").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue("Opening recovery tool should trigger an immediate background scan", scanCalls >= 1)
+        composeRule.onNodeWithTag("settings_subpage_recovery").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_recovery_item_0").assertIsDisplayed()
+        composeRule.onNodeWithText("lost_song.mp3").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_recovery_recover_all_button").performClick()
+        assertTrue(recoverAllCalled)
+
+        // Back from recovery returns to Files subpage (not jumping past Files)
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_subpage_files").assertIsDisplayed()
     }
 }
