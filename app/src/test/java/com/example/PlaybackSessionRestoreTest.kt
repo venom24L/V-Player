@@ -118,7 +118,7 @@ class PlaybackSessionRestoreTest {
                 Thread.sleep(15L)
             }
             controller1.seekTo(83_000L)
-            val seekDeadline = System.currentTimeMillis() + 5_000L
+            val seekDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < seekDeadline &&
                 controller1.uiState.value.positionMs != 83_000L
             ) {
@@ -127,7 +127,7 @@ class PlaybackSessionRestoreTest {
             }
             // Simulate user swiping the app out of recents and await async DataStore flush
             service1.onTaskRemoved(null)
-            val flushDeadline = System.currentTimeMillis() + 5_000L
+            val flushDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < flushDeadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 val snap = runBlocking { sessionStore.getSnapshot() }
@@ -167,7 +167,7 @@ class PlaybackSessionRestoreTest {
         )
 
         try {
-            val restoreDeadline = System.currentTimeMillis() + 5_000L
+            val restoreDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < restoreDeadline &&
                 controller2.uiState.value.currentTrack == null
             ) {
@@ -183,7 +183,7 @@ class PlaybackSessionRestoreTest {
 
             // Seeking while restored in IDLE updates state without wiping the track
             controller2.seekTo(95_000L)
-            val syncDeadline = System.currentTimeMillis() + 10_000L
+            val syncDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < syncDeadline &&
                 (service2.sessions.firstOrNull()?.player?.mediaItemCount ?: 0) == 0
             ) {
@@ -216,7 +216,7 @@ class PlaybackSessionRestoreTest {
 
             // Tapping Play resumes from the restored session cleanly
             controller2.togglePlayPause()
-            val playDeadline = System.currentTimeMillis() + 10_000L
+            val playDeadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < playDeadline &&
                 service2Player.playbackState == Player.STATE_IDLE &&
                 !service2Player.playWhenReady

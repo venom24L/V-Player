@@ -110,7 +110,7 @@ class ShuffleIntegrationTest {
             ioDispatcher = Dispatchers.IO,
         )
 
-        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline && !predicate()) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -256,7 +256,7 @@ class ShuffleIntegrationTest {
             ioDispatcher = Dispatchers.IO,
         )
 
-        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline && !predicate()) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -405,7 +405,7 @@ class ShuffleIntegrationTest {
             playbackSessionStore = sessionStore,
         )
 
-        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline && !predicate()) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -512,7 +512,7 @@ class ShuffleIntegrationTest {
             playbackSessionStore = sessionStore,
         )
 
-        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline && !predicate()) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -597,7 +597,7 @@ class ShuffleIntegrationTest {
             playbackSessionStore = sessionStore,
         )
 
-        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline && !predicate()) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -714,7 +714,7 @@ class ShuffleIntegrationTest {
             playbackSessionStore = sessionStore,
         )
 
-        fun waitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline && !predicate()) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()

@@ -78,7 +78,27 @@ jobs:
           fi
 
       - name: Run unit and Robolectric tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+        run: |
+          set +e
+          ./gradlew --no-daemon testDebugUnitTest
+          GRADLE_EXIT=$?
+          if [ "${GRADLE_EXIT}" -ne 0 ]; then
+            echo "=== FAILING TEST DETAILS ==="
+            python3 -c '
+          import glob, xml.etree.ElementTree as ET
+          for p in sorted(glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)):
+              root = ET.parse(p).getroot()
+              for tc in root.findall("testcase"):
+                  for bad in tc.findall("failure") + tc.findall("error"):
+                      cls = tc.attrib.get("classname", "")
+                      name = tc.attrib.get("name", "")
+                      print(f"FAILED: {cls}.{name}")
+                      print(bad.attrib.get("message", ""))
+                      print((bad.text or "")[:2000])
+                      print("-" * 60)
+          '
+          fi
+          exit "${GRADLE_EXIT}"
 
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
