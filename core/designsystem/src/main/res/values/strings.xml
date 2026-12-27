@@ -407,7 +407,7 @@
     <string name="settings_nav_playtime">وقت التشغيل</string>
     <string name="settings_cd_back_to_hub">العودة لقائمة الإعدادات</string>
     <string name="settings_permissions_title">الأذونات</string>
-    <string name="settings_permissions_subtitle">تحقق من أذونات الصوت والفيديو والإشعارات أو أعد طلب المرفوض منها.</string>
+    <string name="settings_permissions_subtitle">تحقق من أذونات الصوت والفيديو والإشعارات والبطارية أو أعد طلب المرفوض منها.</string>
     <string name="settings_permissions_all_ok">جميع الأذونات ممنوحة</string>
     <string name="settings_permissions_missing_btn">طلب الأذونات المرفوضة</string>
     <string name="settings_permissions_open_settings">فتح إعدادات التطبيق</string>

@@ -407,7 +407,7 @@
     <string name="settings_nav_playtime">Play Time</string>
     <string name="settings_cd_back_to_hub">Back to settings list</string>
     <string name="settings_permissions_title">Permissions</string>
-    <string name="settings_permissions_subtitle">Check audio, video, and notification access or re-request any denied permission.</string>
+    <string name="settings_permissions_subtitle">Check audio, video, notification, and battery access or re-request any denied permission.</string>
     <string name="settings_permissions_all_ok">All permissions granted</string>
     <string name="settings_permissions_missing_btn">Request missing permissions</string>
     <string name="settings_permissions_open_settings">Open app settings</string>

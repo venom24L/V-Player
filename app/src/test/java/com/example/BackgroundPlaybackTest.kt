@@ -191,4 +191,82 @@ class BackgroundPlaybackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Samsung guide (Galaxy A06)").assertIsDisplayed()
     }
+
+    @Test
+    fun `settings files permissions card shows battery status and action buttons when restricted in Arabic RTL`() {
+        var requestBatteryClicks = 0
+        var openBatteryClicks = 0
+
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Rtl,
+                languageTag = "ar",
+            ) {
+                SettingsScreen(
+                    appPreferences = AppPreferences(isRtl = true, language = AppLanguage.ARABIC),
+                    hasAudioPermission = true,
+                    hasVideoPermission = true,
+                    hasNotificationPermission = true,
+                    isIgnoringBatteryOptimizations = false,
+                    onRequestBatteryOptimization = { requestBatteryClicks++ },
+                    onOpenBatterySettings = { openBatteryClicks++ },
+                    onSelectLayoutDirection = {},
+                    onSelectLanguage = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_files_row").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_subpage_files").performScrollToIndex(4)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_group_permissions").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_permissions_battery_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_permissions_battery_badge").assertIsDisplayed()
+        composeRule.onNodeWithText("مقيّد").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_permissions_retry_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_permissions_battery_request_button").performClick()
+        composeRule.onNodeWithTag("settings_permissions_open_battery_settings").performClick()
+        assertEquals(1, requestBatteryClicks)
+        assertEquals(1, openBatteryClicks)
+    }
+
+    @Test
+    fun `settings files permissions card shows unrestricted battery status and all granted in English LTR`() {
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Ltr,
+                languageTag = "en",
+            ) {
+                SettingsScreen(
+                    appPreferences = AppPreferences(isRtl = false, language = AppLanguage.ENGLISH),
+                    hasAudioPermission = true,
+                    hasVideoPermission = true,
+                    hasNotificationPermission = true,
+                    isIgnoringBatteryOptimizations = true,
+                    onSelectLayoutDirection = {},
+                    onSelectLanguage = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_files_row").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_subpage_files").performScrollToIndex(4)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_permissions_battery_row").assertIsDisplayed()
+        composeRule.onNodeWithText("Unrestricted").assertIsDisplayed()
+        composeRule.onNodeWithText("All permissions granted").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_permissions_battery_request_button").assertDoesNotExist()
+    }
 }

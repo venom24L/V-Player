@@ -449,7 +449,10 @@ fun SettingsScreen(
                             appPreferences = appPreferences,
                             hiddenTracksCount = hiddenTracksCount,
                             trashedTracksCount = trashedTracksCount,
-                            allPermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission,
+                            allPermissionsGranted = hasAudioPermission &&
+                                hasVideoPermission &&
+                                hasNotificationPermission &&
+                                isIgnoringBatteryOptimizations,
                             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                             scrollState = hubScrollState,
                             onOpenTheme = onOpenThemeSettings,
@@ -477,6 +480,7 @@ fun SettingsScreen(
                             hasAudioPermission = hasAudioPermission,
                             hasVideoPermission = hasVideoPermission,
                             hasNotificationPermission = hasNotificationPermission,
+                            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                             listState = filesListState,
                             onToggleShortAudio = onToggleShortAudio,
                             onOpenHiddenFiles = onOpenHiddenFiles,
@@ -488,6 +492,8 @@ fun SettingsScreen(
                             onPickSafFolder = onPickSafFolder,
                             onRemoveSafFolder = onRemoveSafFolder,
                             onRequestMissingPermissions = onRequestMissingPermissions,
+                            onRequestBatteryOptimization = onRequestBatteryOptimization,
+                            onOpenBatterySettings = onOpenBatterySettings,
                             onOpenAppSettings = onOpenAppSettings,
                         )
 
@@ -937,6 +943,7 @@ private fun SettingsFilesPage(
     hasAudioPermission: Boolean,
     hasVideoPermission: Boolean,
     hasNotificationPermission: Boolean,
+    isIgnoringBatteryOptimizations: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
     onToggleShortAudio: (Boolean) -> Unit,
     onOpenHiddenFiles: () -> Unit,
@@ -945,9 +952,12 @@ private fun SettingsFilesPage(
     onPickSafFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onRequestMissingPermissions: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit = {},
+    onOpenBatterySettings: () -> Unit = {},
     onOpenAppSettings: () -> Unit,
 ) {
-    val allPermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission
+    val allRuntimePermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission
+    val allPermissionsGranted = allRuntimePermissionsGranted && isIgnoringBatteryOptimizations
 
     LazyColumn(
         state = listState,
@@ -1121,6 +1131,21 @@ private fun SettingsFilesPage(
                         label = stringResource(DsR.string.welcome_perm_notif_title),
                         granted = hasNotificationPermission,
                     )
+                    PermissionStatusLine(
+                        painter = painterResource(VPlayerUiIcons.Battery),
+                        label = stringResource(DsR.string.settings_battery_opt_status_label),
+                        granted = isIgnoringBatteryOptimizations,
+                        statusText = stringResource(
+                            if (isIgnoringBatteryOptimizations) {
+                                DsR.string.settings_battery_opt_status_exempt
+                            } else {
+                                DsR.string.settings_battery_opt_status_restricted
+                            },
+                        ),
+                        highlightDeniedAsError = true,
+                        modifier = Modifier.testTag("settings_permissions_battery_row"),
+                        badgeTestTag = "settings_permissions_battery_badge",
+                    )
 
                     if (allPermissionsGranted) {
                         Text(
@@ -1129,51 +1154,116 @@ private fun SettingsFilesPage(
                             color = VPlayerThemeExtras.colors.readableAccentOnSurface,
                         )
                     } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        if (!allRuntimePermissionsGranted) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    onClick = onRequestMissingPermissions,
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_permissions_retry_button"),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(DsR.string.settings_permissions_missing_btn),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = onOpenAppSettings,
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_permissions_open_app_settings"),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(DsR.string.settings_permissions_open_settings),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!isIgnoringBatteryOptimizations) {
                             Surface(
-                                onClick = onRequestMissingPermissions,
+                                onClick = onRequestBatteryOptimization,
                                 shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (allRuntimePermissionsGranted) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.background
+                                },
+                                border = if (allRuntimePermissionsGranted) {
+                                    null
+                                } else {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                },
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .testTag("settings_permissions_retry_button"),
+                                    .testTag("settings_permissions_battery_request_button"),
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 ) {
                                     Text(
-                                        text = stringResource(DsR.string.settings_permissions_missing_btn),
+                                        text = stringResource(DsR.string.settings_battery_opt_request_btn),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        color = if (allRuntimePermissionsGranted) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onBackground
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
-                            Surface(
-                                onClick = onOpenAppSettings,
-                                shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.background,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("settings_permissions_open_app_settings"),
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            if (allRuntimePermissionsGranted) {
+                                Surface(
+                                    onClick = onOpenBatterySettings,
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_permissions_open_battery_settings"),
                                 ) {
-                                    Text(
-                                        text = stringResource(DsR.string.settings_permissions_open_settings),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(DsR.string.settings_battery_opt_open_settings_btn),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1424,9 +1514,13 @@ private fun PermissionStatusLine(
     painter: Painter,
     label: String,
     granted: Boolean,
+    statusText: String? = null,
+    highlightDeniedAsError: Boolean = false,
+    modifier: Modifier = Modifier,
+    badgeTestTag: String? = null,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1472,15 +1566,16 @@ private fun PermissionStatusLine(
             size = 7.dp,
         )
         Text(
-            text = stringResource(
+            text = statusText ?: stringResource(
                 if (granted) DsR.string.welcome_status_granted else DsR.string.welcome_status_needed,
             ),
             style = MaterialTheme.typography.labelSmall,
-            color = if (granted) {
-                VPlayerThemeExtras.colors.readableAccentOnSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+            color = when {
+                granted -> VPlayerThemeExtras.colors.readableAccentOnSurface
+                highlightDeniedAsError -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
+            modifier = if (badgeTestTag != null) Modifier.testTag(badgeTestTag) else Modifier,
         )
     }
 }
