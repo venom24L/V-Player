@@ -1184,7 +1184,8 @@ class ApplyTitleToFileTest {
             assertTrue("Expected MediaScannerConnection to be invoked", scanCalled)
             assertEquals(scannedId, (scanResult as AudioFileUpdateResult.Success).newTrackId)
 
-            // Case 2: Query misses AND scanner returns null -> falls back to MediaStore.insert!
+            // Case 2: update() already renamed the file on disk, query misses AND scanner returns null ->
+            // MUST NOT call MediaStore.insert (avoids creating a duplicate/corrupted copy) and retains backup.
             val insertProvider = VanishingRenameMediaStoreProvider(
                 oldId = oldId,
                 newId = scannedId,
@@ -1194,10 +1195,18 @@ class ApplyTitleToFileTest {
                 mode = VanishingRenameMediaStoreProvider.Mode.HIDE_FROM_QUERY_AFTER_RENAME,
             )
             registerMediaStoreProvider(app, insertProvider)
+            val backupDir = File(app.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME).apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
             updater.mediaScannerOverride = { _, _ -> null }
-            val insertResult = updater.updateTitleAndFileName(track, "InsertedFallbackTitle")
-            assertTrue("Expected insert fallback success but got $insertResult", insertResult is AudioFileUpdateResult.Success)
-            assertTrue("Expected MediaStore.insert fallback to be called", insertProvider.insertedCount > 0)
+            val unresolvedResult = updater.updateTitleAndFileName(track, "NoDuplicateAfterRename")
+            assertTrue(
+                "Expected Failure without duplicating when update() succeeded but URI is unresolved, got $unresolvedResult",
+                unresolvedResult is AudioFileUpdateResult.Failure,
+            )
+            assertEquals("Must NOT call MediaStore.insert after update() succeeded", 0, insertProvider.insertedCount)
+            assertTrue("Backup must be retained in filesDir when post-rename URI cannot be verified", backupDir.listFiles()?.isNotEmpty() == true)
         }
 
     @Test
@@ -1258,12 +1267,17 @@ class ApplyTitleToFileTest {
             )
             val result = updater.updateTitleAndFileName(track, "CorruptRename")
             assertTrue(result is AudioFileUpdateResult.Failure)
-            // Recreated via MediaStore.insert with original bytes!
-            val lastInserted = provider.insertedFiles.lastOrNull()
-            assertNotNull("Expected rollback to recreate original file via MediaStore.insert", lastInserted)
-            assertArrayEquals(originalBytes, lastInserted!!.readBytes())
-            // Backup MUST remain preserved inside filesDir/vplayer_edit_backups!
-            assertTrue("Expected backup file to be retained after failed verification", backupDir.listFiles()?.isNotEmpty() == true)
+            // After MediaStore.update() already renamed the file, rollback MUST NOT call MediaStore.insert
+            // (prevents creating a second/corrupted duplicate copy on Android 15).
+            assertEquals(
+                "Expected rollback after rename not to insert a duplicate file",
+                0,
+                provider.insertedCount,
+            )
+            // Backup MUST remain preserved inside filesDir/vplayer_edit_backups with original bytes!
+            val savedBackup = backupDir.listFiles()?.firstOrNull { it.name.startsWith("bak_${oldId}_") }
+            assertNotNull("Expected backup file to be retained after failed verification", savedBackup)
+            assertArrayEquals(originalBytes, savedBackup!!.readBytes())
         }
 
     @Test

@@ -1,6 +1,7 @@
 package com.vplayer.core.player.engine
 
 import java.util.Locale
+import kotlin.math.pow
 import kotlin.random.Random
 
 /**
@@ -12,6 +13,50 @@ data class ShuffleTrack(
     val album: String,
     val lastPlayedAtMs: Long = 0L,
     val skipCount: Int = 0,
+    val lastSkippedAtMs: Long = 0L,
+    val isFavorite: Boolean = false,
+)
+
+/**
+ * Explicit, centralized tuning parameters for [SmartShuffle].
+ *
+ * Adjust these values here rather than scattering magic numbers inside the algorithm.
+ */
+data class SmartShuffleConfig(
+    /** Sliding-window cooldown (in tracks) avoiding repeats of the same known artist. */
+    val artistCooldownWindow: Int = 4,
+    /** Sliding-window cooldown (in tracks) avoiding repeats of the same known album. */
+    val albumCooldownWindow: Int = 2,
+    /** Minimum artist cooldown kept when gracefully scaling down for dominant-artist libraries. */
+    val minArtistCooldownWindow: Int = 1,
+    /** Minimum album cooldown kept when gracefully scaling down for dominant-album libraries. */
+    val minAlbumCooldownWindow: Int = 1,
+    /** Artist/album share threshold above which cooldown windows scale down automatically. */
+    val dominantShareThreshold: Double = 0.25,
+    /** Half-life for smooth recency delay based on `nowMs - lastPlayedAtMs` (3 days). */
+    val recencyHalfLifeMs: Long = 3L * 24L * 60L * 60L * 1_000L,
+    /** Maximum additive position delay for a track played right now (`age == 0`). */
+    val maxRecencyPenalty: Double = 0.45,
+    /** Half-life for early-skip penalty decay (conservative: 21 days / 3 weeks). */
+    val skipDecayHalfLifeMs: Long = 21L * 24L * 60L * 60L * 1_000L,
+    /** Additive position delay per effective (decayed) early skip. */
+    val skipPenaltyPerSkip: Double = 0.08,
+    /** Maximum additive position delay contributed by early skips. */
+    val maxSkipPenalty: Double = 0.40,
+    /** Gentle negative position nudge for favorite tracks so they surface slightly earlier. */
+    val favoriteBoost: Double = 0.06,
+    /** Small additive delay for tracks that appeared at the start of recent reshuffles. */
+    val recentReshuffleTopPenalty: Double = 0.14,
+    /** Number of leading tracks remembered from each reshuffle for cross-reshuffle variety. */
+    val recentReshuffleTopCount: Int = 10,
+    /** Random jitter bound around each artist's evenly spaced slot. */
+    val jitterBound: Double = 0.20,
+    /** Maximum outward scan distance in `findBestSwapIndex` for fast 5,000+ track performance. */
+    val maxSwapSearchRadius: Int = 128,
+    /** Hard upper bound on swap attempts per repair pass to guarantee termination. */
+    val maxRepairIterations: Int = 20_000,
+    /** Trailing tracks from the previous cycle checked for ID/artist/album conflict at wrap. */
+    val cycleWrapLookback: Int = 2,
 )
 
 /**
@@ -19,29 +64,31 @@ data class ShuffleTrack(
  * of indices `0 until tracks.size` suitable for ExoPlayer's `DefaultShuffleOrder`.
  *
  * Rules:
- * 1. Partition into two groups: "fresh" and "recently played" (up to `min(50, size / 4)`
- *    most recently played tracks with `lastPlayedAtMs > 0`). All fresh tracks precede recent tracks.
- * 2. Inside each group, evenly distribute every artist across the group's length:
+ * 1. Distribute every known artist evenly across the full unified queue:
  *    - Fisher-Yates shuffle the artist's tracks.
  *    - Pick a random artist `offset` in `[0.0, 1.0)`.
- *    - Track position = `(i + offset + jitter) / n`, where `jitter` is in `[-0.2, 0.2]`.
- *    - Sort the group by position (unknown artists are treated as individual single-track buckets).
- * 3. Single repair pass per group: whenever two consecutive tracks share the same known artist
- *    or album, swap the second track with the nearest suitable track inside the same group.
- * 4. Frequently skipped tracks (skipped before 30s) receive a modest positive position delay
- *    inside their group so they appear slightly later without ever being removed.
- * 5. The user-selected current track is placed strictly at index `0`. When starting a new cycle
- *    without a forced current track, the first track is guaranteed not to equal the previous
- *    cycle's last track (whenever `tracks.size > 1`).
+ *    - Base position = `(i + offset + jitter) / n`, where `jitter` is in `[-jitterBound, jitterBound]`.
+ *    - Unknown artists are treated as independent single-track buckets.
+ * 2. Apply smooth, continuous scoring adjustments (no hard recent-track cutoff/clumping):
+ *    - Smooth exponential recency delay from `lastPlayedAtMs` (`recencyHalfLifeMs`).
+ *    - Decaying early-skip penalty from `skipCount` and `lastSkippedAtMs` (`skipDecayHalfLifeMs`).
+ *    - Gentle negative nudge for favorites (`favoriteBoost`).
+ *    - Lightweight cross-reshuffle top-position penalty (`recentReshuffleTopIds`).
+ * 3. Sliding-window conflict repair:
+ *    - Avoids repeating the same known artist within [SmartShuffleConfig.artistCooldownWindow] tracks
+ *      and the same known album within [SmartShuffleConfig.albumCooldownWindow] tracks.
+ *    - Gracefully scales windows down via pigeonhole capacity when an artist/album dominates.
+ *    - Bounds search radius (`maxSwapSearchRadius`) and repair iterations (`maxRepairIterations`)
+ *      so huge or degenerate libraries always terminate quickly with a valid permutation.
+ * 4. The user-selected current track is pinned strictly at index `0`. On a new cycle without a
+ *    forced current track, index `0` avoids repeating the previous cycle's last track IDs and
+ *    avoids artist/album conflicts with the previous cycle's last `cycleWrapLookback` tracks.
  */
 object SmartShuffle {
 
-    const val MAX_RECENT_COUNT: Int = 50
-    const val EARLY_SKIP_THRESHOLD_MS: Long = 30_000L
+    val DEFAULT_CONFIG: SmartShuffleConfig = SmartShuffleConfig()
 
-    private const val JITTER_BOUND: Double = 0.2
-    private const val SKIP_PENALTY_PER_SKIP: Double = 0.08
-    private const val MAX_SKIP_PENALTY: Double = 0.40
+    const val EARLY_SKIP_THRESHOLD_MS: Long = 30_000L
 
     private val UNKNOWN_ARTIST_TOKENS = setOf(
         "",
@@ -68,6 +115,10 @@ object SmartShuffle {
         tracks: List<ShuffleTrack>,
         currentTrackId: Long? = null,
         lastPlayedInPreviousCycleId: Long? = null,
+        previousCycleTailIds: List<Long> = emptyList(),
+        recentReshuffleTopIds: Set<Long> = emptySet(),
+        nowMs: Long = System.currentTimeMillis(),
+        config: SmartShuffleConfig = DEFAULT_CONFIG,
         random: Random = Random.Default,
     ): IntArray {
         val size = tracks.size
@@ -91,39 +142,75 @@ object SmartShuffle {
         val artistKeys = Array(size) { normalizeArtistKey(tracks[it].artist) }
         val albumKeys = Array(size) { normalizeAlbumKey(tracks[it].album) }
 
-        // 1. Partition into "fresh" and "recently played" (min(50, totalSize / 4)).
-        val recentCap = minOf(MAX_RECENT_COUNT, size / 4)
-        val recentSet = HashSet<Int>(recentCap)
-        if (recentCap > 0) {
-            val playedCandidates = candidateIndices.filter { tracks[it].lastPlayedAtMs > 0L }
-            if (playedCandidates.isNotEmpty()) {
-                val sortedPlayed = playedCandidates.sortedByDescending { tracks[it].lastPlayedAtMs }
-                val takeCount = minOf(recentCap, sortedPlayed.size)
-                for (k in 0 until takeCount) {
-                    recentSet.add(sortedPlayed[k])
+        // Resolve previous cycle's trailing track indices (oldest -> newest) for cycle-wrap avoidance.
+        val effectiveTailIds = when {
+            config.cycleWrapLookback <= 0 -> emptyList()
+            previousCycleTailIds.isNotEmpty() -> previousCycleTailIds.takeLast(config.cycleWrapLookback)
+            lastPlayedInPreviousCycleId != null -> listOf(lastPlayedInPreviousCycleId)
+            else -> emptyList()
+        }
+        val idToIndex = if (effectiveTailIds.isNotEmpty()) {
+            HashMap<Long, Int>(size).apply {
+                for (i in 0 until size) {
+                    putIfAbsent(tracks[i].id, i)
                 }
             }
+        } else {
+            emptyMap()
+        }
+        val previousTailIndices = effectiveTailIds.mapNotNull { idToIndex[it] }
+        val bannedLastTrackId = effectiveTailIds.lastOrNull() ?: lastPlayedInPreviousCycleId
+        val bannedTailIdSet = if (effectiveTailIds.isNotEmpty()) effectiveTailIds.toHashSet() else emptySet()
+
+        // 1 + 2. Unified distribution with smooth recency, decaying skips, favorites, and reshuffle memory.
+        val orderedCandidates = distributeGroup(
+            groupIndices = candidateIndices,
+            tracks = tracks,
+            artistKeys = artistKeys,
+            recentReshuffleTopIds = recentReshuffleTopIds,
+            nowMs = nowMs,
+            config = config,
+            random = random,
+        )
+
+        // Compute gracefully scaled cooldown windows based on actual artist/album concentration.
+        val maxArtistCount = computeMaxKeyCount(orderedCandidates, artistKeys)
+        val maxAlbumCount = computeMaxKeyCount(orderedCandidates, albumKeys)
+        val effectiveArtistWindow = computeEffectiveCooldownWindow(
+            maxCount = maxArtistCount,
+            groupSize = orderedCandidates.size,
+            configuredWindow = config.artistCooldownWindow,
+            minWindow = config.minArtistCooldownWindow,
+            dominantThreshold = config.dominantShareThreshold,
+        )
+        val effectiveAlbumWindow = computeEffectiveCooldownWindow(
+            maxCount = maxAlbumCount,
+            groupSize = orderedCandidates.size,
+            configuredWindow = config.albumCooldownWindow,
+            minWindow = config.minAlbumCooldownWindow,
+            dominantThreshold = config.dominantShareThreshold,
+        )
+
+        // Leading history placed conceptually just before orderedCandidates[0]:
+        // - If a current track is pinned at index 0, it sits immediately before orderedCandidates[0].
+        // - Otherwise, the previous cycle's tail sits immediately before orderedCandidates[0].
+        val leadingHistory = if (currentIndex != null) {
+            intArrayOf(currentIndex)
+        } else {
+            previousTailIndices.toIntArray()
         }
 
-        val freshIndices = ArrayList<Int>(candidateIndices.size - recentSet.size)
-        val recentIndices = ArrayList<Int>(recentSet.size)
-        for (idx in candidateIndices) {
-            if (idx in recentSet) {
-                recentIndices.add(idx)
-            } else {
-                freshIndices.add(idx)
-            }
-        }
-
-        // 2 + 4. Distribute artists across each group & gently delay frequently skipped tracks.
-        val orderedFresh = distributeGroup(freshIndices, tracks, artistKeys, random)
-        val orderedRecent = distributeGroup(recentIndices, tracks, artistKeys, random)
-
-        // 3. Single repair pass inside each group to eliminate adjacent same-artist / same-album pairs.
-        val leadIndex = currentIndex
-        repairAdjacentConflicts(orderedFresh, leadIndex, artistKeys, albumKeys)
-        val recentLead = orderedFresh.lastOrNull() ?: leadIndex
-        repairAdjacentConflicts(orderedRecent, recentLead, artistKeys, albumKeys)
+        // 3. Sliding-window conflict repair with bounded search radius and iteration cap.
+        repairSlidingWindowConflicts(
+            group = orderedCandidates,
+            leadingHistory = leadingHistory,
+            artistKeys = artistKeys,
+            albumKeys = albumKeys,
+            artistWindow = effectiveArtistWindow,
+            albumWindow = effectiveAlbumWindow,
+            maxSearchRadius = config.maxSwapSearchRadius.coerceAtLeast(1),
+            maxIterations = config.maxRepairIterations.coerceAtLeast(0),
+        )
 
         // Assemble final complete permutation.
         val result = IntArray(size)
@@ -131,47 +218,116 @@ object SmartShuffle {
         if (currentIndex != null) {
             result[cursor++] = currentIndex
         }
-        for (idx in orderedFresh) {
-            result[cursor++] = idx
-        }
-        for (idx in orderedRecent) {
+        for (idx in orderedCandidates) {
             result[cursor++] = idx
         }
 
-        // 5. On a new cycle without a forced current track, avoid repeating the previous cycle's last track first.
-        if (currentIndex == null &&
-            lastPlayedInPreviousCycleId != null &&
-            tracks[result[0]].id == lastPlayedInPreviousCycleId
-        ) {
-            val firstGroupEnd = orderedFresh.size.coerceAtLeast(1)
-            var swapTarget = findCycleStartSwap(
-                result = result,
-                searchStart = 1,
-                searchEndExclusive = firstGroupEnd,
-                tracks = tracks,
-                bannedId = lastPlayedInPreviousCycleId,
-                artistKeys = artistKeys,
-                albumKeys = albumKeys,
-            )
-            if (swapTarget == -1) {
-                swapTarget = findCycleStartSwap(
+        // 4. On a new cycle without a forced current track, ensure index 0 doesn't repeat the
+        // previous cycle's last track ID(s) or conflict in artist/album with its last 1-2 tracks.
+        if (currentIndex == null && (bannedLastTrackId != null || previousTailIndices.isNotEmpty())) {
+            val firstIdx = result[0]
+            val violatesBannedId = bannedLastTrackId != null && tracks[firstIdx].id == bannedLastTrackId
+            val violatesRecentTailId = tracks[firstIdx].id in bannedTailIdSet
+            val violatesTailMetadata = previousTailIndices.any { tailIdx ->
+                hasConflict(tailIdx, firstIdx, artistKeys, albumKeys)
+            }
+            if (violatesBannedId || violatesRecentTailId || violatesTailMetadata) {
+                val swapTarget = findCycleStartSwap(
                     result = result,
-                    searchStart = 1,
-                    searchEndExclusive = size,
                     tracks = tracks,
-                    bannedId = lastPlayedInPreviousCycleId,
+                    bannedLastTrackId = bannedLastTrackId,
+                    bannedTailIdSet = bannedTailIdSet,
+                    previousTailIndices = previousTailIndices,
                     artistKeys = artistKeys,
                     albumKeys = albumKeys,
+                    artistWindow = effectiveArtistWindow,
+                    albumWindow = effectiveAlbumWindow,
+                    maxSearchRadius = config.maxSwapSearchRadius.coerceAtLeast(1),
                 )
-            }
-            if (swapTarget != -1) {
-                val tmp = result[0]
-                result[0] = result[swapTarget]
-                result[swapTarget] = tmp
+                if (swapTarget != -1) {
+                    val tmp = result[0]
+                    result[0] = result[swapTarget]
+                    result[swapTarget] = tmp
+                }
             }
         }
 
         return result
+    }
+
+    /**
+     * Computes effective decayed skip count given `nowMs` and `skipDecayHalfLifeMs`.
+     * When `lastSkippedAtMs <= 0L`, keeps the raw skip count conservatively until a real timestamp is recorded.
+     */
+    internal fun computeEffectiveSkipCount(
+        skipCount: Int,
+        lastSkippedAtMs: Long,
+        nowMs: Long,
+        skipDecayHalfLifeMs: Long,
+    ): Double {
+        val safeSkips = skipCount.coerceAtLeast(0)
+        if (safeSkips == 0) return 0.0
+        if (lastSkippedAtMs <= 0L || skipDecayHalfLifeMs <= 0L) {
+            return safeSkips.toDouble()
+        }
+        val ageMs = (nowMs - lastSkippedAtMs).coerceAtLeast(0L)
+        val decayFactor = 0.5.pow(ageMs.toDouble() / skipDecayHalfLifeMs.toDouble())
+        return safeSkips * decayFactor
+    }
+
+    /**
+     * Computes smooth exponential recency penalty in `[0.0, maxRecencyPenalty]`.
+     */
+    internal fun computeRecencyPenalty(
+        lastPlayedAtMs: Long,
+        nowMs: Long,
+        recencyHalfLifeMs: Long,
+        maxRecencyPenalty: Double,
+    ): Double {
+        if (lastPlayedAtMs <= 0L || recencyHalfLifeMs <= 0L || maxRecencyPenalty <= 0.0) {
+            return 0.0
+        }
+        val ageMs = (nowMs - lastPlayedAtMs).coerceAtLeast(0L)
+        return maxRecencyPenalty * 0.5.pow(ageMs.toDouble() / recencyHalfLifeMs.toDouble())
+    }
+
+    internal fun computeEffectiveCooldownWindow(
+        maxCount: Int,
+        groupSize: Int,
+        configuredWindow: Int,
+        minWindow: Int,
+        dominantThreshold: Double,
+    ): Int {
+        val target = configuredWindow.coerceAtLeast(0)
+        if (target == 0 || groupSize <= 1 || maxCount <= 1) return target
+        val othersCount = (groupSize - maxCount).coerceAtLeast(0)
+        if (othersCount == 0) return 0
+        val pigeonholeMax = othersCount / (maxCount - 1)
+        val safeMin = minWindow.coerceAtLeast(0).coerceAtMost(target)
+        if (pigeonholeMax == 0) return 0
+        val cappedByCapacity = minOf(target, pigeonholeMax)
+        val share = maxCount.toDouble() / groupSize.toDouble()
+        val effectiveTarget = if (share >= dominantThreshold) {
+            minOf(cappedByCapacity, maxOf(safeMin, target - 1))
+        } else {
+            cappedByCapacity
+        }
+        return effectiveTarget.coerceIn(safeMin, target)
+    }
+
+    private fun computeMaxKeyCount(indices: List<Int>, keys: Array<String?>): Int {
+        if (indices.isEmpty()) return 0
+        val counts = HashMap<String, Int>()
+        var maxCount = 0
+        for (idx in indices) {
+            val key = keys[idx] ?: continue
+            val updated = (counts[key] ?: 0) + 1
+            counts[key] = updated
+            if (updated > maxCount) {
+                maxCount = updated
+            }
+        }
+        return maxCount
     }
 
     private class PositionedTrack(
@@ -184,6 +340,9 @@ object SmartShuffle {
         groupIndices: List<Int>,
         tracks: List<ShuffleTrack>,
         artistKeys: Array<String?>,
+        recentReshuffleTopIds: Set<Long>,
+        nowMs: Long,
+        config: SmartShuffleConfig,
         random: Random,
     ): MutableList<Int> {
         if (groupIndices.size <= 1) return groupIndices.toMutableList()
@@ -215,14 +374,37 @@ object SmartShuffle {
             val offset = random.nextDouble() // [0.0, 1.0)
             for (i in bucket.indices) {
                 val trackIndex = bucket[i]
-                val jitter = random.nextDouble(-JITTER_BOUND, JITTER_BOUND)
+                val track = tracks[trackIndex]
+                val jitter = if (config.jitterBound > 0.0) {
+                    random.nextDouble(-config.jitterBound, config.jitterBound)
+                } else {
+                    0.0
+                }
                 val basePos = (i + offset + jitter) / n
-                val skips = tracks[trackIndex].skipCount.coerceAtLeast(0)
-                val skipPenalty = (skips * SKIP_PENALTY_PER_SKIP).coerceAtMost(MAX_SKIP_PENALTY)
+                val recencyPenalty = computeRecencyPenalty(
+                    lastPlayedAtMs = track.lastPlayedAtMs,
+                    nowMs = nowMs,
+                    recencyHalfLifeMs = config.recencyHalfLifeMs,
+                    maxRecencyPenalty = config.maxRecencyPenalty,
+                )
+                val effectiveSkips = computeEffectiveSkipCount(
+                    skipCount = track.skipCount,
+                    lastSkippedAtMs = track.lastSkippedAtMs,
+                    nowMs = nowMs,
+                    skipDecayHalfLifeMs = config.skipDecayHalfLifeMs,
+                )
+                val skipPenalty = (effectiveSkips * config.skipPenaltyPerSkip)
+                    .coerceAtMost(config.maxSkipPenalty)
+                val favoriteAdjustment = if (track.isFavorite) -config.favoriteBoost else 0.0
+                val reshufflePenalty = if (track.id in recentReshuffleTopIds) {
+                    config.recentReshuffleTopPenalty
+                } else {
+                    0.0
+                }
                 positioned.add(
                     PositionedTrack(
                         index = trackIndex,
-                        position = basePos + skipPenalty,
+                        position = basePos + recencyPenalty + skipPenalty + reshufflePenalty + favoriteAdjustment,
                         tieBreaker = tieCounter++,
                     ),
                 )
@@ -250,44 +432,96 @@ object SmartShuffle {
         }
     }
 
-    private fun repairAdjacentConflicts(
+    /**
+     * Sliding-window repair pass over `group`.
+     *
+     * At each position `i`, if `group[i]` violates the artist/album cooldown window looking back at
+     * previously placed items (including `leadingHistory` before index 0), searches outward up to
+     * `maxSearchRadius` for a swap that satisfies the window cleanly. If a full-window swap isn't
+     * possible (e.g. heavy artist dominance), gracefully falls back to a reduced window so the
+     * algorithm always terminates quickly with maximal spacing.
+     */
+    private fun repairSlidingWindowConflicts(
         group: MutableList<Int>,
-        leadingTrackIndex: Int?,
+        leadingHistory: IntArray,
         artistKeys: Array<String?>,
         albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+        maxSearchRadius: Int,
+        maxIterations: Int,
     ) {
         val n = group.size
-        if (n <= 1) return
+        if (n <= 1 || (artistWindow <= 0 && albumWindow <= 0) || maxIterations <= 0) return
 
-        // Handle boundary between leadingTrackIndex (current track or previous group's tail) and group[0].
-        if (leadingTrackIndex != null && hasConflict(leadingTrackIndex, group[0], artistKeys, albumKeys)) {
+        var iterations = 0
+        var remainingConflicts = 0
+        for (i in 0 until n) {
+            if (iterations >= maxIterations) break
+            val curr = group[i]
+            if (!hasWindowConflictBefore(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    position = i,
+                    candidateIndex = curr,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+            ) {
+                continue
+            }
+
+            iterations++
             val swapIdx = findBestSwapIndex(
                 group = group,
-                targetIndex = 0,
-                prevTrackIndex = leadingTrackIndex,
-                leadingTrackIndex = leadingTrackIndex,
+                leadingHistory = leadingHistory,
+                targetIndex = i,
                 artistKeys = artistKeys,
                 albumKeys = albumKeys,
+                artistWindow = artistWindow,
+                albumWindow = albumWindow,
+                maxSearchRadius = maxSearchRadius,
             )
             if (swapIdx != -1) {
-                val tmp = group[0]
-                group[0] = group[swapIdx]
+                val tmp = group[i]
+                group[i] = group[swapIdx]
                 group[swapIdx] = tmp
+            } else {
+                remainingConflicts++
             }
         }
 
-        // Single forward repair pass over consecutive pairs inside the same group.
-        for (i in 1 until n) {
-            val prev = group[i - 1]
-            val curr = group[i]
-            if (hasConflict(prev, curr, artistKeys, albumKeys)) {
-                val swapIdx = findBestSwapIndex(
+        // Bounded second reverse pass resolves tail deadlocks where the earlier twin had more swap room.
+        if (remainingConflicts > 0 || hasAnyWindowConflict(group, leadingHistory, artistKeys, albumKeys, artistWindow, albumWindow)) {
+            for (i in n - 1 downTo 0) {
+                if (iterations >= maxIterations) break
+                val curr = group[i]
+                if (!hasWindowConflictBefore(
+                        group = group,
+                        leadingHistory = leadingHistory,
+                        position = i,
+                        candidateIndex = curr,
+                        artistKeys = artistKeys,
+                        albumKeys = albumKeys,
+                        artistWindow = artistWindow,
+                        albumWindow = albumWindow,
+                    )
+                ) {
+                    continue
+                }
+
+                iterations++
+                val swapIdx = findStrictCleanSwapIndex(
                     group = group,
+                    leadingHistory = leadingHistory,
                     targetIndex = i,
-                    prevTrackIndex = prev,
-                    leadingTrackIndex = leadingTrackIndex,
                     artistKeys = artistKeys,
                     albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                    maxSearchRadius = maxSearchRadius,
                 )
                 if (swapIdx != -1) {
                     val tmp = group[i]
@@ -298,84 +532,493 @@ object SmartShuffle {
         }
     }
 
-    private fun findBestSwapIndex(
+    private fun hasAnyWindowConflict(
         group: List<Int>,
-        targetIndex: Int,
-        prevTrackIndex: Int,
-        leadingTrackIndex: Int?,
+        leadingHistory: IntArray,
         artistKeys: Array<String?>,
         albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+    ): Boolean {
+        for (i in group.indices) {
+            if (hasWindowConflictBefore(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    position = i,
+                    candidateIndex = group[i],
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findStrictCleanSwapIndex(
+        group: List<Int>,
+        leadingHistory: IntArray,
+        targetIndex: Int,
+        artistKeys: Array<String?>,
+        albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+        maxSearchRadius: Int,
     ): Int {
         val n = group.size
         val curr = group[targetIndex]
-        val next = if (targetIndex + 1 < n) group[targetIndex + 1] else null
-        var forwardFallbackIndex = -1
-        val maxDistance = maxOf(n - 1 - targetIndex, targetIndex - 2).coerceAtLeast(0)
-
-        // Scan outward by distance for the nearest suitable track inside the same group.
-        for (dist in 1..maxDistance) {
+        val maxPossibleDist = maxOf(n - 1 - targetIndex, targetIndex).coerceAtMost(maxSearchRadius.coerceAtLeast(1))
+        for (dist in 1..maxPossibleDist) {
             val forward = targetIndex + dist
             if (forward < n) {
                 val candidate = group[forward]
-                if (!hasConflict(prevTrackIndex, candidate, artistKeys, albumKeys)) {
-                    if (forwardFallbackIndex == -1) {
-                        forwardFallbackIndex = forward
-                    }
-                    val okAtTargetNext = (forward == targetIndex + 1) ||
-                        next == null ||
-                        !hasConflict(candidate, next, artistKeys, albumKeys)
-                    val okAtCandidatePrev = (forward == targetIndex + 1) ||
-                        !hasConflict(group[forward - 1], curr, artistKeys, albumKeys)
-                    val okAtCandidateNext = (forward + 1 >= n) ||
-                        !hasConflict(curr, group[forward + 1], artistKeys, albumKeys)
+                val okTarget = !hasWindowConflictAroundAfterSwap(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    swapPos = targetIndex,
+                    replacedPos = forward,
+                    incomingAtSwap = candidate,
+                    incomingAtReplaced = curr,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                val okSwap = okTarget && !hasWindowConflictAroundAfterSwap(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    swapPos = forward,
+                    replacedPos = targetIndex,
+                    incomingAtSwap = curr,
+                    incomingAtReplaced = candidate,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                if (okSwap) return forward
+            }
 
-                    if (okAtTargetNext && okAtCandidatePrev && okAtCandidateNext) {
+            val backward = targetIndex - dist
+            if (backward >= 0) {
+                val candidate = group[backward]
+                val okTarget = !hasWindowConflictAroundAfterSwap(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    swapPos = targetIndex,
+                    replacedPos = backward,
+                    incomingAtSwap = candidate,
+                    incomingAtReplaced = curr,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                val okSwap = okTarget && !hasWindowConflictAroundAfterSwap(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    swapPos = backward,
+                    replacedPos = targetIndex,
+                    incomingAtSwap = curr,
+                    incomingAtReplaced = candidate,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                if (okSwap) return backward
+            }
+        }
+        return -1
+    }
+
+    private fun findBestSwapIndex(
+        group: List<Int>,
+        leadingHistory: IntArray,
+        targetIndex: Int,
+        artistKeys: Array<String?>,
+        albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+        maxSearchRadius: Int,
+    ): Int {
+        val n = group.size
+        val curr = group[targetIndex]
+        val maxWindow = maxOf(artistWindow, albumWindow)
+        val radius = maxSearchRadius.coerceAtLeast(1)
+
+        // Track best fallback candidates in decreasing preference order:
+        // 1. Exact full-window clean swap (both targetIndex and swapIdx satisfied) -> return immediately.
+        // 2. Forward candidate clean within full window at targetIndex (may be repaired later at swapIdx).
+        // 3. Forward candidate clean with degraded window (strictly better spacing than current).
+        var cleanForwardFallback = -1
+        var relaxedForwardFallback = -1
+        var bestRelaxedScore = Int.MIN_VALUE
+
+        val maxPossibleDist = maxOf(n - 1 - targetIndex, targetIndex).coerceAtMost(radius)
+        val currentArtistDist = nearestConflictDistanceBefore(
+            group = group,
+            leadingHistory = leadingHistory,
+            position = targetIndex,
+            candidateIndex = curr,
+            keys = artistKeys,
+            window = artistWindow,
+        )
+        val currentAlbumDist = nearestConflictDistanceBefore(
+            group = group,
+            leadingHistory = leadingHistory,
+            position = targetIndex,
+            candidateIndex = curr,
+            keys = albumKeys,
+            window = albumWindow,
+        )
+
+        for (dist in 1..maxPossibleDist) {
+            val forward = targetIndex + dist
+            if (forward < n) {
+                val candidate = group[forward]
+                val targetClean = !hasWindowConflictBefore(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    position = targetIndex,
+                    candidateIndex = candidate,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                if (targetClean) {
+                    if (cleanForwardFallback == -1) {
+                        cleanForwardFallback = forward
+                    }
+                    val okWithFutureAtTarget = !hasWindowConflictInForwardSlice(
+                        group = group,
+                        startExclusive = targetIndex,
+                        endExclusive = (targetIndex + maxWindow + 1).coerceAtMost(n),
+                        skipIndex = forward,
+                        candidateIndex = candidate,
+                        artistKeys = artistKeys,
+                        albumKeys = albumKeys,
+                        artistWindow = artistWindow,
+                        albumWindow = albumWindow,
+                    )
+                    val okAtSwapPos = !hasWindowConflictAroundAfterSwap(
+                        group = group,
+                        leadingHistory = leadingHistory,
+                        swapPos = forward,
+                        replacedPos = targetIndex,
+                        incomingAtSwap = curr,
+                        incomingAtReplaced = candidate,
+                        artistKeys = artistKeys,
+                        albumKeys = albumKeys,
+                        artistWindow = artistWindow,
+                        albumWindow = albumWindow,
+                    )
+                    if (okWithFutureAtTarget && okAtSwapPos) {
                         return forward
+                    }
+                } else if (dist >= 1) {
+                    val candArtistDist = nearestConflictDistanceBefore(
+                        group = group,
+                        leadingHistory = leadingHistory,
+                        position = targetIndex,
+                        candidateIndex = candidate,
+                        keys = artistKeys,
+                        window = artistWindow,
+                    )
+                    val candAlbumDist = nearestConflictDistanceBefore(
+                        group = group,
+                        leadingHistory = leadingHistory,
+                        position = targetIndex,
+                        candidateIndex = candidate,
+                        keys = albumKeys,
+                        window = albumWindow,
+                    )
+                    // Strongly prioritize artist spacing over album spacing when degrading.
+                    val score = candArtistDist * 10 + candAlbumDist
+                    val currScore = currentArtistDist * 10 + currentAlbumDist
+                    if (score > currScore && score > bestRelaxedScore) {
+                        bestRelaxedScore = score
+                        relaxedForwardFallback = forward
                     }
                 }
             }
 
-            // Skip targetIndex - 1 because swapping adjacent elements doesn't separate them.
+            // Backward swaps only make sense outside immediate distance 1 and when both positions stay clean.
             val backward = targetIndex - dist
             if (dist >= 2 && backward >= 0) {
                 val candidate = group[backward]
-                val okAtTargetPrev = !hasConflict(prevTrackIndex, candidate, artistKeys, albumKeys)
-                val okAtTargetNext = next == null ||
-                    !hasConflict(candidate, next, artistKeys, albumKeys)
-                val jPrev = if (backward > 0) group[backward - 1] else leadingTrackIndex
-                val okAtCandidatePrev = jPrev == null ||
-                    !hasConflict(jPrev, curr, artistKeys, albumKeys)
-                val okAtCandidateNext = !hasConflict(curr, group[backward + 1], artistKeys, albumKeys)
-
-                if (okAtTargetPrev && okAtTargetNext && okAtCandidatePrev && okAtCandidateNext) {
+                val targetClean = !hasWindowConflictBefore(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    position = targetIndex,
+                    candidateIndex = candidate,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                    overrideIndex = backward,
+                    overrideValue = curr,
+                )
+                if (!targetClean) continue
+                val okAtBackward = !hasWindowConflictAroundAfterSwap(
+                    group = group,
+                    leadingHistory = leadingHistory,
+                    swapPos = backward,
+                    replacedPos = targetIndex,
+                    incomingAtSwap = curr,
+                    incomingAtReplaced = candidate,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                if (okAtBackward) {
                     return backward
                 }
             }
         }
 
-        return forwardFallbackIndex
+        return if (cleanForwardFallback != -1) cleanForwardFallback else relaxedForwardFallback
     }
 
     private fun findCycleStartSwap(
         result: IntArray,
-        searchStart: Int,
-        searchEndExclusive: Int,
         tracks: List<ShuffleTrack>,
-        bannedId: Long,
+        bannedLastTrackId: Long?,
+        bannedTailIdSet: Set<Long>,
+        previousTailIndices: List<Int>,
         artistKeys: Array<String?>,
         albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+        maxSearchRadius: Int,
     ): Int {
-        val afterFirst = if (result.size > 1) result[1] else null
-        var fallback = -1
-        for (i in searchStart until searchEndExclusive) {
+        val n = result.size
+        if (n <= 1) return -1
+        val scanEnd = (1 + maxSearchRadius.coerceAtLeast(1)).coerceAtMost(n)
+        val firstReplaced = result[0]
+
+        // Prefer a candidate satisfying all ID, artist/album tail, and local sliding-window checks.
+        var metadataCleanFallback = -1
+        var lastIdSafeFallback = -1
+        for (i in 1 until scanEnd) {
             val candidate = result[i]
-            if (tracks[candidate].id == bannedId) continue
-            if (fallback == -1) fallback = i
-            if (afterFirst == null || !hasConflict(candidate, afterFirst, artistKeys, albumKeys)) {
-                return i
+            val candidateId = tracks[candidate].id
+            if (bannedLastTrackId != null && candidateId == bannedLastTrackId) continue
+            if (lastIdSafeFallback == -1) lastIdSafeFallback = i
+
+            val tailIdOk = candidateId !in bannedTailIdSet
+            val tailMetaOk = previousTailIndices.none { tailIdx ->
+                hasConflict(tailIdx, candidate, artistKeys, albumKeys)
+            }
+            if (tailIdOk && tailMetaOk) {
+                if (metadataCleanFallback == -1) metadataCleanFallback = i
+                val forwardOk = !hasWindowConflictInArrayAfterSwap(
+                    result = result,
+                    pos = 0,
+                    incoming = candidate,
+                    swappedPos = i,
+                    swappedIncoming = firstReplaced,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                val destOk = !hasWindowConflictInArrayAfterSwap(
+                    result = result,
+                    pos = i,
+                    incoming = firstReplaced,
+                    swappedPos = 0,
+                    swappedIncoming = candidate,
+                    artistKeys = artistKeys,
+                    albumKeys = albumKeys,
+                    artistWindow = artistWindow,
+                    albumWindow = albumWindow,
+                )
+                if (forwardOk && destOk) {
+                    return i
+                }
             }
         }
-        return fallback
+
+        // If nothing in the bounded radius satisfied tail metadata, scan remainder only for a clean start.
+        if (metadataCleanFallback == -1 && scanEnd < n) {
+            for (i in scanEnd until n) {
+                val candidate = result[i]
+                val candidateId = tracks[candidate].id
+                if (bannedLastTrackId != null && candidateId == bannedLastTrackId) continue
+                if (lastIdSafeFallback == -1) lastIdSafeFallback = i
+                val tailIdOk = candidateId !in bannedTailIdSet
+                val tailMetaOk = previousTailIndices.none { tailIdx ->
+                    hasConflict(tailIdx, candidate, artistKeys, albumKeys)
+                }
+                if (tailIdOk && tailMetaOk) {
+                    return i
+                }
+            }
+        }
+
+        return if (metadataCleanFallback != -1) metadataCleanFallback else lastIdSafeFallback
+    }
+
+    private fun elementBefore(
+        group: List<Int>,
+        leadingHistory: IntArray,
+        virtualIndex: Int,
+        overrideIndex: Int = -1,
+        overrideValue: Int = -1,
+    ): Int? {
+        if (virtualIndex >= 0) {
+            return if (virtualIndex == overrideIndex) overrideValue else group[virtualIndex]
+        }
+        val historyIndex = leadingHistory.size + virtualIndex
+        return if (historyIndex in leadingHistory.indices) leadingHistory[historyIndex] else null
+    }
+
+    private fun hasWindowConflictBefore(
+        group: List<Int>,
+        leadingHistory: IntArray,
+        position: Int,
+        candidateIndex: Int,
+        artistKeys: Array<String?>,
+        albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+        overrideIndex: Int = -1,
+        overrideValue: Int = -1,
+    ): Boolean {
+        val candArtist = artistKeys[candidateIndex]
+        if (candArtist != null && artistWindow > 0) {
+            for (dist in 1..artistWindow) {
+                val prev = elementBefore(group, leadingHistory, position - dist, overrideIndex, overrideValue) ?: break
+                if (artistKeys[prev] == candArtist) return true
+            }
+        }
+        val candAlbum = albumKeys[candidateIndex]
+        if (candAlbum != null && albumWindow > 0) {
+            for (dist in 1..albumWindow) {
+                val prev = elementBefore(group, leadingHistory, position - dist, overrideIndex, overrideValue) ?: break
+                if (albumKeys[prev] == candAlbum) return true
+            }
+        }
+        return false
+    }
+
+    private fun nearestConflictDistanceBefore(
+        group: List<Int>,
+        leadingHistory: IntArray,
+        position: Int,
+        candidateIndex: Int,
+        keys: Array<String?>,
+        window: Int,
+    ): Int {
+        val candKey = keys[candidateIndex]
+        if (candKey == null || window <= 0) return window + 1
+        for (dist in 1..window) {
+            val prev = elementBefore(group, leadingHistory, position - dist) ?: break
+            if (keys[prev] == candKey) return dist
+        }
+        return window + 1
+    }
+
+    private fun hasWindowConflictInForwardSlice(
+        group: List<Int>,
+        startExclusive: Int,
+        endExclusive: Int,
+        skipIndex: Int,
+        candidateIndex: Int,
+        artistKeys: Array<String?>,
+        albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+    ): Boolean {
+        val candArtist = artistKeys[candidateIndex]
+        val candAlbum = albumKeys[candidateIndex]
+        if (candArtist == null && candAlbum == null) return false
+        for (idx in (startExclusive + 1) until endExclusive) {
+            if (idx == skipIndex) continue
+            val dist = idx - startExclusive
+            val other = group[idx]
+            if (candArtist != null && dist <= artistWindow && artistKeys[other] == candArtist) return true
+            if (candAlbum != null && dist <= albumWindow && albumKeys[other] == candAlbum) return true
+        }
+        return false
+    }
+
+    private fun hasWindowConflictAroundAfterSwap(
+        group: List<Int>,
+        leadingHistory: IntArray,
+        swapPos: Int,
+        replacedPos: Int,
+        incomingAtSwap: Int,
+        incomingAtReplaced: Int,
+        artistKeys: Array<String?>,
+        albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+    ): Boolean {
+        val candArtist = artistKeys[incomingAtSwap]
+        val candAlbum = albumKeys[incomingAtSwap]
+        if (candArtist == null && candAlbum == null) return false
+        val n = group.size
+        val maxWindow = maxOf(artistWindow, albumWindow)
+        for (dist in 1..maxWindow) {
+            val prev = elementBefore(
+                group = group,
+                leadingHistory = leadingHistory,
+                virtualIndex = swapPos - dist,
+                overrideIndex = replacedPos,
+                overrideValue = incomingAtReplaced,
+            )
+            if (prev != null) {
+                if (candArtist != null && dist <= artistWindow && artistKeys[prev] == candArtist) return true
+                if (candAlbum != null && dist <= albumWindow && albumKeys[prev] == candAlbum) return true
+            }
+            val nextIdx = swapPos + dist
+            if (nextIdx < n) {
+                val next = if (nextIdx == replacedPos) incomingAtReplaced else group[nextIdx]
+                if (candArtist != null && dist <= artistWindow && artistKeys[next] == candArtist) return true
+                if (candAlbum != null && dist <= albumWindow && albumKeys[next] == candAlbum) return true
+            }
+        }
+        return false
+    }
+
+    private fun hasWindowConflictInArrayAfterSwap(
+        result: IntArray,
+        pos: Int,
+        incoming: Int,
+        swappedPos: Int,
+        swappedIncoming: Int,
+        artistKeys: Array<String?>,
+        albumKeys: Array<String?>,
+        artistWindow: Int,
+        albumWindow: Int,
+    ): Boolean {
+        val candArtist = artistKeys[incoming]
+        val candAlbum = albumKeys[incoming]
+        if (candArtist == null && candAlbum == null) return false
+        val n = result.size
+        val maxWindow = maxOf(artistWindow, albumWindow)
+        for (dist in 1..maxWindow) {
+            val prevIdx = pos - dist
+            if (prevIdx >= 0) {
+                val prev = if (prevIdx == swappedPos) swappedIncoming else result[prevIdx]
+                if (candArtist != null && dist <= artistWindow && artistKeys[prev] == candArtist) return true
+                if (candAlbum != null && dist <= albumWindow && albumKeys[prev] == candAlbum) return true
+            }
+            val nextIdx = pos + dist
+            if (nextIdx < n) {
+                val next = if (nextIdx == swappedPos) swappedIncoming else result[nextIdx]
+                if (candArtist != null && dist <= artistWindow && artistKeys[next] == candArtist) return true
+                if (candAlbum != null && dist <= albumWindow && albumKeys[next] == candAlbum) return true
+            }
+        }
+        return false
     }
 
     internal fun hasConflict(

@@ -85,6 +85,7 @@ data class TrackShuffleStats(
     val id: Long,
     val lastPlayedAtMs: Long = 0L,
     val skipCount: Int = 0,
+    val isFavorite: Boolean = false,
 )
 
 /**

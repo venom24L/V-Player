@@ -3,7 +3,9 @@ package com.vplayer.feature.player
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -48,12 +52,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -62,10 +62,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -194,6 +200,8 @@ fun QueueScreen(
     var showRepeatCounter by remember { mutableStateOf(false) }
     var pendingUndo by remember { mutableStateOf<QueueUndoEntry?>(null) }
     var restoredTrackEpochs by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+    var recenterRequestVersion by remember { mutableStateOf(0) }
+    var suppressAutoScrollAfterRemoval by remember { mutableStateOf(false) }
     LaunchedEffect(pendingUndo) {
         if (pendingUndo != null) {
             delay(QUEUE_UNDO_TIMEOUT_MS)
@@ -239,7 +247,11 @@ fun QueueScreen(
     val latestIsShuffleEnabled by rememberUpdatedState(isShuffleEnabled)
     val latestOnRestoreItem by rememberUpdatedState(onRestoreItem)
     val swipeRemoveLabel = stringResource(DsR.string.queue_swipe_remove_label)
+    val latestCurrentTrackId by rememberUpdatedState(currentTrack?.id)
     val triggerRemove: (MediaTrack, Int, Int) -> Unit = { track, realIndex, displayIndex ->
+        if (track.id == latestCurrentTrackId) {
+            suppressAutoScrollAfterRemoval = true
+        }
         if (latestOnRestoreItem != null) {
             pendingUndo = QueueUndoEntry(
                 track = track,
@@ -329,26 +341,48 @@ fun QueueScreen(
                         initialFirstVisibleItemIndex = initialCenter.first,
                         initialFirstVisibleItemScrollOffset = initialCenter.second,
                     )
-                    var lastFollowedKey by remember { mutableStateOf<String?>(null) }
-                    LaunchedEffect(currentRealIndex, activeDisplayIndex, currentTrack?.id) {
+                    var lastFollowedTrackId by remember { mutableStateOf<Long?>(null) }
+                    var lastFollowedShuffleEnabled by remember { mutableStateOf<Boolean?>(null) }
+                    var lastHandledRecenterVersion by remember { mutableStateOf(0) }
+                    LaunchedEffect(currentTrack?.id, isShuffleEnabled, recenterRequestVersion) {
                         val activeId = currentTrack?.id ?: return@LaunchedEffect
                         if (activeDisplayIndex < 0) return@LaunchedEffect
-                        val followKey = "${activeId}#${currentRealIndex}"
-                        if (lastFollowedKey == followKey) return@LaunchedEffect
+                        val explicitRecenter = recenterRequestVersion != lastHandledRecenterVersion
+                        val modeChanged = lastFollowedShuffleEnabled != null &&
+                            lastFollowedShuffleEnabled != isShuffleEnabled
+                        val trackChanged = lastFollowedTrackId != activeId
+                        val isInitialFollow = lastFollowedTrackId == null
+
+                        lastHandledRecenterVersion = recenterRequestVersion
+                        lastFollowedShuffleEnabled = isShuffleEnabled
+                        lastFollowedTrackId = activeId
+
+                        if (suppressAutoScrollAfterRemoval && !explicitRecenter && !modeChanged) {
+                            suppressAutoScrollAfterRemoval = false
+                            return@LaunchedEffect
+                        }
+                        suppressAutoScrollAfterRemoval = false
+
+                        if (!explicitRecenter && !modeChanged && !trackChanged) {
+                            return@LaunchedEffect
+                        }
+
                         val target = QueueOrderOperations.computeCenteredScrollPosition(
                             activeDisplayIndex = activeDisplayIndex,
                             viewportHeightPx = viewportHeightPx,
                             itemHeightPx = rowHeightEstimatePx,
                             extraHeightBeforeActivePx = if (playedCount > 0) playedHeaderHeightPx else 0,
                         )
-                        if (!listState.isScrollInProgress && draggingIndex == null) {
-                            if (animationsEnabled && lastFollowedKey != null) {
+                        if (draggingIndex == null && (explicitRecenter || modeChanged || !listState.isScrollInProgress)) {
+                            // Jump straight to the playing song on initial open, Sequential/Shuffle switch,
+                            // or explicit mode button tap so the list focuses immediately instead of scrolling
+                            // from the top across long queues.
+                            if (animationsEnabled && trackChanged && !isInitialFollow && !modeChanged && !explicitRecenter) {
                                 listState.animateScrollToItem(target.first, target.second)
                             } else {
                                 listState.scrollToItem(target.first, target.second)
                             }
                         }
-                        lastFollowedKey = followKey
                     }
 
                     val applyDragSwapIfNeeded: () -> Unit = {
@@ -495,124 +529,108 @@ fun QueueScreen(
 
                                 val latestTrack by rememberUpdatedState(track)
                                 val latestRealIndex by rememberUpdatedState(realIndex)
+                                val latestDragging by rememberUpdatedState(draggingIndex != null)
                                 var rowWidthPx by remember(entryKey) { mutableFloatStateOf(0f) }
                                 val latestRowWidthPx by rememberUpdatedState(rowWidthPx)
                                 var swipeRemoveDispatched by remember(entryKey) { mutableStateOf(false) }
-                                val dismissStateRef = remember(entryKey) { arrayOfNulls<SwipeToDismissBoxState>(1) }
-                                val dismissState = rememberSwipeToDismissBoxState(
-                                    initialValue = SwipeToDismissBoxValue.Settled,
-                                    positionalThreshold = { totalDistance -> totalDistance * 0.50f },
-                                    confirmValueChange = { targetValue ->
-                                        if (targetValue == SwipeToDismissBoxValue.StartToEnd ||
-                                            targetValue == SwipeToDismissBoxValue.EndToStart
-                                        ) {
-                                            val state = dismissStateRef[0]
-                                            val offsetAbs = state?.let {
-                                                runCatching { kotlin.math.abs(it.requireOffset()) }.getOrDefault(0f)
-                                            } ?: 0f
-                                            val thresholdPx = latestRowWidthPx * 0.50f
-                                            val exceededHalfWidth = latestRowWidthPx > 0f && offsetAbs > thresholdPx
-                                            if (draggingIndex != null || !exceededHalfWidth) {
-                                                false
-                                            } else {
-                                                if (!swipeRemoveDispatched) {
-                                                    swipeRemoveDispatched = true
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    latestTriggerRemove(latestTrack, latestRealIndex, latestIndex)
-                                                }
-                                                true
-                                            }
-                                        } else {
-                                            true
-                                        }
-                                    },
-                                )
-                                dismissStateRef[0] = dismissState
+                                val swipeOffsetX = remember(entryKey) { Animatable(0f) }
+                                val swipeScope = rememberCoroutineScope()
+                                val currentOffsetPx = swipeOffsetX.value
+                                val isRowSwiping = abs(currentOffsetPx) > 1f
+                                val revealingLeftSide = currentOffsetPx > 0f
 
-                                SwipeToDismissBox(
-                                    state = dismissState,
-                                    enableDismissFromStartToEnd = true,
-                                    enableDismissFromEndToStart = true,
-                                    gesturesEnabled = draggingIndex == null,
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onSizeChanged { rowWidthPx = it.width.toFloat() }
                                         .zIndex(if (isDragging) 1f else 0f)
-                                        .testTag("queue_swipe_$index"),
-                                    backgroundContent = {
-                                        val direction = dismissState.dismissDirection
-                                        val swipeOffsetPx = runCatching {
-                                            kotlin.math.abs(dismissState.requireOffset())
-                                        }.getOrDefault(0f)
-                                        val isDismissing = swipeOffsetPx > 1f && (
-                                            direction == SwipeToDismissBoxValue.StartToEnd ||
-                                                direction == SwipeToDismissBoxValue.EndToStart
-                                        )
-                                        val bgColor by animateColorAsState(
-                                            targetValue = if (isDismissing) {
-                                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
-                                            label = "queue_swipe_bg",
-                                        )
-                                        val alignment = if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                                            Alignment.CenterStart
-                                        } else {
-                                            Alignment.CenterEnd
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(bgColor)
-                                                .padding(horizontal = 20.dp),
-                                            contentAlignment = alignment,
-                                        ) {
-                                            if (isDismissing) {
-                                                Row(
-                                                    modifier = Modifier.testTag("queue_swipe_bg_$index"),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                                                        Icon(
-                                                            painter = painterResource(VPlayerUiIcons.RemoveCircle),
-                                                            contentDescription = swipeRemoveLabel,
-                                                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                            modifier = Modifier.size(20.dp),
-                                                        )
-                                                        Text(
-                                                            text = swipeRemoveLabel,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                                        )
-                                                    } else {
-                                                        Text(
-                                                            text = swipeRemoveLabel,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                                        )
-                                                        Icon(
-                                                            painter = painterResource(VPlayerUiIcons.RemoveCircle),
-                                                            contentDescription = swipeRemoveLabel,
-                                                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                            modifier = Modifier.size(20.dp),
-                                                        )
+                                        .pointerInput(entryKey) {
+                                            var dragOffsetPx = 0f
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    if (!latestDragging && !swipeRemoveDispatched) {
+                                                        dragOffsetPx = swipeOffsetX.value
+                                                        swipeScope.launch { swipeOffsetX.stop() }
                                                     }
-                                                }
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    if (latestDragging || swipeRemoveDispatched) return@detectHorizontalDragGestures
+                                                    val maxOffset = latestRowWidthPx.takeIf { it > 0f } ?: return@detectHorizontalDragGestures
+                                                    change.consume()
+                                                    dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(-maxOffset, maxOffset)
+                                                    val target = dragOffsetPx
+                                                    swipeScope.launch { swipeOffsetX.snapTo(target) }
+                                                },
+                                                onDragEnd = {
+                                                    if (latestDragging || swipeRemoveDispatched) {
+                                                        swipeScope.launch { swipeOffsetX.animateTo(0f, spring()) }
+                                                        return@detectHorizontalDragGestures
+                                                    }
+                                                    val width = latestRowWidthPx
+                                                    val finalOffsetAbs = abs(dragOffsetPx)
+                                                    // Only delete when released at >= 50% of the row width.
+                                                    // Swiping to the end and dragging back before releasing NEVER deletes.
+                                                    if (width > 0f && finalOffsetAbs >= width * 0.50f) {
+                                                        swipeRemoveDispatched = true
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        latestTriggerRemove(latestTrack, latestRealIndex, latestIndex)
+                                                    } else {
+                                                        swipeScope.launch { swipeOffsetX.animateTo(0f, spring()) }
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    dragOffsetPx = 0f
+                                                    swipeScope.launch { swipeOffsetX.animateTo(0f, spring()) }
+                                                },
+                                            )
+                                        }
+                                        .testTag("queue_swipe_$index"),
+                                ) {
+                                    // Swipe-to-remove background revealed behind the dragged row.
+                                    val bgColor by animateColorAsState(
+                                        targetValue = if (isRowSwiping) {
+                                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+                                        label = "queue_swipe_bg",
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(bgColor)
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = if (revealingLeftSide) {
+                                            AbsoluteAlignment.CenterLeft
+                                        } else {
+                                            AbsoluteAlignment.CenterRight
+                                        },
+                                    ) {
+                                        if (isRowSwiping) {
+                                            Row(
+                                                modifier = Modifier.testTag("queue_swipe_bg_$index"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(VPlayerUiIcons.RemoveCircle),
+                                                    contentDescription = swipeRemoveLabel,
+                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = swipeRemoveLabel,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                )
                                             }
                                         }
-                                    },
-                                ) {
-                                val rowSwipeOffsetPx = runCatching {
-                                    kotlin.math.abs(dismissState.requireOffset())
-                                }.getOrDefault(0f)
-                                val isRowSwiping = rowSwipeOffsetPx > 1f &&
-                                    dismissState.dismissDirection != SwipeToDismissBoxValue.Settled
+                                    }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
                                         .graphicsLayer {
                                             translationY = if (isDragging) dragOffsetY else 0f
                                             alpha = if (isDragging) 0.92f else 1f
@@ -890,10 +908,14 @@ fun QueueScreen(
                 onRepeatClick = { showRepeatCounter = !showRepeatCounter },
                 onSequentialClick = {
                     pendingUndo = null
+                    suppressAutoScrollAfterRemoval = false
+                    recenterRequestVersion += 1
                     onSetShuffleEnabled(false)
                 },
                 onShuffleClick = {
                     pendingUndo = null
+                    suppressAutoScrollAfterRemoval = false
+                    recenterRequestVersion += 1
                     onReshuffle()
                 },
             )

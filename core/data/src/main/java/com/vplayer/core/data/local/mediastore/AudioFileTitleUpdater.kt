@@ -16,6 +16,7 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -139,6 +140,7 @@ class AudioFileTitleUpdater @Inject constructor(
         val backupFile = File(backupDir, "bak_${track.id}_$uid$tempSuffix")
 
         var preparedForReplacement = false
+        var renameCommitted = false
         var postWriteVerified = false
         var renamedUri: Uri? = null
         var attemptedFileName = currentFileName
@@ -329,13 +331,16 @@ class AudioFileTitleUpdater @Inject constructor(
                     renamedUri = maybeMoved
                     maybeMoved
                 } else {
+                    renameCommitted = true
                     val resolvedAfterRename = resolvePostRenameMediaStoreUri(
                         oldUri = sourceUri,
                         volumeName = savedVolumeName,
                         snapshot = snapshot,
                         targetDisplayName = uniqueFileName,
                         mimeType = track.mimeType,
-                        workingFileForInsertFallback = workingFile,
+                        // NEVER call MediaStore.insert when update() returned true — Android already
+                        // renamed the file on disk, so inserting would create a duplicate/corrupted copy.
+                        workingFileForInsertFallback = null,
                         targetTitle = cleanTitle,
                     )
                     if (resolvedAfterRename == null) {
@@ -354,6 +359,8 @@ class AudioFileTitleUpdater @Inject constructor(
                             savedVolumeName = savedVolumeName,
                             mimeType = track.mimeType,
                             fallbackOriginalUri = sourceUri,
+                            // update() already renamed the file on disk: never insert a duplicate copy.
+                            allowInsertFallback = false,
                         )
                         onRollbackAfterPrepare()
                         return@withContext AudioFileUpdateResult.Failure(
@@ -393,6 +400,8 @@ class AudioFileTitleUpdater @Inject constructor(
                     savedVolumeName = savedVolumeName,
                     mimeType = track.mimeType,
                     fallbackOriginalUri = sourceUri,
+                    // File already exists at finalUri (or was renamed by MediaStore); never insert a duplicate copy.
+                    allowInsertFallback = false,
                 )
                 onRollbackAfterPrepare()
                 return@withContext AudioFileUpdateResult.Failure(
@@ -440,6 +449,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     savedVolumeName = savedVolumeName,
                     mimeType = track.mimeType,
                     fallbackOriginalUri = sourceUri,
+                    allowInsertFallback = !renameCommitted,
                 )
                 onRollbackAfterPrepare()
             }
@@ -462,6 +472,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     savedVolumeName = savedVolumeName,
                     mimeType = track.mimeType,
                     fallbackOriginalUri = sourceUri,
+                    allowInsertFallback = !renameCommitted,
                 )
                 onRollbackAfterPrepare()
             }
@@ -508,36 +519,42 @@ class AudioFileTitleUpdater @Inject constructor(
         workingFileForInsertFallback: File?,
         targetTitle: String,
     ): Uri? {
-        // 1. Check old URI first (only trust if it opens and matches the renamed name, or if name didn't change).
-        if (isUriReadable(oldUri)) {
-            val checkSnap = queryTrackFileSnapshotOrNull(oldUri)
-            if (checkSnap == null ||
-                checkSnap.displayName.isBlank() ||
-                checkSnap.displayName.equals(targetDisplayName, ignoreCase = true)
-            ) {
-                return oldUri
-            }
-            AppErrorLog.info(
-                tag = TAG,
-                message = "Old URI $oldUri still readable with name='${checkSnap.displayName}' != '$targetDisplayName'; querying folder",
-            )
-        } else {
-            AppErrorLog.warn(
-                tag = TAG,
-                message = "Old URI $oldUri vanished/unreadable after rename to '$targetDisplayName'; resolving via RELATIVE_PATH + DISPLAY_NAME",
-            )
-        }
+        // 1 & 2. Poll briefly for MediaProvider to commit/index the renamed row (including pending rows).
+        for (delayMs in POST_RENAME_RETRY_DELAYS_MS) {
+            if (delayMs > 0L) delay(delayMs)
 
-        // 2. Query MediaStore by RELATIVE_PATH + DISPLAY_NAME (or legacy DATA).
-        val queried = queryMediaStoreUriByFolderAndName(
-            volumeName = volumeName,
-            relativePath = snapshot.relativePath,
-            folderColumnValue = snapshot.folderColumnValue,
-            displayName = targetDisplayName,
-        )
-        if (queried != null && isUriReadable(queried)) {
-            AppErrorLog.info(tag = TAG, message = "Resolved renamed file via MediaStore query: $queried")
-            return queried
+            if (isUriReadable(oldUri)) {
+                val checkSnap = queryTrackFileSnapshotOrNull(oldUri)
+                if (checkSnap == null ||
+                    checkSnap.displayName.isBlank() ||
+                    checkSnap.displayName.equals(targetDisplayName, ignoreCase = true)
+                ) {
+                    return oldUri
+                }
+                if (delayMs == 0L) {
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Old URI $oldUri still readable with name='${checkSnap.displayName}' != '$targetDisplayName'; querying folder",
+                    )
+                }
+            } else if (delayMs == 0L) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "Old URI $oldUri vanished/unreadable after rename to '$targetDisplayName'; resolving via RELATIVE_PATH + DISPLAY_NAME",
+                )
+            }
+
+            val queried = queryMediaStoreUriByFolderAndName(
+                volumeName = volumeName,
+                relativePath = snapshot.relativePath,
+                folderColumnValue = snapshot.folderColumnValue,
+                displayName = targetDisplayName,
+                includePending = true,
+            )
+            if (queried != null && isUriReadable(queried)) {
+                AppErrorLog.info(tag = TAG, message = "Resolved renamed file via MediaStore query: $queried")
+                return queried
+            }
         }
 
         // 3. Trigger MediaScannerConnection.scanFile and await callback result.
@@ -551,20 +568,26 @@ class AudioFileTitleUpdater @Inject constructor(
             }
         }
 
-        // 4. Re-query MediaStore after scan completed.
+        // 4. Re-query MediaStore (including pending) after scan completed.
         val reQueried = queryMediaStoreUriByFolderAndName(
             volumeName = volumeName,
             relativePath = snapshot.relativePath,
             folderColumnValue = snapshot.folderColumnValue,
             displayName = targetDisplayName,
+            includePending = true,
         )
         if (reQueried != null && isUriReadable(reQueried)) {
             AppErrorLog.info(tag = TAG, message = "Resolved renamed file via post-scan MediaStore query: $reQueried")
             return reQueried
         }
 
-        // 5. Fallback: recreate the file from workingFile via MediaStore.insert in the saved volume + RELATIVE_PATH.
-        if (workingFileForInsertFallback != null && workingFileForInsertFallback.exists() && workingFileForInsertFallback.length() > 0L) {
+        // 5. Only recreate via MediaStore.insert if caller explicitly requested it AND no matching
+        // MediaStore row or physical file exists on disk (never create duplicates).
+        if (workingFileForInsertFallback != null &&
+            workingFileForInsertFallback.exists() &&
+            workingFileForInsertFallback.length() > 0L &&
+            !hasExistingFileOnDiskOrMediaStore(volumeName, snapshot, targetDisplayName)
+        ) {
             val inserted = recreateFileViaMediaStoreInsert(
                 srcFile = workingFileForInsertFallback,
                 volumeName = volumeName,
@@ -624,6 +647,21 @@ class AudioFileTitleUpdater @Inject constructor(
         title: String,
         mimeType: String,
     ): Uri? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            queryMediaStoreUriByFolderAndName(
+                volumeName = volumeName,
+                relativePath = relativePath,
+                folderColumnValue = relativePath,
+                displayName = displayName,
+                includePending = true,
+            ) != null
+        ) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "Skipping MediaStore.insert for '$displayName' because an entry already exists in '$relativePath'",
+            )
+            return null
+        }
         val collectionUri = mediaStoreCollectionUri(volumeName)
         val safeRelativePath = normalizeRelativePath(relativePath) ?: "Music/"
         val values = ContentValues().apply {
@@ -749,6 +787,8 @@ class AudioFileTitleUpdater @Inject constructor(
                 var written = 0L
                 pfd.use { descriptor ->
                     FileOutputStream(descriptor.fileDescriptor).use { out ->
+                        // Ensure no trailing garbage bytes remain on Android 10-15 FUSE providers.
+                        runCatching { out.channel.truncate(0L) }
                         FileInputStream(srcFile).use { input ->
                             while (true) {
                                 val read = input.read(buffer)
@@ -801,6 +841,7 @@ class AudioFileTitleUpdater @Inject constructor(
         savedVolumeName: String?,
         mimeType: String,
         fallbackOriginalUri: Uri = currentUri,
+        allowInsertFallback: Boolean = true,
     ) {
         if (!backupFile.exists() || backupFile.length() <= 0L) {
             AppErrorLog.record(TAG, "Cannot restore backup: backup missing or empty at ${backupFile.absolutePath}")
@@ -843,24 +884,36 @@ class AudioFileTitleUpdater @Inject constructor(
             }
         }
 
-        if (restoredTargetUri == null && !isSafTrack) {
-            // Final guaranteed fallback: recreate original file from backup via MediaStore.insert!
-            val recreateName = originalFileName.ifBlank { attemptedFileName.ifBlank { backupFile.name } }
-            val recreated = recreateFileViaMediaStoreInsert(
-                srcFile = backupFile,
-                volumeName = savedVolumeName,
-                relativePath = snapshot.relativePath,
-                legacyFolderPath = snapshot.dataPath?.substringBeforeLast('/', ""),
-                displayName = recreateName,
-                title = originalTitle,
-                mimeType = mimeType,
-            )
-            if (recreated != null) {
-                AppErrorLog.info(
+        if (restoredTargetUri == null && !isSafTrack && allowInsertFallback) {
+            // Only recreate original file via MediaStore.insert when rename did NOT commit AND NO entry
+            // exists on disk or in MediaStore (including pending rows), so rollback never duplicates.
+            val existingPresent = listOf(attemptedFileName, originalFileName)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .any { name -> hasExistingFileOnDiskOrMediaStore(savedVolumeName, snapshot, name) }
+            if (existingPresent) {
+                AppErrorLog.warn(
                     tag = TAG,
-                    message = "Rollback recreated original file via MediaStore.insert from backup: $recreated (backup retained at ${backupFile.absolutePath})",
+                    message = "Skipping rollback MediaStore.insert because file already exists on disk or in MediaStore; backup KEPT at ${backupFile.absolutePath}",
                 )
-                return
+            } else {
+                val recreateName = originalFileName.ifBlank { attemptedFileName.ifBlank { backupFile.name } }
+                val recreated = recreateFileViaMediaStoreInsert(
+                    srcFile = backupFile,
+                    volumeName = savedVolumeName,
+                    relativePath = snapshot.relativePath,
+                    legacyFolderPath = snapshot.dataPath?.substringBeforeLast('/', ""),
+                    displayName = recreateName,
+                    title = originalTitle,
+                    mimeType = mimeType,
+                )
+                if (recreated != null) {
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Rollback recreated original file via MediaStore.insert from backup: $recreated (backup retained at ${backupFile.absolutePath})",
+                    )
+                    return
+                }
             }
         }
 
@@ -906,11 +959,36 @@ class AudioFileTitleUpdater @Inject constructor(
         }.getOrDefault(false)
     }
 
+    private fun hasExistingFileOnDiskOrMediaStore(
+        volumeName: String?,
+        snapshot: FileSnapshot,
+        displayName: String,
+    ): Boolean {
+        if (displayName.isBlank()) return false
+        val msUri = queryMediaStoreUriByFolderAndName(
+            volumeName = volumeName,
+            relativePath = snapshot.relativePath,
+            folderColumnValue = snapshot.folderColumnValue,
+            displayName = displayName,
+            includePending = true,
+        )
+        if (msUri != null) return true
+        val diskPath = deriveAbsolutePath(snapshot, displayName)
+        if (!diskPath.isNullOrBlank()) {
+            val f = File(diskPath)
+            if (runCatching { f.exists() && f.length() > 0L }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun queryMediaStoreUriByFolderAndName(
         volumeName: String?,
         relativePath: String?,
         folderColumnValue: String?,
         displayName: String,
+        includePending: Boolean = false,
     ): Uri? {
         if (displayName.isBlank()) return null
         val urisToQuery = LinkedHashSet<Uri>()
@@ -936,7 +1014,18 @@ class AudioFileTitleUpdater @Inject constructor(
                 } else {
                     "${MediaStore.Audio.Media.DISPLAY_NAME} = ?" to arrayOf(displayName)
                 }
-                contentResolver.query(collectionUri, projection, selection, args, null)?.use { c ->
+                val cursor = if (includePending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val queryArgs = android.os.Bundle().apply {
+                        putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                        putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                        putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                    }
+                    runCatching { contentResolver.query(collectionUri, projection, queryArgs, null) }.getOrNull()
+                        ?: contentResolver.query(collectionUri, projection, selection, args, null)
+                } else {
+                    contentResolver.query(collectionUri, projection, selection, args, null)
+                }
+                cursor?.use { c ->
                     val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
                     val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -1182,5 +1271,6 @@ class AudioFileTitleUpdater @Inject constructor(
         const val BACKUP_DIR_NAME = "vplayer_edit_backups"
         private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val MEDIA_SCAN_TIMEOUT_MS = 8_000L
+        private val POST_RENAME_RETRY_DELAYS_MS = longArrayOf(0L, 150L, 350L)
     }
 }

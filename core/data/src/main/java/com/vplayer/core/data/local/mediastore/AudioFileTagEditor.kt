@@ -84,6 +84,9 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                     )
                 }
 
+                // Reset shared open-file description offset to byte 0 after TagLib read.
+                runCatching { android.system.Os.lseek(fd, 0L, android.system.OsConstants.SEEK_SET) }
+
                 // Verify MediaExtractor sees at least one audio track on destination URI.
                 val extractor = MediaExtractor()
                 try {

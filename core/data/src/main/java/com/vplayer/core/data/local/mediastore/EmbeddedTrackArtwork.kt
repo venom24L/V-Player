@@ -343,7 +343,7 @@ object EmbeddedTrackArtwork {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             BitmapFactory.decodeFile(file.absolutePath, opts)
         }.getOrNull()

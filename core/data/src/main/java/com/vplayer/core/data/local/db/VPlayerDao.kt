@@ -756,7 +756,7 @@ interface TrackDao {
     @Query("UPDATE tracks SET skipCount = skipCount + 1 WHERE id = :trackId")
     suspend fun incrementSkipCount(trackId: Long)
 
-    @Query("SELECT id, lastPlayedAtMs, skipCount FROM tracks WHERE id IN (:trackIds)")
+    @Query("SELECT id, lastPlayedAtMs, skipCount, isFavorite FROM tracks WHERE id IN (:trackIds)")
     suspend fun getTrackShuffleStatsByIds(trackIds: List<Long>): List<com.vplayer.core.data.model.TrackShuffleStats>
 
     @Transaction

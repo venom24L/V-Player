@@ -1182,4 +1182,180 @@ class FullScreenQueueAndRepeatTest {
         swipeOutAndUndoRtl(2, swipeRightToDismiss = false)
         swipeOutAndUndoRtl(3, swipeRightToDismiss = true)
     }
+
+    @Test
+    fun `swiping to the end then dragging back before releasing does not delete`() {
+        val initialTracks = (1L..4L).map { id -> track(id, "Track $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(initialTracks)
+        var removedCount = 0
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = queueState.value.firstOrNull(),
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        removedCount++
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onRestoreItem = { restoredTrack, rawIndex, _ ->
+                        queueState.value = queueState.value.toMutableList().apply {
+                            add(rawIndex.coerceIn(0, size), restoredTrack)
+                        }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val baselineLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+
+        // Swipe right all the way to ~90%, then drag back to ~10% WITHOUT releasing, then release.
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.05f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(width * 0.90f, 0f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.85f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals("Must not delete after swiping right to end and dragging back", 0, removedCount)
+        assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_swipe_bg_1", useUnmergedTree = true).assertDoesNotExist()
+        val settledAfterRight = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+        assertTrue(
+            "Expected row to return to $baselineLeft, was $settledAfterRight",
+            kotlin.math.abs((settledAfterRight - baselineLeft).value) <= 1f,
+        )
+
+        // Swipe left all the way to ~90%, then drag back to ~10% WITHOUT releasing, then release.
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.95f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.90f, 0f))
+            moveBy(androidx.compose.ui.geometry.Offset(width * 0.85f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals("Must not delete after swiping left to end and dragging back", 0, removedCount)
+        assertEquals(listOf(1L, 2L, 3L, 4L), queueState.value.map { it.id })
+        composeRule.onNodeWithTag("queue_swipe_bg_1", useUnmergedTree = true).assertDoesNotExist()
+        val settledAfterLeft = composeRule.onNodeWithTag("queue_item_1").getUnclippedBoundsInRoot().left
+        assertTrue(
+            "Expected row to return to $baselineLeft, was $settledAfterLeft",
+            kotlin.math.abs((settledAfterLeft - baselineLeft).value) <= 1f,
+        )
+    }
+
+    @Test
+    fun `clicking sequential jumps directly to the current playing song in the middle of the queue`() {
+        val tracks = (1L..60L).map { id -> track(id, "Library Song $id") }
+        val activeTrack = tracks[29] // Track 30 (middle of queue)
+        val shuffleEnabled = androidx.compose.runtime.mutableStateOf(true)
+        val shuffleOrder = buildList {
+            add(29) // Active track sits at top (display index 0) in Shuffle mode
+            for (i in 0 until 60) {
+                if (i != 29) add(i)
+            }
+        }
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = tracks,
+                    currentTrack = activeTrack,
+                    isPlaying = true,
+                    isShuffleEnabled = shuffleEnabled.value,
+                    shuffleOrder = shuffleOrder,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = { shuffleEnabled.value = it },
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // In Shuffle mode, track 30 is displayed at the top (index 0).
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+
+        // Clicking Sequential must immediately jump to track 30's position (index 29) in the queue.
+        composeRule.onNodeWithTag("queue_mode_sequential").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, shuffleEnabled.value)
+        composeRule.onNodeWithTag("queue_item_29").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_0").assertDoesNotExist()
+    }
+
+    @Test
+    fun `deleting a song before the active track does not jump scroll position and tapping sequential refocuses`() {
+        val tracks = (1L..60L).map { id -> track(id, "Song $id") }
+        val queueState = androidx.compose.runtime.mutableStateOf(tracks)
+        val activeTrack = tracks[39] // Track 40 (deep in queue)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = activeTrack,
+                    isPlaying = true,
+                    isShuffleEnabled = false,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = { idx ->
+                        queueState.value = queueState.value.toMutableList().apply { removeAt(idx) }
+                    },
+                    onSetShuffleEnabled = {},
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Initially focused on track 40 (index 39).
+        composeRule.onNodeWithTag("queue_item_39").assertIsDisplayed()
+
+        // Scroll manually all the way back to the top of the queue.
+        composeRule.onNodeWithTag("queue_lazy_column").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+
+        // Delete track 2 (before track 40, shifting track 40's real index from 39 -> 38).
+        composeRule.onNodeWithTag("queue_swipe_1").performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.85f, height / 2f))
+            moveBy(androidx.compose.ui.geometry.Offset(-width * 0.70f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        // Scroll MUST remain at the top — deleting a song must never jump to track 40.
+        assertEquals(59, queueState.value.size)
+        composeRule.onNodeWithTag("queue_item_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_38").assertDoesNotExist()
+
+        // Tapping Sequential again explicitly focuses back on track 40 (now index 38).
+        composeRule.onNodeWithTag("queue_mode_sequential").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_item_38").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_0").assertDoesNotExist()
+    }
 }

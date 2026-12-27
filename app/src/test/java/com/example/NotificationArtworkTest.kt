@@ -213,6 +213,81 @@ class NotificationArtworkTest {
         loader.release()
     }
 
+    @Test
+    fun `prefetch warms cache for instant hit without cancelling active track request`() {
+        val fallback = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val artActive = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.RGB_565).apply { eraseColor(Color.BLUE) }
+        val artNext = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.RGB_565).apply { eraseColor(Color.YELLOW) }
+        val activeQueue = mutableListOf<Runnable>()
+        val prefetchQueue = mutableListOf<Runnable>()
+        val decodedIds = mutableListOf<Long>()
+
+        val loader = NotificationArtworkBitmapLoader.createForTest(
+            executor = java.util.concurrent.Executor { r -> activeQueue.add(r) },
+            prefetchExecutor = java.util.concurrent.Executor { r -> prefetchQueue.add(r) },
+            artworkLoader = { req, _ ->
+                decodedIds.add(req.trackId)
+                when (req.trackId) {
+                    1L -> artActive
+                    2L -> artNext
+                    else -> null
+                }
+            },
+            fallbackBitmapProvider = { fallback },
+            removeQueuedTask = { r -> activeQueue.remove(r) },
+            removeQueuedPrefetchTask = { r -> prefetchQueue.remove(r) },
+        )
+
+        val activeFuture = loader.loadBitmapFromMetadata(metadataForTrack(1L))
+        loader.prefetch(listOf(metadataForTrack(2L), metadataForTrack(3L)))
+
+        // Prefetch must NOT cancel the active track request and must stay on its own executor queue.
+        assertFalse(activeFuture.isCancelled)
+        assertEquals(1, activeQueue.size)
+        assertEquals(2, prefetchQueue.size)
+
+        // A newer prefetch batch replaces queued stale prefetch tasks cleanly.
+        loader.prefetch(listOf(metadataForTrack(2L)))
+        assertEquals(1, prefetchQueue.size)
+
+        // Run prefetch for track 2, then switch to track 2 -> synchronous cache hit (0 extra decode).
+        prefetchQueue.removeAt(0).run()
+        val callsAfterPrefetch = decodedIds.size
+        val nextFuture = loader.loadBitmapFromMetadata(metadataForTrack(2L))
+        assertTrue(nextFuture.isDone)
+        assertSame(artNext, nextFuture.get())
+        assertEquals(callsAfterPrefetch, decodedIds.size)
+
+        loader.release()
+    }
+
+    @Test
+    fun `jpeg bytes decode as RGB_565 and png bytes preserve ARGB_8888`() {
+        val src = android.graphics.Bitmap.createBitmap(600, 600, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(200, 80, 40))
+        }
+        val jpgStream = java.io.ByteArrayOutputStream()
+        src.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, jpgStream)
+        val jpgDecoded = NotificationArtworkBitmapLoader.decodeDownsampledBytes(
+            jpgStream.toByteArray(),
+            NotificationArtworkBitmapLoader.TARGET_ART_PX,
+        )
+        assertEquals(android.graphics.Bitmap.Config.RGB_565, jpgDecoded!!.config)
+        assertTrue(maxOf(jpgDecoded.width, jpgDecoded.height) <= NotificationArtworkBitmapLoader.TARGET_ART_PX)
+
+        val pngStream = java.io.ByteArrayOutputStream()
+        src.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, pngStream)
+        val pngDecoded = NotificationArtworkBitmapLoader.decodeDownsampledBytes(
+            pngStream.toByteArray(),
+            NotificationArtworkBitmapLoader.TARGET_ART_PX,
+        )
+        assertEquals(android.graphics.Bitmap.Config.ARGB_8888, pngDecoded!!.config)
+
+        src.recycle()
+        jpgDecoded.recycle()
+        pngDecoded.recycle()
+    }
+
     private fun metadataForTrack(trackId: Long): MediaMetadata {
         val extras = android.os.Bundle().apply {
             putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_TRACK_ID, trackId)

@@ -15,6 +15,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
@@ -24,14 +25,15 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Memory-bounded, latest-request-wins [BitmapLoader] producing crisp 512px per-track embedded
+ * Memory-bounded, latest-request-wins [BitmapLoader] producing crisp per-track embedded
  * album art for the MediaStyle notification, lock screen, and Samsung One UI Now Bar.
  *
  * Strictly ignores MediaStore's shared `albumId` artwork URI so unrelated songs never display
  * another song's cover art. Coalesces duplicate requests for the same active track (e.g. when both
- * `DefaultMediaNotificationProvider` and `MediaSessionLegacyStub` request art simultaneously) and
- * immediately cancels/skips superseded requests during rapid song switches so old tracks never
- * block or overwrite the currently playing song's notification.
+ * `DefaultMediaNotificationProvider` and `MediaSessionLegacyStub` request art simultaneously),
+ * cancels/skips superseded requests during rapid song switches, and supports non-canceling
+ * background [prefetch] for adjacent tracks so Next/Previous notification switches hit memory
+ * immediately.
  */
 @OptIn(UnstableApi::class)
 class NotificationArtworkBitmapLoader internal constructor(
@@ -39,11 +41,14 @@ class NotificationArtworkBitmapLoader internal constructor(
     private val accentArgbProvider: () -> Int,
     private val executor: Executor,
     private val managedExecutor: ExecutorService?,
+    private val prefetchExecutor: Executor,
+    private val managedPrefetchExecutor: ExecutorService?,
     private val artworkLoader: (EmbeddedTrackArtwork.ArtRequest, Int) -> Bitmap?,
     private val bytesDecoder: (ByteArray, Int) -> Bitmap?,
     private val fileDecoder: (String, Int) -> Bitmap?,
     private val fallbackBitmapProvider: () -> Bitmap,
     private val removeQueuedTask: (Runnable) -> Unit = {},
+    private val removeQueuedPrefetchTask: (Runnable) -> Unit = {},
 ) : BitmapLoader {
 
     constructor(
@@ -52,33 +57,39 @@ class NotificationArtworkBitmapLoader internal constructor(
     ) : this(
         context = context,
         accentArgbProvider = accentArgbProvider,
-        executor = null,
         managedExecutor = createDefaultExecutor(),
+        managedPrefetchExecutor = createPrefetchExecutor(),
     )
 
     private constructor(
         context: Context,
         accentArgbProvider: () -> Int,
-        executor: Executor?,
         managedExecutor: ExecutorService,
+        managedPrefetchExecutor: ExecutorService,
     ) : this(
         context = context,
         accentArgbProvider = accentArgbProvider,
-        executor = executor ?: managedExecutor,
+        executor = managedExecutor,
         managedExecutor = managedExecutor,
+        prefetchExecutor = managedPrefetchExecutor,
+        managedPrefetchExecutor = managedPrefetchExecutor,
         artworkLoader = { request, targetPx ->
             EmbeddedTrackArtwork.loadBitmap(context, request, targetPx)
         },
         bytesDecoder = ::decodeDownsampledBytes,
         fileDecoder = ::decodeDownsampledFile,
         fallbackBitmapProvider = {
+            // Keep bundled dark vinyl at its pre-cached DEFAULT_NOTIFICATION_PX (zero decode cost).
             DefaultVinylArtwork.getOrCreateNotificationBitmap(
                 context = context,
-                sizePx = TARGET_ART_PX,
+                sizePx = DefaultVinylArtwork.DEFAULT_NOTIFICATION_PX,
             )
         },
         removeQueuedTask = { runnable ->
             (managedExecutor as? ThreadPoolExecutor)?.queue?.remove(runnable)
+        },
+        removeQueuedPrefetchTask = { runnable ->
+            (managedPrefetchExecutor as? ThreadPoolExecutor)?.queue?.remove(runnable)
         },
     )
 
@@ -89,9 +100,19 @@ class NotificationArtworkBitmapLoader internal constructor(
         val runnable: Runnable,
     )
 
+    private data class ResolvedRequest(
+        val cacheKey: String,
+        val resolve: () -> Bitmap?,
+    )
+
     private val requestLock = Any()
     private val latestGeneration = AtomicLong(0L)
     private var activeRequest: PendingRequest? = null
+
+    private val prefetchLock = Any()
+    private val latestPrefetchGeneration = AtomicLong(0L)
+    private val queuedPrefetchTasks = LinkedHashMap<String, Runnable>()
+    private val inFlightPrefetchKeys = ConcurrentHashMap.newKeySet<String>()
 
     private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int =
@@ -137,6 +158,86 @@ class NotificationArtworkBitmapLoader internal constructor(
     }
 
     override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap> {
+        val resolved = resolveMetadataRequest(metadata)
+        if (resolved == null) {
+            cancelActiveRequest()
+            return Futures.immediateFuture(fallbackBitmapProvider())
+        }
+        return loadLatest(
+            cacheKey = resolved.cacheKey,
+            resolve = resolved.resolve,
+        )
+    }
+
+    /**
+     * Warms the in-memory artwork cache for upcoming/previous tracks on a separate low-priority
+     * executor without ever cancelling or competing with the active track's [loadBitmapFromMetadata].
+     * Replaces any stale queued prefetch batch so rapid skipping stays crisp.
+     */
+    fun prefetch(metadataList: List<MediaMetadata>) {
+        if (metadataList.isEmpty()) return
+        val generation: Long
+        val runnablesToSubmit = ArrayList<Pair<String, Runnable>>(metadataList.size)
+
+        synchronized(prefetchLock) {
+            generation = latestPrefetchGeneration.incrementAndGet()
+            for ((staleKey, oldTask) in queuedPrefetchTasks) {
+                removeQueuedPrefetchTask(oldTask)
+                inFlightPrefetchKeys.remove(staleKey)
+            }
+            queuedPrefetchTasks.clear()
+
+            val seenKeys = HashSet<String>(metadataList.size)
+            for (metadata in metadataList) {
+                val resolved = resolveMetadataRequest(metadata) ?: continue
+                val key = resolved.cacheKey
+                if (!seenKeys.add(key)) continue
+                if (getCachedBitmap(key) != null) continue
+                if (knownMissingArtKeys.get(key) == true) continue
+                if (!inFlightPrefetchKeys.add(key)) continue
+
+                lateinit var task: Runnable
+                task = Runnable {
+                    synchronized(prefetchLock) {
+                        if (queuedPrefetchTasks[key] === task) {
+                            queuedPrefetchTasks.remove(key)
+                        }
+                    }
+                    try {
+                        if (generation != latestPrefetchGeneration.get()) return@Runnable
+                        if (getCachedBitmap(key) != null || knownMissingArtKeys.get(key) == true) {
+                            return@Runnable
+                        }
+                        val decoded = runCatching { resolved.resolve() }.getOrNull()
+                        if (decoded != null && !decoded.isRecycled) {
+                            putCachedBitmap(key, decoded)
+                        } else if (decoded == null) {
+                            knownMissingArtKeys.put(key, true)
+                        }
+                    } finally {
+                        inFlightPrefetchKeys.remove(key)
+                    }
+                }
+                queuedPrefetchTasks[key] = task
+                runnablesToSubmit.add(key to task)
+            }
+        }
+
+        for ((key, task) in runnablesToSubmit) {
+            try {
+                prefetchExecutor.execute(task)
+            } catch (_: Throwable) {
+                inFlightPrefetchKeys.remove(key)
+                synchronized(prefetchLock) {
+                    if (queuedPrefetchTasks[key] === task) {
+                        queuedPrefetchTasks.remove(key)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveMetadataRequest(metadata: MediaMetadata): ResolvedRequest? {
         val customFile = parseCustomCoverFile(metadata.artworkUri)
         val artworkData = metadata.artworkData?.takeIf { it.isNotEmpty() }
         val extras = metadata.extras
@@ -155,8 +256,7 @@ class NotificationArtworkBitmapLoader internal constructor(
             }
 
         if (customFile == null && artworkData == null && embeddedRequest == null) {
-            cancelActiveRequest()
-            return Futures.immediateFuture(fallbackBitmapProvider())
+            return null
         }
 
         val cacheKey = when {
@@ -165,7 +265,7 @@ class NotificationArtworkBitmapLoader internal constructor(
             else -> "bytes:${artworkData.contentHashCode()}:${artworkData?.size ?: 0}"
         }
 
-        return loadLatest(
+        return ResolvedRequest(
             cacheKey = cacheKey,
             resolve = {
                 var bitmap: Bitmap? = null
@@ -229,7 +329,7 @@ class NotificationArtworkBitmapLoader internal constructor(
 
                 val decoded = try {
                     resolve()
-                } catch (t: Throwable) {
+                } catch (_: Throwable) {
                     if (generation != latestGeneration.get() || future.isCancelled) {
                         return@Runnable
                     }
@@ -298,6 +398,17 @@ class NotificationArtworkBitmapLoader internal constructor(
         }
     }
 
+    private fun cancelPrefetchQueue() {
+        synchronized(prefetchLock) {
+            latestPrefetchGeneration.incrementAndGet()
+            for (task in queuedPrefetchTasks.values) {
+                removeQueuedPrefetchTask(task)
+            }
+            queuedPrefetchTasks.clear()
+            inFlightPrefetchKeys.clear()
+        }
+    }
+
     private fun getCachedBitmap(key: String): Bitmap? =
         cache.get(key)?.takeIf { !it.isRecycled }
 
@@ -309,13 +420,16 @@ class NotificationArtworkBitmapLoader internal constructor(
 
     fun release() {
         cancelActiveRequest()
+        cancelPrefetchQueue()
         managedExecutor?.shutdownNow()
+        managedPrefetchExecutor?.shutdownNow()
         cache.evictAll()
         knownMissingArtKeys.evictAll()
     }
 
     companion object {
-        const val TARGET_ART_PX = 512
+        // 384px stays sharp on notification/Now Bar thumbnails while cutting pixels by ~44% vs 512px.
+        const val TARGET_ART_PX = 384
         const val MAX_CACHE_KB = 6 * 1024 // ~6 MB cap for low-RAM devices
         const val MAX_MISSING_CACHE_ENTRIES = 128
 
@@ -328,16 +442,22 @@ class NotificationArtworkBitmapLoader internal constructor(
             fallbackBitmapProvider: () -> Bitmap,
             removeQueuedTask: (Runnable) -> Unit = {},
             managedExecutor: ExecutorService? = null,
+            prefetchExecutor: Executor = executor,
+            removeQueuedPrefetchTask: (Runnable) -> Unit = removeQueuedTask,
+            managedPrefetchExecutor: ExecutorService? = null,
         ): NotificationArtworkBitmapLoader = NotificationArtworkBitmapLoader(
             context = null,
             accentArgbProvider = { DefaultVinylArtwork.DEFAULT_ACCENT_ARGB },
             executor = executor,
             managedExecutor = managedExecutor,
+            prefetchExecutor = prefetchExecutor,
+            managedPrefetchExecutor = managedPrefetchExecutor,
             artworkLoader = artworkLoader,
             bytesDecoder = bytesDecoder,
             fileDecoder = fileDecoder,
             fallbackBitmapProvider = fallbackBitmapProvider,
             removeQueuedTask = removeQueuedTask,
+            removeQueuedPrefetchTask = removeQueuedPrefetchTask,
         )
 
         private fun createDefaultExecutor(): ThreadPoolExecutor {
@@ -358,14 +478,42 @@ class NotificationArtworkBitmapLoader internal constructor(
             }
         }
 
+        private fun createPrefetchExecutor(): ThreadPoolExecutor = ThreadPoolExecutor(
+            /* corePoolSize = */ 1,
+            /* maximumPoolSize = */ 1,
+            /* keepAliveTime = */ 20L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+            { runnable ->
+                Thread(runnable, "vplayer-notif-prefetch").apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY - 1
+                }
+            },
+        ).apply {
+            allowCoreThreadTimeOut(true)
+        }
+
         private fun parseCustomCoverFile(uri: Uri?): File? {
             if (uri == null || uri.scheme != "file") return null
             val path = uri.path?.takeIf { it.isNotBlank() } ?: return null
             return File(path).takeIf { it.isFile && it.canRead() }
         }
 
+        private fun isJpegBytes(data: ByteArray): Boolean =
+            data.size >= 3 &&
+                (data[0].toInt() and 0xFF) == 0xFF &&
+                (data[1].toInt() and 0xFF) == 0xD8 &&
+                (data[2].toInt() and 0xFF) == 0xFF
+
+        private fun isJpegPath(path: String): Boolean {
+            val lower = path.lowercase()
+            return lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+        }
+
         /**
          * Decodes a sharp custom cover file for the system notification at <= [targetPx].
+         * Uses [Bitmap.Config.RGB_565] for opaque JPEGs to cut memory and Binder IPC payload in half.
          * Never applies edge softness or alpha feathering — notification layout stays crisp.
          */
         fun decodeDownsampledFile(path: String, targetPx: Int): Bitmap? {
@@ -374,9 +522,10 @@ class NotificationArtworkBitmapLoader internal constructor(
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+            val useRgb565 = boundsOpts.outMimeType == "image/jpeg" || isJpegPath(file.name)
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, targetPx)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = if (useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
             }
             val decoded = runCatching {
                 BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
@@ -396,13 +545,22 @@ class NotificationArtworkBitmapLoader internal constructor(
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(data, 0, data.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+            val useRgb565 = boundsOpts.outMimeType == "image/jpeg" || isJpegBytes(data)
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, targetPx)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = if (useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
             }
-            return runCatching {
+            val decoded = runCatching {
                 BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts)
-            }.getOrNull()
+            }.getOrNull() ?: return null
+            val maxDim = maxOf(decoded.width, decoded.height)
+            if (maxDim <= targetPx) return decoded
+            val ratio = targetPx.toFloat() / maxDim.toFloat()
+            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) decoded.recycle()
+            return scaled
         }
 
         fun computeInSampleSize(rawWidth: Int, rawHeight: Int, targetPx: Int): Int {
