@@ -127,6 +127,29 @@ class Media3PlayerController private constructor(
     private var savedShuffleValue: Boolean = false
     private var userToggledShuffleBeforeRestore: Boolean = false
     private var appliedSavedShuffleToController: Boolean = false
+    private val renamedTracksByOldId = java.util.concurrent.ConcurrentHashMap<Long, MediaTrack>()
+
+    private fun resolveRemappedTrack(track: MediaTrack): MediaTrack {
+        var current = track
+        val visited = HashSet<Long>(4)
+        while (visited.add(current.id)) {
+            val mapped = renamedTracksByOldId[current.id] ?: break
+            if (mapped.id == current.id && mapped.contentUri == current.contentUri) break
+            current = mapped
+        }
+        return current
+    }
+
+    private fun resolveRemappedQueue(queue: List<MediaTrack>): List<MediaTrack> {
+        if (queue.isEmpty() || renamedTracksByOldId.isEmpty()) return queue
+        var changed = false
+        val mapped = queue.map { item ->
+            val resolved = resolveRemappedTrack(item)
+            if (resolved !== item) changed = true
+            resolved
+        }
+        return if (changed) mapped else queue
+    }
 
     init {
         controllerScope.launch {
@@ -190,19 +213,23 @@ class Media3PlayerController private constructor(
         }
 
         val repo = mediaLibraryRepository ?: return
-        val idsToLoad = if (snapshot.queueTrackIds.isNotEmpty()) {
+        val remappedSnapshotTrackId = repo.resolveCurrentTrackId(fallbackTrack.id)
+        val rawIdsToLoad = if (snapshot.queueTrackIds.isNotEmpty()) {
             if (fallbackTrack.id in snapshot.queueTrackIds) snapshot.queueTrackIds
             else listOf(fallbackTrack.id) + snapshot.queueTrackIds
         } else {
             listOf(fallbackTrack.id)
         }
+        val idsToLoad = rawIdsToLoad.map { repo.resolveCurrentTrackId(it) }.distinct()
         val enrichedTracks = withContext(ioDispatcher) {
             runCatching { repo.getTracksByIds(idsToLoad) }.getOrDefault(emptyList())
         }
         if (enrichedTracks.isEmpty()) return
-        val enrichedCurrent = enrichedTracks.firstOrNull { it.id == fallbackTrack.id } ?: fallbackTrack
+        val enrichedCurrent = enrichedTracks.firstOrNull { it.id == remappedSnapshotTrackId }
+            ?: enrichedTracks.firstOrNull { it.id == fallbackTrack.id }
+            ?: fallbackTrack
         _uiState.update { state ->
-            if (state.currentTrack?.id != fallbackTrack.id) {
+            if (state.currentTrack?.id != fallbackTrack.id && state.currentTrack?.id != remappedSnapshotTrackId) {
                 state
             } else if (state.queue.size <= 1) {
                 val finalQueue = if (enrichedTracks.any { it.id == enrichedCurrent.id }) {
@@ -345,18 +372,27 @@ class Media3PlayerController private constructor(
         queue: List<MediaTrack>,
         source: PlaybackSource,
     ) {
-        val effectiveQueue = if (queue.isEmpty()) listOf(track) else queue
-        val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val localTrack = resolveRemappedTrack(track)
+        val localQueue = resolveRemappedQueue(if (queue.isEmpty()) listOf(localTrack) else queue)
+        val repo = mediaLibraryRepository
         val requestSeq = ++pendingPlayRequestSeq
 
-        if (track.mediaType == MediaType.VIDEO) {
+        if (localTrack.id != track.id) {
+            AppErrorLog.info(
+                tag = "MediaController.playTrack",
+                message = "Remapped stale trackId=${track.id} -> ${localTrack.id} uri=${localTrack.contentUri}",
+            )
+        }
+
+        if (localTrack.mediaType == MediaType.VIDEO) {
+            val startIndex = localQueue.indexOfFirst { it.id == localTrack.id }.coerceAtLeast(0)
             val videoStartMs = PlaybackResumePolicy.resolveVideoStartPosition(
-                durationMs = track.durationMs,
-                lastPlayedPositionMs = track.lastPlayedPositionMs,
+                durationMs = localTrack.durationMs,
+                lastPlayedPositionMs = localTrack.lastPlayedPositionMs,
             )
             dispatchPlayTrack(
-                track = track,
-                effectiveQueue = effectiveQueue,
+                track = localTrack,
+                effectiveQueue = localQueue,
                 startIndex = startIndex,
                 source = source,
                 startPositionMs = videoStartMs,
@@ -364,34 +400,60 @@ class Media3PlayerController private constructor(
             return
         }
 
-        val repo = mediaLibraryRepository
-        if (source.isManualResumeEligible && repo != null) {
-            controllerScope.launch {
-                val savedBookmarkMs = withContext(ioDispatcher) {
-                    runCatching { repo.getBookmarks(track.id).lastOrNull()?.positionMs }.getOrNull()
+        if (repo != null) {
+            val needsRepoRemap = repo.resolveCurrentTrackId(localTrack.id) != localTrack.id ||
+                localQueue.any { repo.resolveCurrentTrackId(it.id) != it.id }
+            if (source.isManualResumeEligible || needsRepoRemap) {
+                controllerScope.launch {
+                    val freshTrack = withContext(ioDispatcher) {
+                        runCatching { repo.resolveLatestTrack(localTrack) }.getOrDefault(localTrack)
+                    }
+                    val freshQueue = withContext(ioDispatcher) {
+                        runCatching { repo.resolveLatestQueue(localQueue) }.getOrDefault(localQueue)
+                    }
+                    val savedBookmarkMs = if (source.isManualResumeEligible) {
+                        withContext(ioDispatcher) {
+                            runCatching { repo.getBookmarks(freshTrack.id).lastOrNull()?.positionMs }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                    if (requestSeq != pendingPlayRequestSeq) return@launch
+                    if (freshTrack.id != track.id) {
+                        AppErrorLog.info(
+                            tag = "MediaController.playTrack",
+                            message = "Repo remapped stale trackId=${track.id} -> ${freshTrack.id} uri=${freshTrack.contentUri}",
+                        )
+                    }
+                    val manualStartMs = if (source.isManualResumeEligible) {
+                        PlaybackResumePolicy.resolveManualBookmarkStartPosition(
+                            durationMs = freshTrack.durationMs,
+                            savedBookmarkPositionMs = savedBookmarkMs,
+                        )
+                    } else {
+                        0L
+                    }
+                    val freshStartIndex = freshQueue.indexOfFirst { it.id == freshTrack.id }.coerceAtLeast(0)
+                    dispatchPlayTrack(
+                        track = freshTrack,
+                        effectiveQueue = freshQueue,
+                        startIndex = freshStartIndex,
+                        source = source,
+                        startPositionMs = manualStartMs,
+                    )
                 }
-                if (requestSeq != pendingPlayRequestSeq) return@launch
-                val manualStartMs = PlaybackResumePolicy.resolveManualBookmarkStartPosition(
-                    durationMs = track.durationMs,
-                    savedBookmarkPositionMs = savedBookmarkMs,
-                )
-                dispatchPlayTrack(
-                    track = track,
-                    effectiveQueue = effectiveQueue,
-                    startIndex = startIndex,
-                    source = source,
-                    startPositionMs = manualStartMs,
-                )
+                return
             }
-        } else {
-            dispatchPlayTrack(
-                track = track,
-                effectiveQueue = effectiveQueue,
-                startIndex = startIndex,
-                source = source,
-                startPositionMs = 0L,
-            )
         }
+
+        val startIndex = localQueue.indexOfFirst { it.id == localTrack.id }.coerceAtLeast(0)
+        dispatchPlayTrack(
+            track = localTrack,
+            effectiveQueue = localQueue,
+            startIndex = startIndex,
+            source = source,
+            startPositionMs = 0L,
+        )
     }
 
     private fun dispatchPlayTrack(
@@ -950,13 +1012,14 @@ class Media3PlayerController private constructor(
 
     override fun playNext(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
+        val remappedTracks = resolveRemappedQueue(tracks)
         val state = _uiState.value
         val currentQueue = state.queue
         val activeTrack = state.currentTrack
 
         // If nothing is currently loaded, start playing the selected tracks in their chosen order.
         if (activeTrack == null || currentQueue.isEmpty()) {
-            playTrack(track = tracks.first(), queue = tracks, source = PlaybackSource.PLAY_ALL)
+            playTrack(track = remappedTracks.first(), queue = remappedTracks, source = PlaybackSource.PLAY_ALL)
             return
         }
 
@@ -966,7 +1029,7 @@ class Media3PlayerController private constructor(
             currentIndex = currentIndex,
             isShuffleEnabled = state.isShuffleEnabled,
             shuffleOrder = state.shuffleOrder.toIntArray(),
-            toInsert = tracks,
+            toInsert = remappedTracks,
         )
         _uiState.update {
             it.copy(
@@ -1008,25 +1071,41 @@ class Media3PlayerController private constructor(
     }
 
     override fun playQueueIndex(index: Int) {
-        val currentQueue = _uiState.value.queue
-        if (index !in currentQueue.indices) return
+        val rawQueue = _uiState.value.queue
+        if (index !in rawQueue.indices) return
+        val currentQueue = resolveRemappedQueue(rawQueue)
         val target = currentQueue[index]
         val requestSeq = ++pendingPlayRequestSeq
         val repo = mediaLibraryRepository
-        if (target.mediaType == MediaType.AUDIO && repo != null) {
+        if (repo != null) {
             controllerScope.launch {
-                val savedBookmarkMs = withContext(ioDispatcher) {
-                    runCatching { repo.getBookmarks(target.id).lastOrNull()?.positionMs }.getOrNull()
+                val freshQueue = withContext(ioDispatcher) {
+                    runCatching { repo.resolveLatestQueue(currentQueue) }.getOrDefault(currentQueue)
+                }
+                val freshTarget = freshQueue.getOrNull(index) ?: target
+                val savedBookmarkMs = if (freshTarget.mediaType == MediaType.AUDIO) {
+                    withContext(ioDispatcher) {
+                        runCatching { repo.getBookmarks(freshTarget.id).lastOrNull()?.positionMs }.getOrNull()
+                    }
+                } else {
+                    null
                 }
                 if (requestSeq != pendingPlayRequestSeq) return@launch
-                val manualStartMs = PlaybackResumePolicy.resolveManualBookmarkStartPosition(
-                    durationMs = target.durationMs,
-                    savedBookmarkPositionMs = savedBookmarkMs,
-                )
+                if (freshQueue !== rawQueue) {
+                    _uiState.update { it.copy(queue = freshQueue) }
+                }
+                val manualStartMs = if (freshTarget.mediaType == MediaType.AUDIO) {
+                    PlaybackResumePolicy.resolveManualBookmarkStartPosition(
+                        durationMs = freshTarget.durationMs,
+                        savedBookmarkPositionMs = savedBookmarkMs,
+                    )
+                } else {
+                    0L
+                }
                 dispatchPlayQueueIndex(
                     index = index,
-                    target = target,
-                    currentQueue = currentQueue,
+                    target = freshTarget,
+                    currentQueue = freshQueue,
                     startPositionMs = manualStartMs,
                 )
             }
@@ -1363,8 +1442,19 @@ class Media3PlayerController private constructor(
             }
 
             val updatedCurrentTrack = _uiState.value.currentTrack
+            val updatedQueueSnapshot = _uiState.value.queue
+            val remappedSnapshot = updatedQueueSnapshot.firstOrNull { it.id == resolvedTrackId }
+                ?: updatedCurrentTrack?.takeIf { it.id == resolvedTrackId }
+            if (resolvedTrackId != trackId && remappedSnapshot != null) {
+                renamedTracksByOldId[trackId] = remappedSnapshot
+                // Ensure any older aliases pointing to trackId also resolve straight to the latest snapshot.
+                for ((aliasId, target) in renamedTracksByOldId.entries) {
+                    if (target.id == trackId) {
+                        renamedTracksByOldId[aliasId] = remappedSnapshot
+                    }
+                }
+            }
             if (updatedCurrentTrack?.id == resolvedTrackId) {
-                val updatedQueueSnapshot = _uiState.value.queue
                 controllerScope.launch {
                     runCatching {
                         playbackSessionStore.saveSession(
@@ -1374,26 +1464,48 @@ class Media3PlayerController private constructor(
                         )
                     }
                 }
+            } else if (updatedQueueSnapshot.any { it.id == resolvedTrackId }) {
+                val currentShuffleOrder = _uiState.value.shuffleOrder
+                val isShuffle = _uiState.value.isShuffleEnabled
+                controllerScope.launch {
+                    runCatching {
+                        playbackSessionStore.updateQueue(
+                            queueTrackIds = updatedQueueSnapshot.map { it.id },
+                            activeTrackId = updatedCurrentTrack?.id,
+                            shuffleOrder = if (isShuffle) currentShuffleOrder else emptyList(),
+                        )
+                    }
+                }
             }
 
-            val controller = mediaController
-            if (controller != null && controller.isConnected && normalizedTitle.isNotEmpty()) {
+            val shouldSendReload = normalizedTitle.isNotEmpty() || contentUri.isNotBlank() || resolvedTrackId != trackId
+            if (shouldSendReload) {
+                val controller = mediaController
+                val args = Bundle().apply {
+                    putLong(PlaybackService.EXTRA_TRACK_ID, trackId)
+                    putLong(PlaybackService.EXTRA_NEW_TRACK_ID, resolvedTrackId)
+                    putString(PlaybackService.EXTRA_TRACK_TITLE, normalizedTitle)
+                    putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
+                    putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
+                    putLong(PlaybackService.EXTRA_POSITION_MS, safePosMs)
+                    putBoolean(PlaybackService.EXTRA_WAS_PLAYING, wasPlaying)
+                }
                 val cmd = SessionCommand(PlaybackService.COMMAND_RELOAD_TRACK_AFTER_FILE_EDIT, Bundle.EMPTY)
-                if (controller.isSessionCommandAvailable(cmd)) {
-                    val args = Bundle().apply {
-                        putLong(PlaybackService.EXTRA_TRACK_ID, trackId)
-                        putLong(PlaybackService.EXTRA_NEW_TRACK_ID, resolvedTrackId)
-                        putString(PlaybackService.EXTRA_TRACK_TITLE, normalizedTitle)
-                        putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
-                        putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
-                        putLong(PlaybackService.EXTRA_POSITION_MS, safePosMs)
-                        putBoolean(PlaybackService.EXTRA_WAS_PLAYING, wasPlaying)
+                if (controller != null && controller.isConnected) {
+                    if (controller.isSessionCommandAvailable(cmd)) {
+                        awaitCustomCommand(controller, cmd, args)
+                        syncFromController()
+                        updatePositionTicker()
+                    } else if (normalizedTitle.isNotEmpty()) {
+                        updateTrackMetadata(trackId = resolvedTrackId, displayTitle = normalizedTitle, fontKey = normalizedFontKey)
                     }
-                    awaitCustomCommand(controller, cmd, args)
-                    syncFromController()
-                    updatePositionTicker()
                 } else {
-                    updateTrackMetadata(trackId = resolvedTrackId, displayTitle = normalizedTitle, fontKey = normalizedFontKey)
+                    // Queue reload so PlaybackService updates its timeline immediately upon connecting.
+                    withControllerOnMain("reloadTrackAfterFileEdit($trackId->$resolvedTrackId)") { connected ->
+                        if (connected.isSessionCommandAvailable(cmd)) {
+                            sendCustomCommandChecked(connected, cmd, args)
+                        }
+                    }
                 }
             }
         }

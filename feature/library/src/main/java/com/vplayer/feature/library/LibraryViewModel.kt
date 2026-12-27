@@ -1,7 +1,9 @@
 package com.vplayer.feature.library
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
@@ -25,6 +27,7 @@ import com.vplayer.core.data.model.MediaArtist
 import com.vplayer.core.data.model.MediaFolder
 import com.vplayer.core.data.model.MediaGrouping
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.data.model.MostPlayedTrack
 import com.vplayer.core.data.model.PlaybackSource
 import com.vplayer.core.data.model.Playlist
@@ -99,9 +102,23 @@ class LibraryViewModel @Inject constructor(
         val failedCount: Int,
     )
 
+    data class PendingRecoverableEditAction(
+        val intentSender: IntentSender,
+        val track: MediaTrack,
+        val newTitle: String,
+        val fontKey: String?,
+        val pickedCoverUri: String? = null,
+        val removeCover: Boolean = false,
+        val edgeSoftness: Float? = null,
+        val permissionTargetUri: String? = null,
+        val backupFilePath: String? = null,
+    )
+
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
     private val _fileEditMessageResId = MutableStateFlow<Int?>(null)
     val fileEditMessageResId: StateFlow<Int?> = _fileEditMessageResId.asStateFlow()
+    private val _pendingRecoverableEdit = MutableStateFlow<PendingRecoverableEditAction?>(null)
+    val pendingRecoverableEdit: StateFlow<PendingRecoverableEditAction?> = _pendingRecoverableEdit.asStateFlow()
 
     private val _recoveryState = MutableStateFlow(RecoveryUiState())
     val recoveryState: StateFlow<RecoveryUiState> = _recoveryState.asStateFlow()
@@ -1179,6 +1196,66 @@ class LibraryViewModel @Inject constructor(
         _fileEditMessageResId.value = DsR.string.edit_info_file_empty_name_error
     }
 
+    fun consumePendingRecoverableEdit(): PendingRecoverableEditAction? {
+        val current = _pendingRecoverableEdit.value
+        _pendingRecoverableEdit.value = null
+        return current
+    }
+
+    fun onRecoverableEditPermissionResult(
+        granted: Boolean,
+        action: PendingRecoverableEditAction,
+    ) {
+        if (!granted) {
+            notifyFileEditPermissionCancelled()
+            return
+        }
+        val targetUri = action.permissionTargetUri
+        if (!action.backupFilePath.isNullOrBlank() && !targetUri.isNullOrBlank()) {
+            viewModelScope.launch {
+                val restored = mediaLibraryRepository.restoreFileEditBackup(
+                    backupFilePath = action.backupFilePath,
+                    targetUri = targetUri,
+                    originalFileName = "",
+                    originalTitle = action.track.originalTitle.ifBlank { action.track.title },
+                    isSafTrack = action.track.source == MediaTrackSource.SAF_HIDDEN,
+                )
+                if (restored) {
+                    val parsedId = runCatching { ContentUris.parseId(Uri.parse(targetUri)) }.getOrNull()
+                    val resolvedTrackId = parsedId?.takeIf { it > 0L } ?: action.track.id
+                    playerController.reloadTrackAfterFileEdit(
+                        trackId = action.track.id,
+                        displayTitle = action.track.title,
+                        fontKey = action.track.fontKey,
+                        contentUri = targetUri,
+                        dateModifiedSec = System.currentTimeMillis() / 1000L,
+                        positionMs = 0L,
+                        wasPlaying = false,
+                        newTrackId = resolvedTrackId,
+                    )
+                    refreshLibrary(initial = false)
+                }
+                _fileEditMessageResId.value = DsR.string.edit_info_file_failed
+            }
+            return
+        }
+        val parsedId = targetUri?.let { uriStr ->
+            runCatching { ContentUris.parseId(Uri.parse(uriStr)) }.getOrNull()
+        }?.takeIf { it > 0L }
+        val retryTrack = action.track.copy(
+            id = parsedId ?: action.track.id,
+            contentUri = targetUri ?: action.track.contentUri,
+        )
+        applyTrackTitleToFile(
+            track = retryTrack,
+            newTitle = action.newTitle,
+            fontKey = action.fontKey,
+            pickedCoverUri = action.pickedCoverUri,
+            removeCover = action.removeCover,
+            edgeSoftness = action.edgeSoftness,
+        )
+    }
+
     fun applyTrackTitleToFile(
         track: MediaTrack,
         newTitle: String,
@@ -1196,22 +1273,23 @@ class LibraryViewModel @Inject constructor(
         val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedSoftness = if (removeCover) null else edgeSoftness?.coerceIn(0f, 1f)?.takeIf { it > 0.005f }
         viewModelScope.launch {
+            val latestTrack = mediaLibraryRepository.resolveLatestTrack(track)
             var playbackSnapshot = ActiveTrackPlaybackSnapshot(isActiveTrack = false)
             val result = mediaLibraryRepository.applyTrackTitleToFile(
-                track = track,
+                track = latestTrack,
                 newTitle = cleanTitle,
                 fontKey = normalizedFontKey,
                 beforeReplaceOriginal = {
-                    playbackSnapshot = playerController.pauseAndPrepareForFileEdit(track.id)
+                    playbackSnapshot = playerController.pauseAndPrepareForFileEdit(latestTrack.id)
                 },
                 onRollbackAfterPrepare = {
                     if (playbackSnapshot.isActiveTrack) {
                         playerController.reloadTrackAfterFileEdit(
-                            trackId = track.id,
-                            displayTitle = track.title,
-                            fontKey = track.fontKey,
-                            contentUri = track.contentUri,
-                            dateModifiedSec = track.dateModifiedSec,
+                            trackId = latestTrack.id,
+                            displayTitle = latestTrack.title,
+                            fontKey = latestTrack.fontKey,
+                            contentUri = latestTrack.contentUri,
+                            dateModifiedSec = latestTrack.dateModifiedSec,
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
                         )
@@ -1223,10 +1301,11 @@ class LibraryViewModel @Inject constructor(
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
-                    val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
+                    val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: latestTrack.id
+                    val idOrUriChanged = resolvedTrackId != latestTrack.id || result.newContentUri != latestTrack.contentUri
                     if (playbackSnapshot.isActiveTrack) {
                         playerController.reloadTrackAfterFileEdit(
-                            trackId = track.id,
+                            trackId = latestTrack.id,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
                             contentUri = result.newContentUri,
@@ -1235,9 +1314,9 @@ class LibraryViewModel @Inject constructor(
                             wasPlaying = playbackSnapshot.wasPlaying,
                             newTrackId = resolvedTrackId,
                         )
-                    } else if (playerController.uiState.value.queue.any { it.id == track.id }) {
+                    } else if (idOrUriChanged || playerController.uiState.value.queue.any { it.id == latestTrack.id }) {
                         playerController.reloadTrackAfterFileEdit(
-                            trackId = track.id,
+                            trackId = latestTrack.id,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
                             contentUri = result.newContentUri,
@@ -1262,7 +1341,7 @@ class LibraryViewModel @Inject constructor(
                             trackId = resolvedTrackId,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
-                            coverPath = track.coverPath,
+                            coverPath = latestTrack.coverPath,
                             edgeSoftness = resolvedSoftness,
                             clearCover = false,
                         )
@@ -1271,6 +1350,21 @@ class LibraryViewModel @Inject constructor(
                 }
 
                 is AudioFileUpdateResult.Failure -> {
+                    val intentSender = result.recoverableIntentSender
+                    if (intentSender != null) {
+                        _pendingRecoverableEdit.value = PendingRecoverableEditAction(
+                            intentSender = intentSender,
+                            track = latestTrack,
+                            newTitle = cleanTitle,
+                            fontKey = normalizedFontKey,
+                            pickedCoverUri = pickedCoverUri,
+                            removeCover = removeCover,
+                            edgeSoftness = edgeSoftness,
+                            permissionTargetUri = result.permissionTargetUri,
+                            backupFilePath = result.backupFilePath,
+                        )
+                        return@launch
+                    }
                     _fileEditMessageResId.value = when (result.kind) {
                         AudioFileEditFailureKind.EMPTY_NAME -> DsR.string.edit_info_file_empty_name_error
                         AudioFileEditFailureKind.UNSUPPORTED_FORMAT -> DsR.string.edit_info_file_unsupported_format

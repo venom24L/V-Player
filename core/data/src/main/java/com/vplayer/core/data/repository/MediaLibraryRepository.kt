@@ -249,6 +249,20 @@ interface MediaLibraryRepository {
         message = "File editing not available",
     )
 
+    suspend fun restoreFileEditBackup(
+        backupFilePath: String,
+        targetUri: String,
+        originalFileName: String = "",
+        originalTitle: String = "",
+        isSafTrack: Boolean = false,
+    ): Boolean = false
+
+    fun resolveCurrentTrackId(trackId: Long): Long = trackId
+
+    suspend fun resolveLatestTrack(track: MediaTrack): MediaTrack = track
+
+    suspend fun resolveLatestQueue(tracks: List<MediaTrack>): List<MediaTrack> = tracks
+
     companion object {
         private val NEVER_EDITING_FLOW: kotlinx.coroutines.flow.StateFlow<Boolean> =
             kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -314,6 +328,63 @@ class LocalMediaLibraryRepository @Inject constructor(
 
     private val activeEditTrackIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     private val recentEditExpiryByTrackId = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val renamedTrackIdMap = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val renamedTrackSnapshotByNewId = java.util.concurrent.ConcurrentHashMap<Long, MediaTrack>()
+
+    override fun resolveCurrentTrackId(trackId: Long): Long {
+        var current = trackId
+        val visited = HashSet<Long>(4)
+        while (visited.add(current)) {
+            val next = renamedTrackIdMap[current] ?: break
+            if (next <= 0L || next == current) break
+            current = next
+        }
+        return current
+    }
+
+    override suspend fun resolveLatestTrack(track: MediaTrack): MediaTrack =
+        withContext(ioDispatcher) {
+            val targetId = resolveCurrentTrackId(track.id)
+            if (targetId == track.id) return@withContext track
+            val fromDb = runCatching { getTracksByIds(listOf(targetId)).firstOrNull() }.getOrNull()
+            fromDb ?: renamedTrackSnapshotByNewId[targetId] ?: track
+        }
+
+    override suspend fun resolveLatestQueue(tracks: List<MediaTrack>): List<MediaTrack> =
+        withContext(ioDispatcher) {
+            if (tracks.isEmpty()) return@withContext tracks
+            val remappedIds = tracks.map { resolveCurrentTrackId(it.id) }
+            val changedIds = remappedIds.filterIndexed { index, newId -> newId != tracks[index].id }.distinct()
+            if (changedIds.isEmpty()) return@withContext tracks
+            val freshById = runCatching { getTracksByIds(changedIds) }
+                .getOrDefault(emptyList())
+                .associateBy { it.id }
+            tracks.mapIndexed { index, item ->
+                val targetId = remappedIds[index]
+                if (targetId == item.id) {
+                    item
+                } else {
+                    freshById[targetId] ?: renamedTrackSnapshotByNewId[targetId] ?: item
+                }
+            }
+        }
+
+    override suspend fun restoreFileEditBackup(
+        backupFilePath: String,
+        targetUri: String,
+        originalFileName: String,
+        originalTitle: String,
+        isSafTrack: Boolean,
+    ): Boolean = withContext(ioDispatcher) {
+        val updater = audioFileTitleUpdater ?: return@withContext false
+        updater.restoreBackupToUri(
+            backupFilePath = backupFilePath,
+            targetUriString = targetUri,
+            originalFileName = originalFileName,
+            originalTitle = originalTitle,
+            isSafTrack = isSafTrack,
+        )
+    }
 
     private fun currentProtectedEditIds(nowMs: Long = System.currentTimeMillis()): Set<Long> {
         val protectedIds = HashSet<Long>(activeEditTrackIds)
@@ -1419,6 +1490,22 @@ class LocalMediaLibraryRepository @Inject constructor(
                         null
                     },
                 )
+                if (migratedTrackId != track.id) {
+                    renamedTrackIdMap[track.id] = migratedTrackId
+                    val updatedSnapshot = track.copy(
+                        id = migratedTrackId,
+                        title = result.newTitle,
+                        originalTitle = result.newTitle,
+                        fontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() } ?: track.fontKey,
+                        sizeBytes = result.newSizeBytes,
+                        dateModifiedSec = result.newDateModifiedSec,
+                        contentUri = result.newContentUri,
+                        albumArtUri = newArtUri,
+                        coverPath = if (coverChangedInFile) null else track.coverPath,
+                        edgeSoftness = if (coverChangedInFile || edgeSoftness != null) resolvedSoftnessOverride else track.edgeSoftness,
+                    )
+                    renamedTrackSnapshotByNewId[migratedTrackId] = updatedSnapshot
+                }
                 // Always bust embedded artwork caches so UI/notification pick up the edited real file immediately.
                 EmbeddedTrackArtwork.invalidateTrack(context, track.id)
                 if (migratedTrackId != track.id) {

@@ -2367,7 +2367,7 @@ class PlaybackService : MediaSessionService() {
                         val positionMs = args.getLong(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
                         val wasPlaying = args.getBoolean(EXTRA_WAS_PLAYING, false)
                         val exo = exoPlayerInstance
-                        if (exo != null && trackId >= 0L && newTitle.isNotBlank()) {
+                        if (exo != null && trackId >= 0L && (newTitle.isNotBlank() || newContentUri.isNotBlank() || newTrackId != trackId)) {
                             applyReloadTrackAfterFileEditCommand(
                                 exo = exo,
                                 trackId = trackId,
@@ -2446,11 +2446,14 @@ class PlaybackService : MediaSessionService() {
         val parsedUri = newContentUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val count = exo.mediaItemCount
         var activeUpdatedIndex = -1
+        var anyItemUpdated = false
         val currentIdx = exo.currentMediaItemIndex
         for (index in 0 until count) {
             val item = exo.getMediaItemAt(index)
             if (item.mediaId == targetId) {
+                anyItemUpdated = true
                 val extras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                    putLong(EXTRA_TRACK_ID, resolvedId)
                     if (newContentUri.isNotBlank()) {
                         putString(EXTRA_CONTENT_URI, newContentUri)
                     }
@@ -2458,10 +2461,12 @@ class PlaybackService : MediaSessionService() {
                         putLong(EXTRA_DATE_MODIFIED_SEC, newDateModifiedSec)
                     }
                 }
-                val updatedMetadata = item.mediaMetadata.buildUpon()
-                    .setTitle(newTitle)
+                val metadataBuilder = item.mediaMetadata.buildUpon()
                     .setExtras(extras)
-                    .build()
+                if (newTitle.isNotBlank()) {
+                    metadataBuilder.setTitle(newTitle)
+                }
+                val updatedMetadata = metadataBuilder.build()
                 val builder = item.buildUpon()
                     .setMediaId(resolvedIdStr)
                     .setMediaMetadata(updatedMetadata)
@@ -2491,6 +2496,8 @@ class PlaybackService : MediaSessionService() {
             syncActiveTrackMetadata(exo)
             publishWidgetSnapshotIfChanged(exo)
             persistSessionAsync(exo, overridePosMs = positionMs)
+        } else if (anyItemUpdated) {
+            persistSessionAsync(exo)
         }
     }
 

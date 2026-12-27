@@ -265,6 +265,29 @@ fun LibraryRoute(
         viewModel.clearFileEditMessage()
     }
 
+    var activeRecoverableAction by remember {
+        mutableStateOf<LibraryViewModel.PendingRecoverableEditAction?>(null)
+    }
+    val recoverableEditLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val action = activeRecoverableAction
+        activeRecoverableAction = null
+        if (action != null) {
+            viewModel.onRecoverableEditPermissionResult(
+                granted = result.resultCode == Activity.RESULT_OK,
+                action = action,
+            )
+        }
+    }
+    val pendingRecoverableEdit by viewModel.pendingRecoverableEdit.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingRecoverableEdit) {
+        val action = pendingRecoverableEdit ?: return@LaunchedEffect
+        val consumed = viewModel.consumePendingRecoverableEdit() ?: return@LaunchedEffect
+        activeRecoverableAction = consumed
+        recoverableEditLauncher.launch(IntentSenderRequest.Builder(consumed.intentSender).build())
+    }
+
     // Zero-permission system video picker (Play Policy compliant — avoids READ_MEDIA_VIDEO).
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),

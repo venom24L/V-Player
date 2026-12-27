@@ -33,8 +33,16 @@ object AudioWriteRequestHelper {
         track: MediaTrack,
     ): PendingIntent? {
         if (!requiresWriteRequest(track)) return null
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: return null
+        return createWritePendingIntent(context = context, uri = uri)
+    }
+
+    fun createWritePendingIntent(
+        context: Context,
+        uri: Uri,
+    ): PendingIntent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (!isMediaStoreUri(uri.toString())) return null
         return runCatching {
             MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
         }.getOrNull()

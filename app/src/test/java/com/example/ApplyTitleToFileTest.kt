@@ -2,13 +2,18 @@ package com.example
 
 import android.Manifest
 import android.app.Application
+import android.app.PendingIntent
+import android.app.RecoverableSecurityException
+import android.app.RemoteAction
 import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -1622,6 +1627,342 @@ class ApplyTitleToFileTest {
             assertEquals("amiri", updatedOverride.fontKey)
             assertEquals(0.45f, updatedOverride.edgeSoftness ?: 0f, 0.001f)
             assertNull(updatedOverride.customTitle)
+        }
+
+    @Test
+    fun `post-rename verification failure with RecoverableSecurityException surfaces IntentSender and restoreBackupToUri recovers cleanly`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val oldId = 1000132433L
+            val newId = 1000132441L
+            val originalBytes = "ORIGINAL_LIFE_LETTERS_BYTES_1000132433".toByteArray()
+            val corruptedBytes = "SHORT_BAD".toByteArray()
+            val backingFile = createTempAudioFile("life_letters_src.m4a", originalBytes)
+            val backupDir = File(app.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME).apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            var renamed = false
+            var permissionGrantedForNewUri = false
+            var currentName = "LIFE LETTERS.m4a"
+            val newUri = Uri.parse("content://media/external_primary/audio/media/$newId")
+            val pendingIntent = PendingIntent.getActivity(
+                app,
+                42,
+                Intent("com.vplayer.test.GRANT_WRITE"),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            val recoverableEx = RecoverableSecurityException(
+                SecurityException("No write access to $newUri"),
+                "Allow edit",
+                RemoteAction(
+                    Icon.createWithResource(app, android.R.drawable.ic_menu_edit),
+                    "Allow",
+                    "Allow",
+                    pendingIntent,
+                ),
+            )
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                    )
+                    return MatrixCursor(cols).apply {
+                        val id = uri.lastPathSegment?.toLongOrNull()
+                        val isPrimary = uri.toString().contains("/external_primary/")
+                        if (id == oldId && !renamed) {
+                            addRow(arrayOf<Any>(oldId, currentName, backingFile.length(), 100L, "Music/", "LIFE LETTERS"))
+                        } else if (id == newId && renamed && isPrimary) {
+                            addRow(arrayOf<Any>(newId, currentName, backingFile.length(), 101L, "Music/", "LIFE"))
+                        } else if (id == null && renamed && isPrimary) {
+                            addRow(arrayOf<Any>(newId, currentName, backingFile.length(), 101L, "Music/", "LIFE"))
+                        }
+                    }
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    val id = uri.lastPathSegment?.toLongOrNull() ?: return 0
+                    if (id == oldId && values?.containsKey(MediaStore.Audio.Media.DISPLAY_NAME) == true) {
+                        currentName = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME).orEmpty()
+                        renamed = true
+                        return 1
+                    }
+                    if (id == newId && permissionGrantedForNewUri) return 1
+                    if (id == newId) throw recoverableEx
+                    return 0
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val id = uri.lastPathSegment?.toLongOrNull()
+                    if (id == oldId && !renamed) {
+                        val pfdMode = if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE else ParcelFileDescriptor.MODE_READ_ONLY
+                        return ParcelFileDescriptor.open(backingFile, pfdMode)
+                    }
+                    if (id == newId && renamed) {
+                        if (mode.contains("w") && !permissionGrantedForNewUri) {
+                            throw recoverableEx
+                        }
+                        val pfdMode = if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE else ParcelFileDescriptor.MODE_READ_ONLY
+                        return ParcelFileDescriptor.open(backingFile, pfdMode)
+                    }
+                    throw java.io.FileNotFoundException("No item at $uri")
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mp4"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val mismatchTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    // Produce a file longer than what the post-write read sees by simulating a short file during verify.
+                    tempFile.writeBytes("EXPECTED_LONGER_TAGGED_BYTES_1234567890".toByteArray())
+                    return TagEditResult.Success(verifiedTitle = newTitle)
+                }
+
+                override fun verifyDestinationUri(
+                    context: Context,
+                    contentResolver: ContentResolver,
+                    uri: Uri,
+                    expectedTitle: String,
+                    mimeType: String,
+                ): TagEditResult = TagEditResult.Failure("Byte count mismatch")
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, mismatchTagEditor, Dispatchers.Unconfined)
+            updater.mediaScannerOverride = { _, _ -> newUri }
+
+            val track = sampleMediaTrack(
+                id = oldId,
+                title = "LIFE LETTERS",
+                fileName = "LIFE LETTERS.m4a",
+                mimeType = "audio/mp4",
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(folderPath = "Music/")
+
+            // Force mismatch after write by truncating backingFile right when update(DISPLAY_NAME) completes
+            val truncatingProvider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor = provider.query(uri, projection, selection, selectionArgs, sortOrder)
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    val count = provider.update(uri, values, selection, selectionArgs)
+                    if (uri.lastPathSegment?.toLongOrNull() == oldId && count == 1) {
+                        backingFile.writeBytes(corruptedBytes)
+                    }
+                    return count
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = provider.openFile(uri, mode)
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mp4"
+            }
+            registerMediaStoreProvider(app, truncatingProvider)
+
+            val result = updater.updateTitleAndFileName(track, "LIFE")
+            assertTrue("Expected Failure, got $result", result is AudioFileUpdateResult.Failure)
+            val failure = result as AudioFileUpdateResult.Failure
+            assertNotNull("Expected recoverableIntentSender for post-rename RecoverableSecurityException", failure.recoverableIntentSender)
+            assertEquals(newUri.toString(), failure.permissionTargetUri)
+            assertNotNull("Expected retained backupFilePath for recovery", failure.backupFilePath)
+            assertTrue(File(failure.backupFilePath!!).exists())
+
+            // Simulate user granting write permission to the new URI and retry backup restore.
+            permissionGrantedForNewUri = true
+            val restored = updater.restoreBackupToUri(
+                backupFilePath = failure.backupFilePath!!,
+                targetUriString = failure.permissionTargetUri!!,
+                originalFileName = "LIFE LETTERS.m4a",
+                originalTitle = "LIFE LETTERS",
+                isSafTrack = false,
+            )
+            assertTrue("Expected restoreBackupToUri to succeed after permission granted", restored)
+            assertArrayEquals(originalBytes, backingFile.readBytes())
+            assertFalse("Backup file should be deleted after verified restore", File(failure.backupFilePath!!).exists())
+            assertTrue(backupDir.listFiles().isNullOrEmpty())
+        }
+
+    @Test
+    fun `TITLE-only update returning 0 rows when MediaStore TITLE already matches succeeds cleanly`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 1000132441L
+            val originalBytes = "LIFE_ORIGINAL_BYTES".toByteArray()
+            val updatedBytes = "LIFE_UPDATED_TAG_BYTES".toByteArray()
+            val backingFile = createTempAudioFile("LIFE.m4a", originalBytes)
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(arrayOf<Any>(trackId, "LIFE.m4a", backingFile.length(), 100L, "Music/", "LIFE"))
+                    }
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    // Simulate MediaProvider returning 0 rows when TITLE is unchanged.
+                    return 0
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val pfdMode = if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE else ParcelFileDescriptor.MODE_READ_ONLY
+                    return ParcelFileDescriptor.open(backingFile, pfdMode)
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mp4"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(verifiedTitle = newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "LIFE",
+                    fileName = "LIFE.m4a",
+                    mimeType = "audio/mp4",
+                    sizeBytes = originalBytes.size.toLong(),
+                ).copy(folderPath = "Music/"),
+                requestedTitle = "LIFE",
+            )
+            assertTrue("Expected Success even when TITLE-only update returns 0 rows, got $result", result is AudioFileUpdateResult.Success)
+            assertArrayEquals(updatedBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `repository remaps stale oldTrackId and old URI to renamed trackId and notifies player even when not queued`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+            val oldId = 1000132443L
+            val newId = 1000132444L
+            val originalBytes = "LONG_FILE_ORIGINAL_BYTES".toByteArray()
+            val backingFile = createTempAudioFile("long_name.m4a", originalBytes)
+            val provider = VanishingRenameMediaStoreProvider(
+                oldId = oldId,
+                newId = newId,
+                backingFile = backingFile,
+                initialName = "Very Long Old File Name.m4a",
+                relativePath = "Music/",
+                mode = VanishingRenameMediaStoreProvider.Mode.MOVE_TO_NEW_ID_ON_RENAME,
+            )
+            registerMediaStoreProvider(app, provider)
+            db.trackDao().insertNewTracks(
+                listOf(
+                    TrackEntity(
+                        id = oldId,
+                        title = "Very Long Old File Name",
+                        artist = "A",
+                        album = "B",
+                        folderName = "Music",
+                        folderPath = "Music/",
+                        duration = 120_000L,
+                        size = originalBytes.size.toLong(),
+                        mimeType = "audio/mp4",
+                        dateAdded = 10L,
+                        dateModified = 20L,
+                        uri = "content://media/external/audio/media/$oldId",
+                        albumArtUri = null,
+                        fileName = "Very Long Old File Name.m4a",
+                    ),
+                ),
+            )
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes("TAGGED_LIFE_LETTERS".toByteArray())
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            val repo = LocalMediaLibraryRepository(
+                context = app,
+                trackDao = db.trackDao(),
+                playlistDao = db.playlistDao(),
+                trackLyricsDao = db.trackLyricsDao(),
+                trackStatsDao = db.trackStatsDao(),
+                trackOverrideDao = db.trackOverrideDao(),
+                bookmarkDao = db.bookmarkDao(),
+                audioScanner = AudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                safHiddenAudioScanner = SafHiddenAudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                contentResolver = app.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+                audioFileTitleUpdater = updater,
+            )
+            val staleTrack = sampleMediaTrack(
+                id = oldId,
+                title = "Very Long Old File Name",
+                fileName = "Very Long Old File Name.m4a",
+                mimeType = "audio/mp4",
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(folderPath = "Music/")
+
+            val controller = FakeRecordingPlayerController(initial = PlayerUiState(currentTrack = null, queue = emptyList()))
+            val vm = PlayerViewModel(
+                appContext = app,
+                playerController = controller,
+                equalizerManager = object : EqualizerManager {
+                    override val state: StateFlow<EqualizerUiState> = MutableStateFlow(EqualizerUiState())
+                    override fun attachAudioSession(audioSessionId: Int) {}
+                    override fun setEnabled(enabled: Boolean) {}
+                    override fun selectPreset(preset: com.vplayer.core.player.model.EqualizerPreset) {}
+                    override fun setBandLevel(bandIndex: Short, levelMb: Short) {}
+                    override fun setBassBoostStrength(strength: Int) {}
+                    override fun release() {}
+                },
+                sleepTimerManager = DefaultSleepTimerManager(),
+                mediaLibraryRepository = repo,
+                lyricsPreferencesStore = LyricsPreferencesStore(app, Dispatchers.Unconfined),
+            )
+
+            vm.applyTrackTitleToFile(track = staleTrack, newTitle = "LIFE LETTERS", fontKey = null)
+            withTimeout(5_000L) {
+                while (controller.lastReload == null) delay(20L)
+            }
+
+            assertEquals(newId, repo.resolveCurrentTrackId(oldId))
+            val resolvedTrack = repo.resolveLatestTrack(staleTrack)
+            assertEquals(newId, resolvedTrack.id)
+            assertEquals("content://media/external/audio/media/$newId", resolvedTrack.contentUri)
+            val resolvedQueue = repo.resolveLatestQueue(listOf(staleTrack))
+            assertEquals(newId, resolvedQueue.single().id)
+            assertEquals("content://media/external/audio/media/$newId", resolvedQueue.single().contentUri)
+            assertEquals(oldId, controller.lastReload?.trackId)
+            assertEquals(newId, controller.lastReload?.newTrackId)
+            assertEquals("content://media/external/audio/media/$newId", controller.lastReload?.contentUri)
         }
 
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {

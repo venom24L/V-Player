@@ -8,8 +8,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -106,6 +108,29 @@ fun PlayerRoute(
         } else {
             viewModel.notifyFileEditFailed()
         }
+    }
+
+    var activeRecoverableAction by remember {
+        mutableStateOf<PlayerViewModel.PendingRecoverableEditAction?>(null)
+    }
+    val recoverableEditLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val action = activeRecoverableAction
+        activeRecoverableAction = null
+        if (action != null) {
+            viewModel.onRecoverableEditPermissionResult(
+                granted = result.resultCode == Activity.RESULT_OK,
+                action = action,
+            )
+        }
+    }
+    val pendingRecoverableEdit by viewModel.pendingRecoverableEdit.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingRecoverableEdit) {
+        val action = pendingRecoverableEdit ?: return@LaunchedEffect
+        val consumed = viewModel.consumePendingRecoverableEdit() ?: return@LaunchedEffect
+        activeRecoverableAction = consumed
+        recoverableEditLauncher.launch(IntentSenderRequest.Builder(consumed.intentSender).build())
     }
 
     NowPlayingScreen(
