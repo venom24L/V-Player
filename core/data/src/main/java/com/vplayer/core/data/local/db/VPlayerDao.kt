@@ -348,10 +348,44 @@ interface TrackDao {
     @Query("DELETE FROM track_overrides WHERE trackId = :trackId")
     suspend fun deleteTrackOverrideByTrackId(trackId: Long)
 
+    @Query("SELECT * FROM track_stats WHERE trackId = :trackId LIMIT 1")
+    suspend fun getTrackStatsByTrackIdInternal(trackId: Long): TrackStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackStatsInternal(entry: TrackStatsEntity)
+
+    @Query("DELETE FROM track_stats WHERE trackId = :trackId")
+    suspend fun deleteTrackStatsByTrackIdInternal(trackId: Long)
+
+    @Query("SELECT * FROM bookmarks WHERE trackId = :trackId")
+    suspend fun getBookmarksByTrackIdInternal(trackId: Long): List<BookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertBookmarkInternal(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE trackId = :trackId")
+    suspend fun deleteBookmarksByTrackIdInternal(trackId: Long)
+
+    @Query("SELECT * FROM track_lyrics WHERE trackId = :trackId LIMIT 1")
+    suspend fun getTrackLyricsByTrackIdInternal(trackId: Long): TrackLyricsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackLyricsInternal(entry: TrackLyricsEntity)
+
+    @Query("SELECT * FROM playlist_track_cross_ref WHERE trackId = :trackId")
+    suspend fun getPlaylistRefsByTrackIdInternal(trackId: Long): List<PlaylistTrackCrossRef>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistRefsInternal(refs: List<PlaylistTrackCrossRef>)
+
     /**
      * Atomically updates track file identity and re-computes `fingerprint` across `track_stats`,
      * `track_overrides`, and `bookmarks`, strictly preserving play counts, custom covers, edge softness,
-     * bookmarks, lyrics, favorites, and playlist memberships.
+     * bookmarks, lyrics, favorites, playback position, and playlist memberships.
+     *
+     * When MediaStore assigns a new `_ID` after renaming (`newTrackId > 0L && newTrackId != trackId`),
+     * migrates EVERY related row to `newTrackId` before removing the old `tracks` row so zero user
+     * data is lost to foreign-key cascades or orphaned rows.
      */
     @Transaction
     suspend fun applyTrackFileRenameAndMetadataUpdate(
@@ -364,7 +398,9 @@ interface TrackDao {
         newAlbumArtUri: String?,
         fontKey: String?,
         durationFallbackMs: Long = 0L,
+        newTrackId: Long = trackId,
     ): String {
+        val targetId = if (newTrackId > 0L) newTrackId else trackId
         val existingTrack = getTrackById(trackId)
         val durationMs = existingTrack?.duration ?: durationFallbackMs
         val newFingerprint = TrackFingerprint.build(
@@ -373,6 +409,140 @@ interface TrackDao {
             fileName = newFileName,
             fallbackTitle = newTitle,
         )
+
+        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (targetId != trackId && existingTrack != null) {
+            val oldStats = getTrackStatsByTrackIdInternal(trackId)
+            val targetStats = getTrackStatsByTrackIdInternal(targetId)
+            val oldOverride = getTrackOverrideByTrackId(trackId)
+            val targetOverride = getTrackOverrideByTrackId(targetId)
+            val oldLyrics = getTrackLyricsByTrackIdInternal(trackId)
+            val oldBookmarks = getBookmarksByTrackIdInternal(trackId)
+            val oldPlaylistRefs = getPlaylistRefsByTrackIdInternal(trackId)
+            val existingTargetTrack = getTrackById(targetId)
+
+            val migratedTrack = existingTrack.copy(
+                id = targetId,
+                title = newTitle,
+                fileName = newFileName,
+                size = newSizeBytes,
+                dateModified = newDateModifiedSec,
+                uri = newUri,
+                albumArtUri = newAlbumArtUri,
+                playCount = maxOf(existingTrack.playCount, existingTargetTrack?.playCount ?: 0),
+                isFavorite = existingTrack.isFavorite || (existingTargetTrack?.isFavorite == true),
+                lastPlayedPosition = existingTrack.lastPlayedPosition.takeIf { it > 0L }
+                    ?: existingTargetTrack?.lastPlayedPosition
+                    ?: 0L,
+                lastPlayedAtMs = maxOf(existingTrack.lastPlayedAtMs, existingTargetTrack?.lastPlayedAtMs ?: 0L),
+                skipCount = maxOf(existingTrack.skipCount, existingTargetTrack?.skipCount ?: 0),
+                isHidden = existingTrack.isHidden || (existingTargetTrack?.isHidden == true),
+            )
+            // Insert/update target row BEFORE deleting old row so FK cascades never lose playlists/lyrics.
+            val inserted = insertNewTracks(listOf(migratedTrack))
+            if (inserted.firstOrNull() == -1L) {
+                updateTrackMetadata(
+                    id = targetId,
+                    title = migratedTrack.title,
+                    artist = migratedTrack.artist,
+                    album = migratedTrack.album,
+                    folderName = migratedTrack.folderName,
+                    folderPath = migratedTrack.folderPath,
+                    duration = migratedTrack.duration,
+                    size = migratedTrack.size,
+                    mimeType = migratedTrack.mimeType,
+                    dateAdded = migratedTrack.dateAdded,
+                    uri = migratedTrack.uri,
+                    albumArtUri = migratedTrack.albumArtUri,
+                    dateModified = migratedTrack.dateModified,
+                    fileName = migratedTrack.fileName,
+                )
+                if (migratedTrack.lastPlayedPosition > 0L) {
+                    updateLastPlayedPosition(targetId, migratedTrack.lastPlayedPosition)
+                }
+                if (migratedTrack.isFavorite) {
+                    setFavorite(targetId, true)
+                }
+                if (migratedTrack.isHidden) {
+                    setHidden(targetId, true)
+                }
+            }
+
+            if (oldPlaylistRefs.isNotEmpty()) {
+                insertPlaylistRefsInternal(
+                    oldPlaylistRefs.map { it.copy(trackId = targetId) },
+                )
+            }
+            if (oldLyrics != null) {
+                upsertTrackLyricsInternal(oldLyrics.copy(trackId = targetId))
+            }
+
+            if (oldStats != null || targetStats != null) {
+                val mergedHasLyrics = (oldStats?.hasLyrics == true) || (targetStats?.hasLyrics == true)
+                val mergedDismissed = ((oldStats?.lyricsDismissed == true) || (targetStats?.lyricsDismissed == true)) && !mergedHasLyrics
+                upsertTrackStatsInternal(
+                    TrackStatsEntity(
+                        trackId = targetId,
+                        fingerprint = newFingerprint,
+                        manualPlayCount = (oldStats?.manualPlayCount ?: 0) + (targetStats?.manualPlayCount ?: 0),
+                        lastManualPlayedAt = maxOf(oldStats?.lastManualPlayedAt ?: 0L, targetStats?.lastManualPlayedAt ?: 0L),
+                        hasLyrics = mergedHasLyrics,
+                        lyricsScannedDateModified = maxOf(
+                            oldStats?.lyricsScannedDateModified ?: -1L,
+                            targetStats?.lyricsScannedDateModified ?: -1L,
+                        ),
+                        lyricsDismissed = mergedDismissed,
+                    ),
+                )
+                deleteTrackStatsByTrackIdInternal(trackId)
+            }
+
+            val preservedCoverPath = oldOverride?.coverPath?.takeIf { it.isNotBlank() }
+                ?: targetOverride?.coverPath?.takeIf { it.isNotBlank() }
+            val preservedEdgeSoftness = oldOverride?.edgeSoftness ?: targetOverride?.edgeSoftness
+            val mergedFontKey = normalizedFontKey ?: oldOverride?.fontKey ?: targetOverride?.fontKey
+            if (mergedFontKey == null && preservedCoverPath.isNullOrBlank() && preservedEdgeSoftness == null) {
+                deleteTrackOverrideByTrackId(targetId)
+            } else {
+                upsertTrackOverrideInternal(
+                    TrackOverrideEntity(
+                        trackId = targetId,
+                        fingerprint = newFingerprint,
+                        customTitle = null,
+                        fontKey = mergedFontKey,
+                        coverPath = preservedCoverPath,
+                        edgeSoftness = preservedEdgeSoftness,
+                    ),
+                )
+            }
+            deleteTrackOverrideByTrackId(trackId)
+
+            if (oldBookmarks.isNotEmpty()) {
+                for (bm in oldBookmarks) {
+                    insertBookmarkInternal(
+                        BookmarkEntity(
+                            trackId = targetId,
+                            fingerprint = newFingerprint,
+                            positionMs = bm.positionMs,
+                        ),
+                    )
+                }
+                deleteBookmarksByTrackIdInternal(trackId)
+            }
+            updateBookmarksFingerprintByTrackId(trackId = targetId, fingerprint = newFingerprint)
+
+            if (existingTrack.isHidden) {
+                val oldKeys = HiddenTrackKey.candidateKeysForTrack(existingTrack)
+                if (oldKeys.isNotEmpty()) {
+                    deleteHiddenTrackKeys(oldKeys.toList())
+                }
+                upsertHiddenTrackKey(HiddenTrackKey.fromTrack(migratedTrack))
+            }
+
+            deleteTrackById(trackId)
+            return newFingerprint
+        }
 
         updateTrackFileIdentity(
             trackId = trackId,
@@ -388,7 +558,6 @@ interface TrackDao {
         updateBookmarksFingerprintByTrackId(trackId = trackId, fingerprint = newFingerprint)
 
         val existingOverride = getTrackOverrideByTrackId(trackId)
-        val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
         val preservedCoverPath = existingOverride?.coverPath
         val preservedEdgeSoftness = existingOverride?.edgeSoftness
         if (

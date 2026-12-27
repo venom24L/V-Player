@@ -123,17 +123,28 @@ class Media3PlayerController private constructor(
     private var pendingPlayRequestSeq: Long = 0L
     private var reloadingTrackId: Long? = null
     private var isAutoTransitionGapObserved: Boolean = false
+    private var savedShufflePreferenceLoaded: Boolean = false
+    private var savedShuffleValue: Boolean = false
+    private var userToggledShuffleBeforeRestore: Boolean = false
+    private var appliedSavedShuffleToController: Boolean = false
 
     init {
         controllerScope.launch {
             val savedSpeed = preferencesStore.getSavedPreferences().playbackSpeed
             val savedShuffle = runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
                 .getOrDefault(false)
+            savedShuffleValue = savedShuffle
+            savedShufflePreferenceLoaded = true
             _uiState.update {
                 it.copy(
                     playbackSpeed = savedSpeed,
-                    isShuffleEnabled = savedShuffle,
+                    isShuffleEnabled = if (userToggledShuffleBeforeRestore) it.isShuffleEnabled else savedShuffle,
                 )
+            }
+            val connected = mediaController
+            if (connected != null && connected.isConnected) {
+                applySavedShuffleIfNeeded(connected)
+                syncFromController()
             }
         }
         controllerScope.launch {
@@ -199,8 +210,15 @@ class Media3PlayerController private constructor(
                 } else {
                     listOf(enrichedCurrent) + enrichedTracks
                 }
+                val effectiveShuffle = if (userToggledShuffleBeforeRestore) {
+                    state.isShuffleEnabled
+                } else if (savedShufflePreferenceLoaded) {
+                    savedShuffleValue
+                } else {
+                    true
+                }
                 val restoredShuffleOrder = if (
-                    state.isShuffleEnabled &&
+                    effectiveShuffle &&
                     snapshot.shuffleOrder.size == finalQueue.size &&
                     QueueOrderOperations.isPermutation(snapshot.shuffleOrder.toIntArray(), finalQueue.size)
                 ) {
@@ -811,6 +829,8 @@ class Media3PlayerController private constructor(
     }
 
     override fun enableOrReshuffle() {
+        userToggledShuffleBeforeRestore = true
+        appliedSavedShuffleToController = true
         _uiState.update { it.copy(isShuffleEnabled = true) }
         controllerScope.launch(ioDispatcher) {
             appPreferencesStore.setShuffleEnabled(true)
@@ -830,6 +850,8 @@ class Media3PlayerController private constructor(
     }
 
     override fun setShuffleEnabled(enabled: Boolean) {
+        userToggledShuffleBeforeRestore = true
+        appliedSavedShuffleToController = true
         _uiState.update { it.copy(isShuffleEnabled = enabled) }
         controllerScope.launch(ioDispatcher) {
             appPreferencesStore.setShuffleEnabled(enabled)
@@ -1254,9 +1276,11 @@ class Media3PlayerController private constructor(
         dateModifiedSec: Long,
         positionMs: Long,
         wasPlaying: Boolean,
+        newTrackId: Long,
     ) {
         withContext(Dispatchers.Main.immediate) {
-            if (reloadingTrackId == trackId) {
+            val resolvedTrackId = newTrackId.takeIf { it > 0L } ?: trackId
+            if (reloadingTrackId == trackId || reloadingTrackId == resolvedTrackId) {
                 reloadingTrackId = null
             }
             val normalizedFontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -1270,7 +1294,7 @@ class Media3PlayerController private constructor(
                         val refreshedModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else current.dateModifiedSec
                         val refreshedArtUri = if (current.mediaType == MediaType.AUDIO) {
                             EmbeddedTrackArtwork.resolveArtUri(
-                                trackId = trackId,
+                                trackId = resolvedTrackId,
                                 dateModifiedSec = refreshedModifiedSec,
                                 contentUri = resolvedUri,
                                 albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(current.albumArtUri)) null else current.albumArtUri,
@@ -1281,6 +1305,7 @@ class Media3PlayerController private constructor(
                             current.albumArtUri
                         }
                         current.copy(
+                            id = resolvedTrackId,
                             title = normalizedTitle.ifBlank { current.title },
                             originalTitle = normalizedTitle.ifBlank { current.originalTitle.ifBlank { current.title } },
                             fontKey = normalizedFontKey,
@@ -1299,7 +1324,7 @@ class Media3PlayerController private constructor(
                             val refreshedModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else item.dateModifiedSec
                             val refreshedArtUri = if (item.mediaType == MediaType.AUDIO) {
                                 EmbeddedTrackArtwork.resolveArtUri(
-                                    trackId = trackId,
+                                    trackId = resolvedTrackId,
                                     dateModifiedSec = refreshedModifiedSec,
                                     contentUri = resolvedUri,
                                     albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(item.albumArtUri)) null else item.albumArtUri,
@@ -1310,6 +1335,7 @@ class Media3PlayerController private constructor(
                                 item.albumArtUri
                             }
                             item.copy(
+                                id = resolvedTrackId,
                                 title = normalizedTitle.ifBlank { item.title },
                                 originalTitle = normalizedTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
                                 fontKey = normalizedFontKey,
@@ -1336,7 +1362,7 @@ class Media3PlayerController private constructor(
             }
 
             val updatedCurrentTrack = _uiState.value.currentTrack
-            if (updatedCurrentTrack?.id == trackId) {
+            if (updatedCurrentTrack?.id == resolvedTrackId) {
                 val updatedQueueSnapshot = _uiState.value.queue
                 controllerScope.launch(ioDispatcher) {
                     runCatching {
@@ -1355,6 +1381,7 @@ class Media3PlayerController private constructor(
                 if (controller.isSessionCommandAvailable(cmd)) {
                     val args = Bundle().apply {
                         putLong(PlaybackService.EXTRA_TRACK_ID, trackId)
+                        putLong(PlaybackService.EXTRA_NEW_TRACK_ID, resolvedTrackId)
                         putString(PlaybackService.EXTRA_TRACK_TITLE, normalizedTitle)
                         putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
                         putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
@@ -1365,7 +1392,7 @@ class Media3PlayerController private constructor(
                     syncFromController()
                     updatePositionTicker()
                 } else {
-                    updateTrackMetadata(trackId = trackId, displayTitle = normalizedTitle, fontKey = normalizedFontKey)
+                    updateTrackMetadata(trackId = resolvedTrackId, displayTitle = normalizedTitle, fontKey = normalizedFontKey)
                 }
             }
         }
@@ -1729,6 +1756,7 @@ class Media3PlayerController private constructor(
                                 mediaController = controller
                                 controller.addListener(playerListener)
                             }
+                            applySavedShuffleIfNeeded(controller)
                             flushPendingActions(controller)
                             syncFromController()
                             updatePositionTicker()
@@ -1794,16 +1822,34 @@ class Media3PlayerController private constructor(
         }
     }
 
+    private fun applySavedShuffleIfNeeded(controller: MediaController) {
+        if (!savedShufflePreferenceLoaded || userToggledShuffleBeforeRestore || appliedSavedShuffleToController) {
+            return
+        }
+        appliedSavedShuffleToController = true
+        if (controller.shuffleModeEnabled != savedShuffleValue) {
+            AppErrorLog.info(
+                tag = "MediaController.shuffle",
+                message = "Applying persisted shuffle state ($savedShuffleValue) after MediaController connection",
+            )
+            controller.shuffleModeEnabled = savedShuffleValue
+        }
+    }
+
     private fun restoreControllerQueueAndSeek(
         controller: MediaController,
         queue: List<MediaTrack>,
         startIndex: Int,
         startPositionMs: Long,
     ) {
-        val desiredShuffle = _uiState.value.isShuffleEnabled
-        if (controller.shuffleModeEnabled != desiredShuffle) {
-            controller.shuffleModeEnabled = desiredShuffle
+        val desiredShuffle = if (userToggledShuffleBeforeRestore) {
+            _uiState.value.isShuffleEnabled
+        } else if (savedShufflePreferenceLoaded) {
+            savedShuffleValue
+        } else {
+            _uiState.value.isShuffleEnabled
         }
+        appliedSavedShuffleToController = true
         val desiredSpeed = _uiState.value.playbackSpeed
         if (controller.playbackParameters.speed != desiredSpeed) {
             controller.setPlaybackParameters(
@@ -1827,6 +1873,11 @@ class Media3PlayerController private constructor(
             source = PlaybackSource.RESTORE,
             shuffleOrder = restoredOrder,
         )
+        // Set shuffle mode AFTER registering pendingRestoredShuffleOrder so PlaybackService
+        // restores the saved shuffle order instead of generating a random one.
+        if (controller.shuffleModeEnabled != desiredShuffle) {
+            controller.shuffleModeEnabled = desiredShuffle
+        }
         try {
             controller.setMediaItems(
                 queue.map { it.toMediaItem() },
@@ -1851,11 +1902,20 @@ class Media3PlayerController private constructor(
                 startPositionMs.coerceAtLeast(0L),
             )
         }
+        if (controller.shuffleModeEnabled != desiredShuffle) {
+            controller.shuffleModeEnabled = desiredShuffle
+        }
+        syncFromController()
     }
 
     private fun syncFromController() {
         val controller = mediaController ?: return
+        if (!appliedSavedShuffleToController && savedShufflePreferenceLoaded) {
+            applySavedShuffleIfNeeded(controller)
+        }
         val existingState = _uiState.value
+        val canTrustControllerShuffle =
+            appliedSavedShuffleToController || userToggledShuffleBeforeRestore || !savedShufflePreferenceLoaded
 
         // On cold start PlaybackService connects idle with mediaItemCount == 0 while _uiState
         // already holds the restored session track & timestamp for the Mini Player. Preserve it.
@@ -1871,7 +1931,7 @@ class Media3PlayerController private constructor(
                         controller.playbackParameters.speed,
                     ),
                     repeatMode = controller.repeatMode.toRepeatModeState(),
-                    isShuffleEnabled = controller.shuffleModeEnabled,
+                    isShuffleEnabled = if (canTrustControllerShuffle) controller.shuffleModeEnabled else state.isShuffleEnabled,
                 )
             }
             return
@@ -1953,7 +2013,7 @@ class Media3PlayerController private constructor(
                     controller.playbackParameters.speed,
                 ),
                 repeatMode = controller.repeatMode.toRepeatModeState(),
-                isShuffleEnabled = controller.shuffleModeEnabled,
+                isShuffleEnabled = if (canTrustControllerShuffle) controller.shuffleModeEnabled else state.isShuffleEnabled,
                 shuffleOrder = reportedShuffleOrder,
                 trackRepeatCount = TrackRepeatController.normalize(reportedRepeatCount),
                 errorMessage = state.errorMessage,

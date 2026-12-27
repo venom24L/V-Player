@@ -559,6 +559,7 @@ class PlayerViewModel @Inject constructor(
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
+                    val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
                     val hasCoverChange = removeCover || !pickedCoverUri.isNullOrBlank() || edgeSoftness != null
                     val coverAction = when {
                         removeCover -> com.vplayer.core.data.repository.TrackCoverAction.Remove
@@ -567,7 +568,7 @@ class PlayerViewModel @Inject constructor(
                     }
                     val savedOverride = if (hasCoverChange) {
                         mediaLibraryRepository.updateTrackVisualOverride(
-                            trackId = track.id,
+                            trackId = resolvedTrackId,
                             customTitle = null,
                             fontKey = normalizedFontKey,
                             coverAction = coverAction,
@@ -585,6 +586,7 @@ class PlayerViewModel @Inject constructor(
                             dateModifiedSec = result.newDateModifiedSec,
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
+                            newTrackId = resolvedTrackId,
                         )
                     } else if (playerController.uiState.value.queue.any { it.id == track.id }) {
                         playerController.reloadTrackAfterFileEdit(
@@ -595,11 +597,12 @@ class PlayerViewModel @Inject constructor(
                             dateModifiedSec = result.newDateModifiedSec,
                             positionMs = 0L,
                             wasPlaying = false,
+                            newTrackId = resolvedTrackId,
                         )
                     }
                     if (hasCoverChange) {
                         playerController.updateTrackAppearance(
-                            trackId = track.id,
+                            trackId = resolvedTrackId,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
                             coverPath = savedOverride?.coverPath,

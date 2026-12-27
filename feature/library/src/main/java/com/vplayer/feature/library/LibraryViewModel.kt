@@ -81,6 +81,7 @@ class LibraryViewModel @Inject constructor(
     private var lyricsScanJob: Job? = null
     private var pendingLyricsRescan = false
     private var pendingFollowUpRefresh = false
+    private var pendingRefreshAfterFileEdit = false
     private var hasCompletedInitialResume = false
     private val pendingTrashTracksLock = Any()
     private var pendingTrashTracks: List<MediaTrack> = emptyList()
@@ -589,6 +590,32 @@ class LibraryViewModel @Inject constructor(
         } else {
             isLoading.value = false
         }
+        // Automatically copy any unexported backups in filesDir/vplayer_edit_backups
+        // to Music/V-Player Recovered off the main thread without deleting backups.
+        viewModelScope.launch {
+            val exportResult = runCatching { audioRecoveryManager.exportEditBackupsToRecoveredFolder() }
+                .onFailure { t ->
+                    AppErrorLog.warn("LibraryViewModel.recovery", "Auto backup export failed", t)
+                }
+                .getOrNull()
+            if (exportResult != null && exportResult.exportedCount > 0) {
+                AppErrorLog.info(
+                    tag = "LibraryViewModel.recovery",
+                    message = "Auto-exported ${exportResult.exportedCount} backup file(s) to Music/V-Player Recovered (backups retained)",
+                )
+                if (hasPermission.value) {
+                    refreshLibrary(initial = false, silent = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            mediaLibraryRepository.isFileEditInProgress.collect { inProgress ->
+                if (!inProgress && pendingRefreshAfterFileEdit) {
+                    pendingRefreshAfterFileEdit = false
+                    refreshLibrary(initial = false, silent = true)
+                }
+            }
+        }
     }
 
     fun onPermissionResult(granted: Boolean) {
@@ -615,6 +642,11 @@ class LibraryViewModel @Inject constructor(
 
     fun onForegroundResumed() {
         mediaStoreChangeObserver.start(viewModelScope) {
+            if (mediaLibraryRepository.isFileEditInProgress.value) {
+                pendingRefreshAfterFileEdit = true
+                AppErrorLog.info("LibrarySync", "Deferred MediaStoreChangeObserver sync while file edit is active")
+                return@start
+            }
             refreshLibrary(initial = false, silent = true)
         }
         if (!hasCompletedInitialResume) {
@@ -657,6 +689,11 @@ class LibraryViewModel @Inject constructor(
                 }
                 mediaLibraryRepository.refreshCachedVideoTracks()
             }
+            return
+        }
+        if (mediaLibraryRepository.isFileEditInProgress.value) {
+            pendingRefreshAfterFileEdit = true
+            AppErrorLog.info("LibrarySync", "Deferred refreshLibrary while file edit is active")
             return
         }
         if (refreshJob?.isActive == true) {
@@ -1181,6 +1218,7 @@ class LibraryViewModel @Inject constructor(
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
+                    val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
                     val hasCoverChange = removeCover || !pickedCoverUri.isNullOrBlank() || edgeSoftness != null
                     val coverAction = when {
                         removeCover -> com.vplayer.core.data.repository.TrackCoverAction.Remove
@@ -1189,7 +1227,7 @@ class LibraryViewModel @Inject constructor(
                     }
                     val savedOverride = if (hasCoverChange) {
                         mediaLibraryRepository.updateTrackVisualOverride(
-                            trackId = track.id,
+                            trackId = resolvedTrackId,
                             customTitle = null,
                             fontKey = normalizedFontKey,
                             coverAction = coverAction,
@@ -1207,6 +1245,7 @@ class LibraryViewModel @Inject constructor(
                             dateModifiedSec = result.newDateModifiedSec,
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
+                            newTrackId = resolvedTrackId,
                         )
                     } else if (playerController.uiState.value.queue.any { it.id == track.id }) {
                         playerController.reloadTrackAfterFileEdit(
@@ -1217,11 +1256,12 @@ class LibraryViewModel @Inject constructor(
                             dateModifiedSec = result.newDateModifiedSec,
                             positionMs = 0L,
                             wasPlaying = false,
+                            newTrackId = resolvedTrackId,
                         )
                     }
                     if (hasCoverChange) {
                         playerController.updateTrackAppearance(
-                            trackId = track.id,
+                            trackId = resolvedTrackId,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
                             coverPath = savedOverride?.coverPath,

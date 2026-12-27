@@ -150,6 +150,117 @@ class AudioRecoveryManager @Inject constructor(
         )
     }
 
+    /**
+     * Copies EVERY non-empty file inside `filesDir/vplayer_edit_backups` (including `bak_1000132375_...m4a`)
+     * into `Music/V-Player Recovered` as new files via MediaStore.
+     * - Idempotent across app launches using a persistent ledger keyed by relative path, size, and mtime.
+     * - NEVER deletes or modifies any backup file inside `filesDir/vplayer_edit_backups`.
+     */
+    suspend fun exportEditBackupsToRecoveredFolder(): RecoveryExportResult = withContext(ioDispatcher) {
+        val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
+        if (!backupDir.exists() || !backupDir.isDirectory) {
+            return@withContext RecoveryExportResult(exportedCount = 0, failedCount = 0, exportedUris = emptyList())
+        }
+
+        val backupFiles = ArrayList<File>()
+        val stack = ArrayDeque<File>()
+        stack.addLast(backupDir)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                if (child.isDirectory) {
+                    stack.addLast(child)
+                } else if (child.isFile) {
+                    val size = runCatching { child.length() }.getOrDefault(0L)
+                    if (size > 0L) {
+                        backupFiles.add(child)
+                    }
+                }
+            }
+        }
+
+        if (backupFiles.isEmpty()) {
+            return@withContext RecoveryExportResult(exportedCount = 0, failedCount = 0, exportedUris = emptyList())
+        }
+
+        val prefs = context.getSharedPreferences(BACKUP_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
+        val alreadyExported = prefs.getStringSet(KEY_EXPORTED_BACKUP_SIGNATURES, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        val existingRecoveredNames = queryExistingRecoveredNames().toMutableSet()
+        val exportedUris = ArrayList<String>()
+        var failedCount = 0
+        var ledgerChanged = false
+
+        val sortedBackups = backupFiles.sortedBy { it.name.lowercase(Locale.ROOT) }
+        for (file in sortedBackups) {
+            val relPath = runCatching { file.relativeTo(backupDir).path }.getOrDefault(file.name)
+            val sizeBytes = runCatching { file.length() }.getOrDefault(0L)
+            val modifiedMs = runCatching { file.lastModified() }.getOrDefault(0L)
+            val signature = "$relPath|$sizeBytes|$modifiedMs"
+            if (signature in alreadyExported) {
+                continue
+            }
+
+            val detectedMime = resolveMimeType(
+                fileName = file.name,
+                rawMime = sniffAudioHeaderMime(file).orEmpty(),
+            )
+            val displayName = sanitizeBackupExportFileName(rawName = file.name, mimeType = detectedMime)
+            val candidate = RecoveryCandidate(
+                id = "backup:$relPath",
+                displayName = displayName,
+                source = RecoveryCandidateSource.FILES_DIR_BACKUP,
+                sourceUriOrPath = file.absolutePath,
+                sizeBytes = sizeBytes,
+                modifiedAtMs = modifiedMs,
+                mimeType = detectedMime,
+            )
+
+            val exportedUri = exportSingleCandidate(
+                candidate = candidate,
+                existingNames = existingRecoveredNames,
+            )
+            if (exportedUri != null) {
+                exportedUris.add(exportedUri.toString())
+                alreadyExported.add(signature)
+                ledgerChanged = true
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Auto-recovered backup '$relPath' ($sizeBytes bytes) -> $exportedUri (backup preserved)",
+                )
+            } else {
+                failedCount++
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "Failed auto-recovering backup '$relPath' ($sizeBytes bytes); backup preserved",
+                )
+            }
+        }
+
+        if (ledgerChanged) {
+            prefs.edit().putStringSet(KEY_EXPORTED_BACKUP_SIGNATURES, alreadyExported).apply()
+        }
+
+        RecoveryExportResult(
+            exportedCount = exportedUris.size,
+            failedCount = failedCount,
+            exportedUris = exportedUris,
+        )
+    }
+
+    private fun sanitizeBackupExportFileName(rawName: String, mimeType: String): String {
+        val trimmed = rawName.trim()
+        val rawExt = trimmed.substringAfterLast('.', "").takeIf { it.isNotBlank() && it != trimmed }
+        val ext = rawExt?.lowercase(Locale.ROOT)
+            ?.takeIf { it != "tmp" }
+            ?: AudioFileNameUtils.extractExtension("", mimeType).ifBlank { "m4a" }
+        val base = if (rawExt != null) trimmed.substringBeforeLast('.') else trimmed
+        val cleanBase = AudioFileNameUtils.sanitizeFileBaseName(base, fallback = "recovered_backup")
+        return "$cleanBase.$ext"
+    }
+
     private fun scanDirectory(
         root: File?,
         source: RecoveryCandidateSource,
@@ -566,6 +677,8 @@ class AudioRecoveryManager @Inject constructor(
         private const val TAG = "AudioRecoveryManager"
         const val RECOVERED_FOLDER_NAME = "V-Player Recovered"
         const val RECOVERED_RELATIVE_PATH = "Music/$RECOVERED_FOLDER_NAME/"
+        private const val BACKUP_EXPORT_PREFS_NAME = "vplayer_backup_recovery_ledger"
+        private const val KEY_EXPORTED_BACKUP_SIGNATURES = "exported_backup_signatures"
         private const val COPY_BUFFER_BYTES = 32 * 1024
 
         private val TRASHED_PREFIX_REGEX = Regex("^\\.trashed-\\d+-(.+)$")

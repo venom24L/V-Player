@@ -126,6 +126,76 @@ class AudioRecoveryManagerTest {
             exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
         }
 
+    @Test
+    fun `exportEditBackupsToRecoveredFolder copies all backups including bak_1000132375 m4a preserves sources and is idempotent`(): Unit =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            context.getSharedPreferences("vplayer_backup_recovery_ledger", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+
+            val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME).apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val m4aBytes = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'M'.code.toByte(), '4'.code.toByte(), 'A'.code.toByte(), ' '.code.toByte())
+            val bakM4a = File(backupDir, "bak_1000132375_abc123.m4a").apply {
+                writeBytes(m4aBytes)
+                createdFiles.add(this)
+            }
+            val unknownBytes = "RAW_BACKUP_PAYLOAD_NO_EXT".toByteArray()
+            val bakOther = File(backupDir, "bak_1000132376_raw.bin").apply {
+                writeBytes(unknownBytes)
+                createdFiles.add(this)
+            }
+
+            val exportTargetDir = File(context.filesDir, "recovered_auto_exports").apply { mkdirs() }
+            val fakeProvider = RecoveryFakeMediaStoreProvider(
+                pendingFile = bakM4a,
+                trashedFile = bakOther,
+                exportDir = exportTargetDir,
+            )
+            val info = ProviderInfo().apply {
+                authority = MediaStore.AUTHORITY
+                exported = true
+            }
+            fakeProvider.attachInfo(context, info)
+            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, fakeProvider)
+
+            val manager = AudioRecoveryManager(
+                context = context,
+                contentResolver = context.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            // First launch exports both backups to Music/V-Player Recovered without deleting originals.
+            val firstResult = manager.exportEditBackupsToRecoveredFolder()
+            assertEquals(2, firstResult.exportedCount)
+            assertEquals(0, firstResult.failedCount)
+            assertEquals(2, fakeProvider.exportedRecords.size)
+            assertTrue(fakeProvider.exportedRecords.all { it.relativePath == AudioRecoveryManager.RECOVERED_RELATIVE_PATH })
+            assertTrue(fakeProvider.exportedRecords.all { it.isPending == 0 })
+
+            val exportedM4a = fakeProvider.exportedRecords.first { it.displayName.contains("bak_1000132375_abc123") }
+            assertTrue(exportedM4a.displayName.endsWith(".m4a"))
+            assertArrayEquals(m4aBytes, exportedM4a.file.readBytes())
+            val exportedOther = fakeProvider.exportedRecords.first { it.displayName.contains("bak_1000132376_raw") }
+            assertArrayEquals(unknownBytes, exportedOther.file.readBytes())
+
+            // Backups MUST still exist intact.
+            assertTrue(bakM4a.exists())
+            assertArrayEquals(m4aBytes, bakM4a.readBytes())
+            assertTrue(bakOther.exists())
+            assertArrayEquals(unknownBytes, bakOther.readBytes())
+
+            // Second launch is idempotent — zero duplicates exported!
+            val secondResult = manager.exportEditBackupsToRecoveredFolder()
+            assertEquals(0, secondResult.exportedCount)
+            assertEquals(0, secondResult.failedCount)
+            assertEquals(2, fakeProvider.exportedRecords.size)
+
+            exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+
     private class RecoveryFakeMediaStoreProvider(
         private val pendingFile: File,
         private val trashedFile: File,

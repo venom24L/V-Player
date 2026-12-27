@@ -232,6 +232,9 @@ interface MediaLibraryRepository {
     ): com.vplayer.core.data.model.TrackOverride? = null
     suspend fun resetTrackTitleAndFont(trackId: Long) {}
     suspend fun deleteTrackOverride(trackId: Long) {}
+    val isFileEditInProgress: kotlinx.coroutines.flow.StateFlow<Boolean>
+        get() = NEVER_EDITING_FLOW
+
     suspend fun applyTrackTitleToFile(
         track: MediaTrack,
         newTitle: String,
@@ -242,6 +245,11 @@ interface MediaLibraryRepository {
         kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
         message = "File editing not available",
     )
+
+    companion object {
+        private val NEVER_EDITING_FLOW: kotlinx.coroutines.flow.StateFlow<Boolean> =
+            kotlinx.coroutines.flow.MutableStateFlow(false)
+    }
 
     // Bookmarks
     fun observeBookmarks(trackId: Long): Flow<List<com.vplayer.core.data.model.TrackBookmark>> =
@@ -296,6 +304,10 @@ class LocalMediaLibraryRepository @Inject constructor(
         ioDispatcher = ioDispatcher,
         audioFileTitleUpdater = null,
     )
+
+    private val activeEditCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val _isFileEditInProgress = kotlinx.coroutines.flow.MutableStateFlow(false)
+    override val isFileEditInProgress: kotlinx.coroutines.flow.StateFlow<Boolean> = _isFileEditInProgress
 
     private val activeEditTrackIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     private val recentEditExpiryByTrackId = java.util.concurrent.ConcurrentHashMap<Long, Long>()
@@ -595,6 +607,13 @@ class LocalMediaLibraryRepository @Inject constructor(
         pendingTrashIds: Set<Long>,
     ): LibrarySyncResult =
         withContext(ioDispatcher) {
+            if (activeEditCount.get() > 0) {
+                com.vplayer.core.data.logging.AppErrorLog.info(
+                    tag = "LibrarySync",
+                    message = "Skipped LibrarySync while a file edit is in progress",
+                )
+                return@withContext LibrarySyncResult.Success(syncedTrackCount = 0)
+            }
             val existingRows = runCatching {
                 trackDao.getTracksByTypeAndSource(
                     mediaType = MediaType.AUDIO.name,
@@ -1320,7 +1339,10 @@ class LocalMediaLibraryRepository @Inject constructor(
                 kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
                 message = "AudioFileTitleUpdater unavailable",
             )
+        activeEditCount.incrementAndGet()
+        _isFileEditInProgress.value = true
         activeEditTrackIds.add(track.id)
+        var migratedTrackId = track.id
         try {
             val result = updater.updateTitleAndFileName(
                 track = track,
@@ -1329,9 +1351,13 @@ class LocalMediaLibraryRepository @Inject constructor(
                 onRollbackAfterPrepare = onRollbackAfterPrepare,
             )
             if (result is AudioFileUpdateResult.Success) {
+                migratedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
+                if (migratedTrackId != track.id) {
+                    activeEditTrackIds.add(migratedTrackId)
+                }
                 val newArtUri = if (track.mediaType == MediaType.AUDIO) {
                     EmbeddedTrackArtwork.buildUri(
-                        trackId = track.id,
+                        trackId = migratedTrackId,
                         dateModifiedSec = result.newDateModifiedSec,
                         contentUri = result.newContentUri,
                     )
@@ -1348,10 +1374,11 @@ class LocalMediaLibraryRepository @Inject constructor(
                     newAlbumArtUri = newArtUri,
                     fontKey = fontKey,
                     durationFallbackMs = track.durationMs,
+                    newTrackId = migratedTrackId,
                 )
                 com.vplayer.core.data.logging.AppErrorLog.info(
                     tag = "MediaLibraryRepository",
-                    message = "applyTrackTitleToFile DB updated trackId=${track.id} title='${result.newTitle}' file='${result.newFileName}' (stats/cover/position/playlists preserved)",
+                    message = "applyTrackTitleToFile DB updated oldTrackId=${track.id} newTrackId=$migratedTrackId title='${result.newTitle}' file='${result.newFileName}' (stats/cover/position/lyrics/bookmarks/playlists preserved)",
                 )
             } else if (result is AudioFileUpdateResult.Failure) {
                 com.vplayer.core.data.logging.AppErrorLog.warn(
@@ -1362,8 +1389,15 @@ class LocalMediaLibraryRepository @Inject constructor(
             }
             result
         } finally {
-            recentEditExpiryByTrackId[track.id] = System.currentTimeMillis() + EDIT_SYNC_GRACE_MS
+            val expiry = System.currentTimeMillis() + EDIT_SYNC_GRACE_MS
+            recentEditExpiryByTrackId[track.id] = expiry
+            if (migratedTrackId != track.id) {
+                recentEditExpiryByTrackId[migratedTrackId] = expiry
+            }
             activeEditTrackIds.remove(track.id)
+            activeEditTrackIds.remove(migratedTrackId)
+            val remaining = activeEditCount.decrementAndGet().coerceAtLeast(0)
+            _isFileEditInProgress.value = remaining > 0
         }
     }
 

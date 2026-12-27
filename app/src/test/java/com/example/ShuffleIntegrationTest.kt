@@ -8,10 +8,16 @@ import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.vplayer.core.data.local.db.TrackEntity
+import com.vplayer.core.data.local.db.VPlayerDatabase
+import com.vplayer.core.data.local.mediastore.AudioScanner
+import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.PlaybackSource
+import com.vplayer.core.data.repository.LocalMediaLibraryRepository
 import com.vplayer.core.player.engine.AppPreferencesStore
 import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
 import com.vplayer.core.player.engine.Media3PlayerController
@@ -756,6 +762,144 @@ class ShuffleIntegrationTest {
             controller.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `cold start with saved shuffle ON applies shuffleModeEnabled after MediaController connects and queue restores and matches UI state`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = com.vplayer.core.player.engine.PlaybackSessionStore(app, Dispatchers.IO)
+        val tracks = sampleTracks(app, 6)
+        val savedOrder = listOf(0, 3, 1, 5, 2, 4)
+
+        runBlocking {
+            prefsStore.setShuffleEnabled(true)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.saveSession(
+                track = tracks[0],
+                positionMs = 12_000L,
+                queue = tracks,
+                shuffleOrder = savedOrder,
+            )
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        runBlocking {
+            db.trackDao().insertNewTracks(
+                tracks.map { t ->
+                    TrackEntity(
+                        id = t.id,
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        folderName = t.folderName,
+                        folderPath = t.folderPath,
+                        duration = t.durationMs,
+                        size = t.sizeBytes,
+                        mimeType = t.mimeType,
+                        dateAdded = t.dateAddedSec,
+                        dateModified = t.dateModifiedSec,
+                        uri = t.contentUri,
+                        albumArtUri = t.albumArtUri,
+                    )
+                },
+            )
+        }
+        val repo = LocalMediaLibraryRepository(
+            context = app,
+            trackDao = db.trackDao(),
+            playlistDao = db.playlistDao(),
+            trackLyricsDao = db.trackLyricsDao(),
+            trackStatsDao = db.trackStatsDao(),
+            trackOverrideDao = db.trackOverrideDao(),
+            bookmarkDao = db.bookmarkDao(),
+            audioScanner = AudioScanner(app, app.contentResolver, Dispatchers.IO),
+            safHiddenAudioScanner = SafHiddenAudioScanner(app, app.contentResolver, Dispatchers.IO),
+            contentResolver = app.contentResolver,
+            ioDispatcher = Dispatchers.IO,
+            audioFileTitleUpdater = null,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+            playbackSessionStore = sessionStore,
+            mediaLibraryRepository = repo,
+        )
+
+        fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !predicate()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        try {
+            waitUntil {
+                controller.uiState.value.currentTrack?.id == tracks[0].id &&
+                    controller.uiState.value.queue.size == tracks.size &&
+                    controller.uiState.value.isShuffleEnabled
+            }
+            assertEquals("Expected full queue restored before seek", tracks.size, controller.uiState.value.queue.size)
+            assertTrue("Expected UI shuffle state to load as true", controller.uiState.value.isShuffleEnabled)
+
+            // Trigger controller connection & queue restore via seekTo while paused in cold-start IDLE.
+            controller.seekTo(15_000L)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null &&
+                    s.player.mediaItemCount == tracks.size &&
+                    s.player.shuffleModeEnabled &&
+                    s.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)?.size == tracks.size
+            }
+
+            val session = service.sessions.first()
+            val player = session.player
+            assertEquals(tracks.size, player.mediaItemCount)
+            assertTrue("ExoPlayer shuffleModeEnabled must be true after cold start connect & queue restore", player.shuffleModeEnabled)
+            assertEquals(
+                "UI shuffle button state must match actual player state",
+                player.shuffleModeEnabled,
+                controller.uiState.value.isShuffleEnabled,
+            )
+            val publishedOrder = session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER)
+            assertNotNull("Expected EXTRA_SHUFFLE_ORDER after cold start restore", publishedOrder)
+            assertEquals(tracks.size, publishedOrder!!.size)
+            assertEquals(0, publishedOrder[0])
+
+            // Disabling shuffle updates both player and UI button state in lockstep.
+            controller.setShuffleEnabled(false)
+            waitUntil {
+                !player.shuffleModeEnabled && !controller.uiState.value.isShuffleEnabled
+            }
+            assertFalse(player.shuffleModeEnabled)
+            assertFalse(controller.uiState.value.isShuffleEnabled)
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+            db.close()
+            runBlocking { sessionStore.clear() }
         }
     }
 }
