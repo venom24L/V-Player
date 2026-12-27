@@ -230,4 +230,50 @@ class TrackDeduplicationTest {
         val playlistTracks = playlistDao.observeTracksInPlaylist(playlistId).first().map { it.id }
         assertEquals(listOf(101L), playlistTracks)
     }
+
+    @Test
+    fun mergeExplicitDonorTrackIntoTargetMergesRenamedStaleRowIntoKeeperAndPreservesUserData() = runTest {
+        val trackDao = db.trackDao()
+        val playlistDao = db.playlistDao()
+
+        val staleOldRow = audioTrack(
+            id = 500L,
+            title = "Old Song Name",
+            folderPath = "Music/Pop",
+            fileName = "Old Song Name.m4a",
+            uri = "content://media/external/audio/media/500",
+            dateModified = 100L,
+            playCount = 11,
+            lastPlayedAtMs = 9_000L,
+            lastPlayedPosition = 62_000L,
+            isFavorite = true,
+        )
+        val editedNewRow = audioTrack(
+            id = 501L,
+            title = "Renamed Song",
+            folderPath = "Music/Pop",
+            fileName = "Renamed Song.m4a",
+            uri = "content://media/external_primary/audio/media/501",
+            dateModified = 300L,
+            playCount = 0,
+            lastPlayedAtMs = 0L,
+            lastPlayedPosition = 0L,
+            isFavorite = false,
+        )
+        trackDao.insertNewTracks(listOf(staleOldRow, editedNewRow))
+
+        val playlistId = playlistDao.insertPlaylist(PlaylistEntity(name = "Roadtrip"))
+        playlistDao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = playlistId, trackId = 500L, position = 0))
+
+        val merged = trackDao.mergeExplicitDonorTrackIntoTarget(keeperId = 501L, donorId = 500L)
+        assertEquals(1, merged)
+        assertNull(trackDao.getTrackById(500L))
+        val keeper = trackDao.getTrackById(501L)
+        assertNotNull(keeper)
+        assertEquals("Renamed Song", keeper!!.title)
+        assertEquals(11, keeper.playCount)
+        assertTrue(keeper.isFavorite)
+        assertEquals(62_000L, keeper.lastPlayedPosition)
+        assertEquals(listOf(501L), playlistDao.observeTracksInPlaylist(playlistId).first().map { it.id })
+    }
 }

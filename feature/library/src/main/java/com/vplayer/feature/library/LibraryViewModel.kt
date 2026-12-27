@@ -112,6 +112,7 @@ class LibraryViewModel @Inject constructor(
         val edgeSoftness: Float? = null,
         val permissionTargetUri: String? = null,
         val backupFilePath: String? = null,
+        val donorTrackIds: List<Long> = emptyList(),
     )
 
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
@@ -1223,6 +1224,16 @@ class LibraryViewModel @Inject constructor(
                 if (restored) {
                     val parsedId = runCatching { ContentUris.parseId(Uri.parse(targetUri)) }.getOrNull()
                     val resolvedTrackId = parsedId?.takeIf { it > 0L } ?: action.track.id
+                    val allDonors = (action.donorTrackIds + action.track.id)
+                        .filter { it > 0L && it != resolvedTrackId }
+                        .distinct()
+                    if (allDonors.isNotEmpty()) {
+                        mediaLibraryRepository.reconcileRenamedTrackInDb(
+                            oldTrackIds = allDonors,
+                            newTrackId = resolvedTrackId,
+                            newUri = targetUri,
+                        )
+                    }
                     playerController.reloadTrackAfterFileEdit(
                         trackId = action.track.id,
                         displayTitle = action.track.title,
@@ -1246,6 +1257,9 @@ class LibraryViewModel @Inject constructor(
             id = parsedId ?: action.track.id,
             contentUri = targetUri ?: action.track.contentUri,
         )
+        val retryDonorIds = (action.donorTrackIds + action.track.id)
+            .filter { it > 0L && it != retryTrack.id }
+            .distinct()
         applyTrackTitleToFile(
             track = retryTrack,
             newTitle = action.newTitle,
@@ -1253,6 +1267,7 @@ class LibraryViewModel @Inject constructor(
             pickedCoverUri = action.pickedCoverUri,
             removeCover = action.removeCover,
             edgeSoftness = action.edgeSoftness,
+            donorTrackIds = retryDonorIds,
         )
     }
 
@@ -1263,6 +1278,7 @@ class LibraryViewModel @Inject constructor(
         pickedCoverUri: String? = null,
         removeCover: Boolean = false,
         edgeSoftness: Float? = null,
+        donorTrackIds: List<Long> = emptyList(),
     ) {
         val cleanTitle = newTitle.trim()
         val coverChangedInFile = removeCover || !pickedCoverUri.isNullOrBlank()
@@ -1274,13 +1290,18 @@ class LibraryViewModel @Inject constructor(
         val resolvedSoftness = if (removeCover) null else edgeSoftness?.coerceIn(0f, 1f)?.takeIf { it > 0.005f }
         viewModelScope.launch {
             val latestTrack = mediaLibraryRepository.resolveLatestTrack(track)
+            val allDonorIds = (donorTrackIds + track.id)
+                .filter { it > 0L && it != latestTrack.id }
+                .distinct()
             var playbackSnapshot = ActiveTrackPlaybackSnapshot(isActiveTrack = false)
             val result = mediaLibraryRepository.applyTrackTitleToFile(
                 track = latestTrack,
                 newTitle = cleanTitle,
                 fontKey = normalizedFontKey,
                 beforeReplaceOriginal = {
-                    playbackSnapshot = playerController.pauseAndPrepareForFileEdit(latestTrack.id)
+                    val activeId = playerController.uiState.value.currentTrack?.id
+                    val targetPauseId = if (activeId != null && activeId in allDonorIds) activeId else latestTrack.id
+                    playbackSnapshot = playerController.pauseAndPrepareForFileEdit(targetPauseId)
                 },
                 onRollbackAfterPrepare = {
                     if (playbackSnapshot.isActiveTrack) {
@@ -1298,14 +1319,18 @@ class LibraryViewModel @Inject constructor(
                 pickedCoverUri = pickedCoverUri,
                 removeCover = removeCover,
                 edgeSoftness = edgeSoftness,
+                donorTrackIds = allDonorIds,
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
                     val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: latestTrack.id
                     val idOrUriChanged = resolvedTrackId != latestTrack.id || result.newContentUri != latestTrack.contentUri
                     if (playbackSnapshot.isActiveTrack) {
+                        val reloadSourceId = playerController.uiState.value.currentTrack?.id
+                            ?.takeIf { it == latestTrack.id || it in allDonorIds }
+                            ?: latestTrack.id
                         playerController.reloadTrackAfterFileEdit(
-                            trackId = latestTrack.id,
+                            trackId = reloadSourceId,
                             displayTitle = result.newTitle,
                             fontKey = normalizedFontKey,
                             contentUri = result.newContentUri,
@@ -1314,7 +1339,9 @@ class LibraryViewModel @Inject constructor(
                             wasPlaying = playbackSnapshot.wasPlaying,
                             newTrackId = resolvedTrackId,
                         )
-                    } else if (idOrUriChanged || playerController.uiState.value.queue.any { it.id == latestTrack.id }) {
+                    } else if (idOrUriChanged ||
+                        playerController.uiState.value.queue.any { it.id == latestTrack.id || it.id in allDonorIds }
+                    ) {
                         playerController.reloadTrackAfterFileEdit(
                             trackId = latestTrack.id,
                             displayTitle = result.newTitle,
@@ -1325,6 +1352,20 @@ class LibraryViewModel @Inject constructor(
                             wasPlaying = false,
                             newTrackId = resolvedTrackId,
                         )
+                        for (donorId in allDonorIds) {
+                            if (donorId != latestTrack.id) {
+                                playerController.reloadTrackAfterFileEdit(
+                                    trackId = donorId,
+                                    displayTitle = result.newTitle,
+                                    fontKey = normalizedFontKey,
+                                    contentUri = result.newContentUri,
+                                    dateModifiedSec = result.newDateModifiedSec,
+                                    positionMs = 0L,
+                                    wasPlaying = false,
+                                    newTrackId = resolvedTrackId,
+                                )
+                            }
+                        }
                     }
                     if (coverChangedInFile) {
                         playerController.updateTrackAppearance(
@@ -1362,6 +1403,7 @@ class LibraryViewModel @Inject constructor(
                             edgeSoftness = edgeSoftness,
                             permissionTargetUri = result.permissionTargetUri,
                             backupFilePath = result.backupFilePath,
+                            donorTrackIds = allDonorIds,
                         )
                         return@launch
                     }

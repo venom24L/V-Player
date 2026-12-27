@@ -402,10 +402,14 @@ interface TrackDao {
         newTrackId: Long = trackId,
         clearCoverOverride: Boolean = false,
         edgeSoftnessOverride: Float? = null,
+        donorTrackIds: List<Long> = emptyList(),
     ): String {
         val targetId = if (newTrackId > 0L) newTrackId else trackId
         val existingTrack = getTrackById(trackId)
-        val durationMs = existingTrack?.duration ?: durationFallbackMs
+        val existingTargetTrackInitial = if (targetId != trackId) getTrackById(targetId) else existingTrack
+        val durationMs = existingTrack?.duration
+            ?: existingTargetTrackInitial?.duration
+            ?: durationFallbackMs
         val newFingerprint = TrackFingerprint.build(
             sizeBytes = newSizeBytes,
             durationMs = durationMs,
@@ -423,7 +427,7 @@ interface TrackDao {
             val oldLyrics = getTrackLyricsByTrackIdInternal(trackId)
             val oldBookmarks = getBookmarksByTrackIdInternal(trackId)
             val oldPlaylistRefs = getPlaylistRefsByTrackIdInternal(trackId)
-            val existingTargetTrack = getTrackById(targetId)
+            val existingTargetTrack = existingTargetTrackInitial
 
             val migratedTrack = existingTrack.copy(
                 id = targetId,
@@ -558,12 +562,15 @@ interface TrackDao {
                 preserveCoverPath = preservedCoverPath,
                 preserveEdgeSoftness = preservedEdgeSoftness,
                 preferredFontKey = mergedFontKey,
+                explicitDonorTrackIds = donorTrackIds,
+                clearCustomTitle = true,
             )
             return newFingerprint
         }
 
+        val effectiveUpdateId = if (existingTrack != null) trackId else targetId
         updateTrackFileIdentity(
-            trackId = trackId,
+            trackId = effectiveUpdateId,
             newTitle = newTitle,
             newFileName = newFileName,
             newSizeBytes = newSizeBytes,
@@ -572,10 +579,10 @@ interface TrackDao {
             newAlbumArtUri = newAlbumArtUri,
         )
 
-        updateStatsFingerprintByTrackId(trackId = trackId, fingerprint = newFingerprint)
-        updateBookmarksFingerprintByTrackId(trackId = trackId, fingerprint = newFingerprint)
+        updateStatsFingerprintByTrackId(trackId = effectiveUpdateId, fingerprint = newFingerprint)
+        updateBookmarksFingerprintByTrackId(trackId = effectiveUpdateId, fingerprint = newFingerprint)
 
-        val existingOverride = getTrackOverrideByTrackId(trackId)
+        val existingOverride = getTrackOverrideByTrackId(effectiveUpdateId)
         val preservedCoverPath = if (clearCoverOverride) null else existingOverride?.coverPath
         val preservedEdgeSoftness = when {
             clearCoverOverride -> edgeSoftnessOverride?.coerceIn(0f, 1f)
@@ -587,11 +594,11 @@ interface TrackDao {
             preservedCoverPath.isNullOrBlank() &&
             preservedEdgeSoftness == null
         ) {
-            deleteTrackOverrideByTrackId(trackId)
+            deleteTrackOverrideByTrackId(effectiveUpdateId)
         } else {
             upsertTrackOverrideInternal(
                 TrackOverrideEntity(
-                    trackId = trackId,
+                    trackId = effectiveUpdateId,
                     fingerprint = newFingerprint,
                     customTitle = null,
                     fontKey = normalizedFontKey,
@@ -601,12 +608,14 @@ interface TrackDao {
             )
         }
 
-        if (existingTrack != null && existingTrack.isHidden) {
-            val oldKeys = HiddenTrackKey.candidateKeysForTrack(existingTrack)
+        val hiddenSource = existingTrack ?: existingTargetTrackInitial
+        if (hiddenSource != null && hiddenSource.isHidden) {
+            val oldKeys = HiddenTrackKey.candidateKeysForTrack(hiddenSource)
             if (oldKeys.isNotEmpty()) {
                 deleteHiddenTrackKeys(oldKeys.toList())
             }
-            val updatedHiddenTrack = existingTrack.copy(
+            val updatedHiddenTrack = hiddenSource.copy(
+                id = effectiveUpdateId,
                 title = newTitle,
                 fileName = newFileName,
                 size = newSizeBytes,
@@ -616,12 +625,15 @@ interface TrackDao {
             upsertHiddenTrackKey(HiddenTrackKey.fromTrack(updatedHiddenTrack))
         }
 
+        val allExplicitDonors = (donorTrackIds + trackId).filter { it > 0L && it != effectiveUpdateId }.distinct()
         mergeDuplicateAudioRowsIntoTarget(
-            keeperId = trackId,
+            keeperId = effectiveUpdateId,
             newFingerprint = newFingerprint,
             preserveCoverPath = preservedCoverPath,
             preserveEdgeSoftness = preservedEdgeSoftness,
             preferredFontKey = normalizedFontKey,
+            explicitDonorTrackIds = allExplicitDonors,
+            clearCustomTitle = true,
         )
         return newFingerprint
     }
@@ -640,8 +652,11 @@ interface TrackDao {
         preserveCoverPath: String? = null,
         preserveEdgeSoftness: Float? = null,
         preferredFontKey: String? = null,
+        explicitDonorTrackIds: List<Long> = emptyList(),
+        clearCustomTitle: Boolean = false,
     ): Int {
         val keeper = getTrackById(keeperId) ?: return 0
+        val explicitSet = explicitDonorTrackIds.filter { it > 0L && it != keeperId }.toHashSet()
         val allAudio = getTracksByTypeAndSource(
             mediaType = MediaType.AUDIO.name,
             source = MediaTrackSource.MEDIASTORE.name,
@@ -650,6 +665,7 @@ interface TrackDao {
         val keeperPathKey = TrackIdentityDeduplicator.normalizedFolderFileKey(keeper.folderPath, keeper.fileName)
         val duplicates = allAudio.filter { candidate ->
             if (candidate.id == keeperId) return@filter false
+            if (candidate.id in explicitSet) return@filter true
             val candUriKey = TrackIdentityDeduplicator.canonicalMediaStoreUriKey(candidate.uri)
             val candPathKey = TrackIdentityDeduplicator.normalizedFolderFileKey(candidate.folderPath, candidate.fileName)
             (keeperUriKey != null && candUriKey == keeperUriKey) ||
@@ -663,6 +679,26 @@ interface TrackDao {
             overrideCoverPath = preserveCoverPath,
             overrideEdgeSoftness = preserveEdgeSoftness,
             overrideFontKey = preferredFontKey,
+            clearCustomTitle = clearCustomTitle,
+        )
+    }
+
+    /**
+     * Merges a single known legacy/alias [donorId] Room row into [keeperId] (strictly database-only;
+     * never deletes device files).
+     */
+    @Transaction
+    suspend fun mergeExplicitDonorTrackIntoTarget(
+        keeperId: Long,
+        donorId: Long,
+    ): Int {
+        if (keeperId <= 0L || donorId <= 0L || keeperId == donorId) return 0
+        val keeper = getTrackById(keeperId) ?: return 0
+        val donor = getTrackById(donorId) ?: return 0
+        if (keeper.isTrashed || donor.isTrashed) return 0
+        return mergeDuplicatesIntoKeeperInternal(
+            keeper = keeper,
+            donors = listOf(donor),
         )
     }
 
@@ -702,6 +738,7 @@ interface TrackDao {
         overrideCoverPath: String? = null,
         overrideEdgeSoftness: Float? = null,
         overrideFontKey: String? = null,
+        clearCustomTitle: Boolean = false,
     ): Int {
         if (donors.isEmpty()) return 0
         val keeperId = keeper.id
@@ -766,8 +803,12 @@ interface TrackDao {
             val mergedSoftness = overrideEdgeSoftness?.coerceIn(0f, 1f)
                 ?: keeperOverride?.edgeSoftness
                 ?: donorOverrides.firstNotNullOfOrNull { it.edgeSoftness }
-            val mergedCustomTitle = keeperOverride?.customTitle?.takeIf { it.isNotBlank() }
-                ?: donorOverrides.firstNotNullOfOrNull { it.customTitle?.takeIf { t -> t.isNotBlank() } }
+            val mergedCustomTitle = if (clearCustomTitle) {
+                null
+            } else {
+                keeperOverride?.customTitle?.takeIf { it.isNotBlank() }
+                    ?: donorOverrides.firstNotNullOfOrNull { it.customTitle?.takeIf { t -> t.isNotBlank() } }
+            }
             if (mergedCoverPath != null || mergedFontKey != null || mergedSoftness != null || mergedCustomTitle != null) {
                 upsertTrackOverrideInternal(
                     TrackOverrideEntity(

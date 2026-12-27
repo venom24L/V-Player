@@ -871,12 +871,10 @@ class AudioFileTitleUpdater @Inject constructor(
 
             if (isUriReadable(oldUri)) {
                 val checkSnap = queryTrackFileSnapshotOrNull(oldUri)
-                if (checkSnap == null ||
-                    checkSnap.displayName.isBlank() ||
+                if (checkSnap != null &&
                     checkSnap.displayName.equals(targetDisplayName, ignoreCase = true)
                 ) {
                     val oldSizeMatches = expectedSizeBytes <= 0L ||
-                        checkSnap == null ||
                         checkSnap.sizeBytes <= 0L ||
                         checkSnap.sizeBytes == expectedSizeBytes
                     if (oldSizeMatches) {
@@ -885,6 +883,8 @@ class AudioFileTitleUpdater @Inject constructor(
                     if (firstReadableCandidate == null) {
                         firstReadableCandidate = oldUri
                     }
+                } else if ((checkSnap == null || checkSnap.displayName.isBlank()) && firstReadableCandidate == null) {
+                    firstReadableCandidate = oldUri
                 }
                 if (delayMs == 0L) {
                     AppErrorLog.info(
