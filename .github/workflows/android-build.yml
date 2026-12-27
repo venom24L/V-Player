@@ -100,7 +100,9 @@ jobs:
               root = ET.parse(p).getroot()
               for tc in root.findall("testcase"):
                   for bad in tc.findall("failure") + tc.findall("error"):
-                      print(f"FAILED: {tc.attrib.get(\"classname\")}.{tc.attrib.get(\"name\")}")
+                      cls = tc.attrib.get("classname", "")
+                      name = tc.attrib.get("name", "")
+                      print(f"FAILED: {cls}.{name}")
                       print(bad.attrib.get("message", ""))
                       print((bad.text or "")[:2000])
                       print("-" * 60)

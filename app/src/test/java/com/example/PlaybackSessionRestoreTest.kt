@@ -125,10 +125,17 @@ class PlaybackSessionRestoreTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(15L)
             }
-            // Simulate user swiping the app out of recents
+            // Simulate user swiping the app out of recents and await async DataStore flush
             service1.onTaskRemoved(null)
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(60L)
+            val flushDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < flushDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val snap = runBlocking { sessionStore.getSnapshot() }
+                if (snap.hasRestorableTrack && snap.trackId == 501L && snap.positionMs == 83_000L) {
+                    break
+                }
+                Thread.sleep(15L)
+            }
         } finally {
             controller1.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
