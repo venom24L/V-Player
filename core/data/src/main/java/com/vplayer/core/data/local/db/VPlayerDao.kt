@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.vplayer.core.data.model.MediaTrackSource
+import com.vplayer.core.data.model.MediaType
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -551,6 +552,13 @@ interface TrackDao {
             }
 
             deleteTrackById(trackId)
+            mergeDuplicateAudioRowsIntoTarget(
+                keeperId = targetId,
+                newFingerprint = newFingerprint,
+                preserveCoverPath = preservedCoverPath,
+                preserveEdgeSoftness = preservedEdgeSoftness,
+                preferredFontKey = mergedFontKey,
+            )
             return newFingerprint
         }
 
@@ -608,8 +616,222 @@ interface TrackDao {
             upsertHiddenTrackKey(HiddenTrackKey.fromTrack(updatedHiddenTrack))
         }
 
+        mergeDuplicateAudioRowsIntoTarget(
+            keeperId = trackId,
+            newFingerprint = newFingerprint,
+            preserveCoverPath = preservedCoverPath,
+            preserveEdgeSoftness = preservedEdgeSoftness,
+            preferredFontKey = normalizedFontKey,
+        )
         return newFingerprint
     }
+
+    /**
+     * Merges any pre-existing duplicate non-trashed MediaStore AUDIO rows in Room that point to the
+     * same canonical MediaStore ID (normalizing `external_primary` vs `external`) or the same
+     * normalized `(folderPath, fileName)` into [keeperId], transferring play count, favorites,
+     * playback position, cover/font/edgeSoftness overrides, lyrics, bookmarks, hidden state, and
+     * playlists, then deletes ONLY the duplicate Room row(s). Never touches files on disk.
+     */
+    @Transaction
+    suspend fun mergeDuplicateAudioRowsIntoTarget(
+        keeperId: Long,
+        newFingerprint: String? = null,
+        preserveCoverPath: String? = null,
+        preserveEdgeSoftness: Float? = null,
+        preferredFontKey: String? = null,
+    ): Int {
+        val keeper = getTrackById(keeperId) ?: return 0
+        val allAudio = getTracksByTypeAndSource(
+            mediaType = MediaType.AUDIO.name,
+            source = MediaTrackSource.MEDIASTORE.name,
+        ).filter { !it.isTrashed }
+        val keeperUriKey = TrackIdentityDeduplicator.canonicalMediaStoreUriKey(keeper.uri)
+        val keeperPathKey = TrackIdentityDeduplicator.normalizedFolderFileKey(keeper.folderPath, keeper.fileName)
+        val duplicates = allAudio.filter { candidate ->
+            if (candidate.id == keeperId) return@filter false
+            val candUriKey = TrackIdentityDeduplicator.canonicalMediaStoreUriKey(candidate.uri)
+            val candPathKey = TrackIdentityDeduplicator.normalizedFolderFileKey(candidate.folderPath, candidate.fileName)
+            (keeperUriKey != null && candUriKey == keeperUriKey) ||
+                (keeperPathKey != null && candPathKey == keeperPathKey)
+        }
+        if (duplicates.isEmpty()) return 0
+        return mergeDuplicatesIntoKeeperInternal(
+            keeper = keeper,
+            donors = duplicates,
+            overrideFingerprint = newFingerprint,
+            overrideCoverPath = preserveCoverPath,
+            overrideEdgeSoftness = preserveEdgeSoftness,
+            overrideFontKey = preferredFontKey,
+        )
+    }
+
+    /**
+     * Scans all non-trashed MediaStore AUDIO rows in Room and merges/removes any duplicate records
+     * pointing to the exact same canonical MediaStore URI ID or normalized `(folderPath, fileName)`.
+     * Strictly database-only: never deletes any file from the device.
+     */
+    @Transaction
+    suspend fun deduplicateMediaStoreAudioTracks(
+        presentMediaStoreIds: Set<Long> = emptySet(),
+    ): Int {
+        val allAudio = getTracksByTypeAndSource(
+            mediaType = MediaType.AUDIO.name,
+            source = MediaTrackSource.MEDIASTORE.name,
+        ).filter { !it.isTrashed }
+        if (allAudio.size <= 1) return 0
+
+        val groups = TrackIdentityDeduplicator.findDuplicateGroups(
+            tracks = allAudio,
+            presentMediaStoreIds = presentMediaStoreIds,
+        )
+        var removedCount = 0
+        for (group in groups) {
+            removedCount += mergeDuplicatesIntoKeeperInternal(
+                keeper = group.keeper,
+                donors = group.duplicates,
+            )
+        }
+        return removedCount
+    }
+
+    private suspend fun mergeDuplicatesIntoKeeperInternal(
+        keeper: TrackEntity,
+        donors: List<TrackEntity>,
+        overrideFingerprint: String? = null,
+        overrideCoverPath: String? = null,
+        overrideEdgeSoftness: Float? = null,
+        overrideFontKey: String? = null,
+    ): Int {
+        if (donors.isEmpty()) return 0
+        val keeperId = keeper.id
+        val allRows = listOf(keeper) + donors
+        val mergedPlayCount = allRows.maxOf { it.playCount }
+        val mergedFavorite = allRows.any { it.isFavorite }
+        val mergedHidden = allRows.any { it.isHidden }
+        val mergedLastPos = keeper.lastPlayedPosition.takeIf { it > 0L }
+            ?: donors.firstOrNull { it.lastPlayedPosition > 0L }?.lastPlayedPosition
+            ?: 0L
+        val mergedLastPlayedAt = allRows.maxOf { it.lastPlayedAtMs }
+        val mergedSkipCount = allRows.maxOf { it.skipCount }
+
+        if (mergedFavorite && !keeper.isFavorite) setFavorite(keeperId, true)
+        if (mergedHidden && !keeper.isHidden) setHidden(keeperId, true)
+        if (mergedLastPos > 0L && keeper.lastPlayedPosition == 0L) {
+            updateLastPlayedPosition(keeperId, mergedLastPos)
+        }
+        if (mergedPlayCount > keeper.playCount ||
+            mergedLastPlayedAt > keeper.lastPlayedAtMs ||
+            mergedSkipCount > keeper.skipCount
+        ) {
+            updateMergedPlaybackStats(
+                trackId = keeperId,
+                playCount = mergedPlayCount,
+                lastPlayedAtMs = mergedLastPlayedAt,
+                skipCount = mergedSkipCount,
+            )
+        }
+
+        val fp = overrideFingerprint ?: TrackFingerprint.fromTrack(keeper)
+        val keeperStats = getTrackStatsByTrackIdInternal(keeperId)
+        val donorStatsList = donors.mapNotNull { getTrackStatsByTrackIdInternal(it.id) }
+        if (keeperStats != null || donorStatsList.isNotEmpty()) {
+            val allStats = listOfNotNull(keeperStats) + donorStatsList
+            val hasLyrics = allStats.any { it.hasLyrics }
+            val dismissed = allStats.any { it.lyricsDismissed } && !hasLyrics
+            upsertTrackStatsInternal(
+                TrackStatsEntity(
+                    trackId = keeperId,
+                    fingerprint = fp,
+                    manualPlayCount = allStats.maxOf { it.manualPlayCount },
+                    lastManualPlayedAt = allStats.maxOf { it.lastManualPlayedAt },
+                    hasLyrics = hasLyrics,
+                    lyricsScannedDateModified = allStats.maxOf { it.lyricsScannedDateModified },
+                    lyricsDismissed = dismissed,
+                ),
+            )
+        }
+
+        val keeperOverride = getTrackOverrideByTrackId(keeperId)
+        val donorOverrides = donors.mapNotNull { getTrackOverrideByTrackId(it.id) }
+        if (keeperOverride != null || donorOverrides.isNotEmpty() ||
+            overrideFontKey != null || overrideCoverPath != null || overrideEdgeSoftness != null
+        ) {
+            val mergedCoverPath = overrideCoverPath?.takeIf { it.isNotBlank() }
+                ?: keeperOverride?.coverPath?.takeIf { it.isNotBlank() }
+                ?: donorOverrides.firstNotNullOfOrNull { it.coverPath?.takeIf { p -> p.isNotBlank() } }
+            val mergedFontKey = overrideFontKey?.takeIf { it.isNotBlank() }
+                ?: keeperOverride?.fontKey?.takeIf { it.isNotBlank() }
+                ?: donorOverrides.firstNotNullOfOrNull { it.fontKey?.takeIf { f -> f.isNotBlank() } }
+            val mergedSoftness = overrideEdgeSoftness?.coerceIn(0f, 1f)
+                ?: keeperOverride?.edgeSoftness
+                ?: donorOverrides.firstNotNullOfOrNull { it.edgeSoftness }
+            val mergedCustomTitle = keeperOverride?.customTitle?.takeIf { it.isNotBlank() }
+                ?: donorOverrides.firstNotNullOfOrNull { it.customTitle?.takeIf { t -> t.isNotBlank() } }
+            if (mergedCoverPath != null || mergedFontKey != null || mergedSoftness != null || mergedCustomTitle != null) {
+                upsertTrackOverrideInternal(
+                    TrackOverrideEntity(
+                        trackId = keeperId,
+                        fingerprint = fp,
+                        customTitle = mergedCustomTitle,
+                        fontKey = mergedFontKey,
+                        coverPath = mergedCoverPath,
+                        edgeSoftness = mergedSoftness,
+                    ),
+                )
+            }
+        }
+
+        var keeperHasLyrics = getTrackLyricsByTrackIdInternal(keeperId) != null
+        for (donor in donors) {
+            val refs = getPlaylistRefsByTrackIdInternal(donor.id)
+            if (refs.isNotEmpty()) {
+                insertPlaylistRefsInternal(refs.map { it.copy(trackId = keeperId) })
+            }
+            if (!keeperHasLyrics) {
+                val donorLyrics = getTrackLyricsByTrackIdInternal(donor.id)
+                if (donorLyrics != null) {
+                    upsertTrackLyricsInternal(donorLyrics.copy(trackId = keeperId))
+                    keeperHasLyrics = true
+                }
+            }
+            val bookmarks = getBookmarksByTrackIdInternal(donor.id)
+            for (bm in bookmarks) {
+                insertBookmarkInternal(
+                    BookmarkEntity(
+                        trackId = keeperId,
+                        fingerprint = fp,
+                        positionMs = bm.positionMs,
+                    ),
+                )
+            }
+            deleteTrackStatsByTrackIdInternal(donor.id)
+            deleteTrackOverrideByTrackId(donor.id)
+            deleteBookmarksByTrackIdInternal(donor.id)
+            deleteTrackById(donor.id)
+        }
+
+        if (mergedHidden) {
+            upsertHiddenTrackKey(HiddenTrackKey.fromTrack(keeper.copy(isHidden = true)))
+        }
+        return donors.size
+    }
+
+    @Query(
+        """
+        UPDATE tracks
+        SET playCount = :playCount,
+            lastPlayedAtMs = :lastPlayedAtMs,
+            skipCount = :skipCount
+        WHERE id = :trackId
+        """,
+    )
+    suspend fun updateMergedPlaybackStats(
+        trackId: Long,
+        playCount: Int,
+        lastPlayedAtMs: Long,
+        skipCount: Int,
+    )
 
     // -------------------------------------------------------------------------
     // Recently Deleted (Trash) management — preserves favorites, playlists & counts

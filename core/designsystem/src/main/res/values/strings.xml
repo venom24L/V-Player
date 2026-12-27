@@ -260,7 +260,7 @@
     <string name="video_gesture_percent_fmt">%1$d%%</string>
     <string name="video_gesture_seek_fmt">%1$s / %2$s</string>
     <string name="video_resume_badge">تم الاستكمال من %1$s</string>
-    <string name="video_hint_gestures">يمين: الصوت · يسار: السطوع · أفقي: تقديم/ترجيع</string>
+    <string name="video_hint_gestures">سحب للأسفل: إغلاق · للأعلى: قائمة الفيديوهات · أفقي: تقديم/ترجيع</string>
     <string name="video_tab_all">الكل</string>
     <string name="video_tab_folders">المجلدات</string>
     <string name="video_search_placeholder">ابحث عن فيديو أو مجلد…</string>
@@ -677,4 +677,35 @@
     <string name="lib_artists_search_empty_title">لا يوجد فنان يطابق «%1$s»</string>
     <string name="lib_artists_search_empty_subtitle">جرّب اسماً آخر أو امسح البحث لعرض جميع الفنانين.</string>
     <string name="lib_cd_clear_artists_search">مسح بحث الفنانين</string>
+
+    <!-- Video Multi-Select, Hidden Videos, Trash & MP4 Edit -->
+    <string name="video_action_hide">إخفاء</string>
+    <string name="video_action_share">مشاركة</string>
+    <string name="video_action_delete">حذف</string>
+    <string name="video_hidden_done_fmt">تم إخفاء %1$d فيديو من التطبيق فقط</string>
+    <string name="video_trashed_done_fmt">تم نقل %1$d فيديو إلى المحذوفة مؤخراً</string>
+    <string name="video_trash_requires_android_11">نقل الفيديو إلى المحذوفة مؤخراً يتطلب أندرويد 11 أو أحدث</string>
+    <string name="video_trash_failed">تعذّر نقل الفيديو إلى المحذوفة مؤخراً</string>
+    <string name="video_restored_done">تمت استعادة الفيديو من المحذوفة مؤخراً</string>
+    <string name="video_deleted_forever_done">تم حذف الفيديو نهائياً</string>
+    <string name="video_delete_forever_msg">هل تريد حذف «%1$s» نهائياً من الجهاز؟ لا يمكن التراجع عن هذا الإجراء.</string>
+    <string name="hidden_section_audio">الصوت</string>
+    <string name="hidden_section_video">الفيديو</string>
+    <string name="hidden_video_restored">تم إظهار الفيديو في المكتبة</string>
+    <string name="trash_section_audio_fmt">الصوت (%1$d)</string>
+    <string name="trash_section_video_fmt">الفيديو (%1$d)</string>
+    <string name="trash_video_empty_title">لا توجد فيديوهات محذوفة مؤخراً</string>
+    <string name="trash_video_empty_subtitle">الفيديوهات التي تحذفها تُحفظ هنا مؤقتاً لمدة 30 يوماً قبل حذفها نهائياً.</string>
+    <string name="video_cd_edit_mp4">تعديل معلومات MP4</string>
+    <string name="mp4_edit_title">تعديل ملف MP4</string>
+    <string name="mp4_edit_hint">يمكن تعديل العنوان واسم الملف مباشرة عبر النظام مع الحفاظ على امتداد .mp4 دون إعادة ترميز الفيديو.</string>
+    <string name="mp4_edit_name_label">العنوان / اسم الملف</string>
+    <string name="mp4_edit_save">حفظ التغييرات</string>
+    <string name="mp4_edit_saved">تم تحديث بيانات ملف MP4</string>
+    <string name="mp4_edit_failed">تعذّر تعديل بيانات ملف MP4</string>
+    <string name="video_cd_more">المزيد من الخيارات</string>
+    <string name="video_list_sheet_title">قائمة الفيديوهات</string>
+    <string name="video_list_now_playing">قيد التشغيل</string>
+    <string name="info_field_resolution">الأبعاد</string>
+    <string name="video_edit_title">تعديل معلومات الفيديو</string>
 </resources>

@@ -456,34 +456,79 @@ object VideoScanner {
         uri: Uri,
         fallbackTitle: String,
     ): VideoItem = withContext(Dispatchers.IO) {
+        var title: String? = null
         var displayName: String? = null
         var sizeBytes = 0L
         var durationMs = 0L
+        var width = 0
+        var height = 0
+        var folderName = ""
+        var folderPath = ""
+        var dateAddedSec = 0L
+        var dateModifiedSec = 0L
         var mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "video/*"
+
+        val projection = buildList {
+            add(OpenableColumns.DISPLAY_NAME)
+            add(OpenableColumns.SIZE)
+            add(MediaStore.Video.Media.TITLE)
+            add(MediaStore.Video.Media.DURATION)
+            add(MediaStore.Video.Media.MIME_TYPE)
+            add(MediaStore.Video.Media.WIDTH)
+            add(MediaStore.Video.Media.HEIGHT)
+            add(MediaStore.Video.Media.DATE_ADDED)
+            add(MediaStore.Video.Media.DATE_MODIFIED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Video.Media.RELATIVE_PATH)
+                add(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+            }
+        }.toTypedArray()
 
         runCatching {
             context.contentResolver.query(
                 uri,
-                arrayOf(
-                    OpenableColumns.DISPLAY_NAME,
-                    OpenableColumns.SIZE,
-                    MediaStore.Video.Media.DURATION,
-                    MediaStore.Video.Media.MIME_TYPE,
-                ),
+                projection,
                 null,
                 null,
                 null,
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
+                    val titleIdx = cursor.getColumnIndex(MediaStore.Video.Media.TITLE)
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     val durIdx = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
                     val mimeIdx = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                    val widthIdx = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                    val heightIdx = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                    val addedIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                    val modIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                    val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                    } else {
+                        -1
+                    }
+                    val bucketIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                    } else {
+                        -1
+                    }
+
+                    if (titleIdx >= 0 && !cursor.isNull(titleIdx)) title = cursor.getString(titleIdx)
                     if (nameIdx >= 0 && !cursor.isNull(nameIdx)) displayName = cursor.getString(nameIdx)
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
                     if (durIdx >= 0 && !cursor.isNull(durIdx)) durationMs = cursor.getLong(durIdx).coerceAtLeast(0L)
+                    if (widthIdx >= 0 && !cursor.isNull(widthIdx)) width = cursor.getInt(widthIdx).coerceAtLeast(0)
+                    if (heightIdx >= 0 && !cursor.isNull(heightIdx)) height = cursor.getInt(heightIdx).coerceAtLeast(0)
+                    if (addedIdx >= 0 && !cursor.isNull(addedIdx)) dateAddedSec = cursor.getLong(addedIdx).coerceAtLeast(0L)
+                    if (modIdx >= 0 && !cursor.isNull(modIdx)) dateModifiedSec = cursor.getLong(modIdx).coerceAtLeast(0L)
                     if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) {
                         mimeType = cursor.getString(mimeIdx).orEmpty().ifBlank { mimeType }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val rel = safeString(cursor, relIdx).trim('/')
+                        val bucket = safeString(cursor, bucketIdx).trim()
+                        folderName = bucket.ifBlank { rel.substringAfterLast('/', rel) }
+                        folderPath = rel.ifBlank { folderName }
                     }
                 }
             }
@@ -494,6 +539,14 @@ object VideoScanner {
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(context, uri)
+                    if (width <= 0) {
+                        width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                            ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    }
+                    if (height <= 0) {
+                        height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                            ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    }
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()
                         ?.coerceAtLeast(0L) ?: 0L
@@ -504,19 +557,204 @@ object VideoScanner {
         }
 
         val cleanDisplayName = displayName?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: fallbackTitle
-        val cleanTitle = cleanDisplayName.substringBeforeLast('.', cleanDisplayName).ifBlank { fallbackTitle }
+        val cleanTitle = title?.takeIf { it.isNotBlank() }
+            ?: cleanDisplayName.substringBeforeLast('.', cleanDisplayName).ifBlank { fallbackTitle }
         VideoItem(
             id = runCatching { ContentUris.parseId(uri) }.getOrDefault(uri.toString().hashCode().toLong()),
             title = cleanTitle,
             displayName = cleanDisplayName,
             contentUri = uri.toString(),
-            folderName = "",
-            folderPath = "",
+            folderName = folderName,
+            folderPath = folderPath,
             durationMs = durationMs,
             sizeBytes = sizeBytes,
             mimeType = mimeType,
-            dateAddedSec = 0L,
-            dateModifiedSec = 0L,
+            dateAddedSec = dateAddedSec,
+            dateModifiedSec = dateModifiedSec,
+            width = width,
+            height = height,
         )
     }
+
+    /**
+     * Queries MediaStore trashed videos (`QUERY_ARG_MATCH_TRASHED = MATCH_ONLY`) on Android 11+.
+     * Never throws; returns empty list if permission is denied or API < 30.
+     */
+    suspend fun scanTrashedVideos(context: Context): List<TrashedVideoItem> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext emptyList()
+        val appContext = context.applicationContext ?: context
+        if (!MediaPermissionHelper.hasVideoReadPermission(appContext)) return@withContext emptyList()
+        val collection = resolveVideoCollectionUri()
+        val projection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.TITLE,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.MIME_TYPE,
+            MediaStore.Video.Media.DATE_ADDED,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.DATE_EXPIRES,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.RELATIVE_PATH,
+            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+        )
+        val args = android.os.Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+            putStringArray(
+                ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                arrayOf(MediaStore.Video.Media.DATE_EXPIRES, MediaStore.Video.Media.DATE_MODIFIED),
+            )
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+        }
+        val items = ArrayList<TrashedVideoItem>()
+        runCatching {
+            val cursor = runCatching {
+                appContext.contentResolver.query(collection, projection, args, null)
+            }.recoverCatching {
+                appContext.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, projection, args, null)
+            }.getOrNull() ?: return@withContext emptyList()
+
+            cursor.use { c ->
+                val idCol = c.getColumnIndex(MediaStore.Video.Media._ID)
+                if (idCol < 0) return@use
+                val titleCol = c.getColumnIndex(MediaStore.Video.Media.TITLE)
+                val displayNameCol = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                val durationCol = c.getColumnIndex(MediaStore.Video.Media.DURATION)
+                val sizeCol = c.getColumnIndex(MediaStore.Video.Media.SIZE)
+                val mimeCol = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                val dateAddedCol = c.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                val dateModCol = c.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                val dateExpiresCol = c.getColumnIndex(MediaStore.Video.Media.DATE_EXPIRES)
+                val widthCol = c.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                val heightCol = c.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                val relPathCol = c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                val bucketCol = c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                val nowMs = System.currentTimeMillis()
+                val thirtyDaysMs = 30L * 24L * 60L * 60L * 1_000L
+
+                while (c.moveToNext()) {
+                    runCatching {
+                        val id = c.getLong(idCol)
+                        if (id <= 0L) return@runCatching
+                        val rawDisplayName = safeString(c, displayNameCol)
+                        val rawTitle = safeString(c, titleCol)
+                        val title = rawTitle.ifBlank {
+                            rawDisplayName.substringBeforeLast('.', rawDisplayName)
+                        }.ifBlank { "Video" }
+                        val rel = safeString(c, relPathCol).trim('/')
+                        val bucket = safeString(c, bucketCol).trim()
+                        val folderName = bucket.ifBlank { rel.substringAfterLast('/', rel).ifBlank { "Root" } }
+                        val folderPath = rel.ifBlank { folderName }
+                        val expiresSec = if (dateExpiresCol >= 0 && !c.isNull(dateExpiresCol)) {
+                            c.getLong(dateExpiresCol).takeIf { it > 0L }
+                        } else {
+                            null
+                        }
+                        val dateModSec = if (dateModCol >= 0 && !c.isNull(dateModCol)) {
+                            c.getLong(dateModCol).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val expiresAtMs = expiresSec?.times(1_000L)
+                        val trashedAtMs = when {
+                            expiresAtMs != null -> (expiresAtMs - thirtyDaysMs).coerceAtLeast(0L)
+                            dateModSec > 0L -> dateModSec * 1_000L
+                            else -> nowMs
+                        }
+                        val contentUri = ContentUris.withAppendedId(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            id,
+                        ).toString()
+                        items.add(
+                            TrashedVideoItem(
+                                video = VideoItem(
+                                    id = id,
+                                    title = title,
+                                    displayName = rawDisplayName.ifBlank { title },
+                                    contentUri = contentUri,
+                                    folderName = folderName,
+                                    folderPath = folderPath,
+                                    durationMs = if (durationCol >= 0 && !c.isNull(durationCol)) c.getLong(durationCol).coerceAtLeast(0L) else 0L,
+                                    sizeBytes = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol).coerceAtLeast(0L) else 0L,
+                                    mimeType = safeString(c, mimeCol).ifBlank { "video/*" },
+                                    dateAddedSec = if (dateAddedCol >= 0 && !c.isNull(dateAddedCol)) c.getLong(dateAddedCol).coerceAtLeast(0L) else 0L,
+                                    dateModifiedSec = dateModSec,
+                                    width = if (widthCol >= 0 && !c.isNull(widthCol)) c.getInt(widthCol).coerceAtLeast(0) else 0,
+                                    height = if (heightCol >= 0 && !c.isNull(heightCol)) c.getInt(heightCol).coerceAtLeast(0) else 0,
+                                ),
+                                trashedAtMs = trashedAtMs,
+                                expiresAtMs = expiresAtMs,
+                            ),
+                        )
+                    }
+                }
+            }
+        }.onFailure { t ->
+            AppErrorLog.warn("VideoScanner", "scanTrashedVideos failed", t)
+        }
+        items.sortedByDescending { it.trashedAtMs }
+    }
+
+    /**
+     * Safely updates what can be modified on an MP4 video file via MediaStore (`TITLE` and
+     * collision-free `DISPLAY_NAME` preserving `.mp4`) without re-encoding or duplicating the file.
+     */
+    suspend fun updateVideoMetadata(
+        context: Context,
+        video: VideoItem,
+        newTitle: String,
+    ): VideoMetadataEditResult = withContext(Dispatchers.IO) {
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isEmpty()) {
+            return@withContext VideoMetadataEditResult.Failure("Empty title")
+        }
+        val uri = runCatching { Uri.parse(video.contentUri) }.getOrNull()
+            ?: return@withContext VideoMetadataEditResult.Failure("Invalid video URI")
+
+        val sanitizedBase = com.vplayer.core.data.local.mediastore.AudioFileNameUtils
+            .sanitizeFileBaseName(cleanTitle, fallback = "video")
+        val ext = com.vplayer.core.data.local.mediastore.AudioFileNameUtils
+            .extractExtension(video.displayName, video.mimeType)
+            .ifBlank { if (video.isMp4) "mp4" else "" }
+        val newDisplayName = if (ext.isNotEmpty()) "$sanitizedBase.$ext" else sanitizedBase
+
+        try {
+            val values = android.content.ContentValues().apply {
+                put(MediaStore.Video.Media.TITLE, cleanTitle)
+                put(MediaStore.Video.Media.DISPLAY_NAME, newDisplayName)
+            }
+            val updatedRows = context.contentResolver.update(uri, values, null, null)
+            if (updatedRows <= 0) {
+                return@withContext VideoMetadataEditResult.Failure("MediaStore update returned 0 rows")
+            }
+            val updatedVideo = video.copy(
+                title = cleanTitle,
+                displayName = newDisplayName,
+                dateModifiedSec = System.currentTimeMillis() / 1_000L,
+            )
+            VideoMetadataEditResult.Success(updatedVideo)
+        } catch (se: SecurityException) {
+            val intentSender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && se is android.app.RecoverableSecurityException) {
+                se.userAction.actionIntent.intentSender
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    MediaStore.createWriteRequest(context.contentResolver, listOf(uri)).intentSender
+                }.getOrNull()
+            } else {
+                null
+            }
+            VideoMetadataEditResult.PermissionRequired(intentSender)
+        } catch (t: Throwable) {
+            AppErrorLog.record("VideoScanner", "updateVideoMetadata failed for uri=$uri", t)
+            VideoMetadataEditResult.Failure(t.localizedMessage ?: "Failed updating MP4 metadata")
+        }
+    }
+}
+
+sealed interface VideoMetadataEditResult {
+    data class Success(val updatedVideo: VideoItem) : VideoMetadataEditResult
+    data class PermissionRequired(val intentSender: android.content.IntentSender?) : VideoMetadataEditResult
+    data class Failure(val message: String) : VideoMetadataEditResult
 }

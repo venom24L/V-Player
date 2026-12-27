@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToLong
 
 /**
@@ -31,7 +33,20 @@ data class VideoItem(
 ) {
     val stableKey: String
         get() = contentUri.ifBlank { "media_video_$id" }
+
+    val isMp4: Boolean
+        get() = displayName.trim().endsWith(".mp4", ignoreCase = true) ||
+            mimeType.lowercase(java.util.Locale.ROOT).substringBefore(';').trim() == "video/mp4"
 }
+
+/**
+ * Metadata wrapper for a video item sitting in the Android MediaStore Trash (Recently Deleted).
+ */
+data class TrashedVideoItem(
+    val video: VideoItem,
+    val trashedAtMs: Long,
+    val expiresAtMs: Long? = null,
+)
 
 /**
  * Videos grouped by their parent folder for the Videos -> Folders sub-tab.
@@ -75,9 +90,9 @@ object VideoResumePolicy {
 }
 
 /**
- * Isolated SharedPreferences-backed store for video resume positions and standalone watch time.
- * Synchronous-safe (`commit = false` / `apply()`) so `ON_PAUSE`/`ON_STOP`/`onDispose` persist
- * reliably without blocking the UI or modifying the Room audio database.
+ * Isolated SharedPreferences-backed store for video resume positions, standalone watch time,
+ * app-only hidden videos, and trashed video metadata mirrors (paired with MediaStore Trash).
+ * Synchronous-safe (`apply()`) so lifecycle exits persist reliably without touching audio Room DB.
  */
 class VideoPlaybackStore(
     private val prefs: SharedPreferences,
@@ -89,6 +104,12 @@ class VideoPlaybackStore(
         prefs.getLong(KEY_TOTAL_WATCH_TIME_MS, 0L).coerceAtLeast(0L),
     )
     val totalWatchTimeMs: StateFlow<Long> = _totalWatchTimeMs.asStateFlow()
+
+    private val _hiddenVideos = MutableStateFlow(loadHiddenVideos())
+    val hiddenVideos: StateFlow<List<VideoItem>> = _hiddenVideos.asStateFlow()
+
+    private val _trashedVideos = MutableStateFlow(loadTrashedVideos())
+    val trashedVideos: StateFlow<List<TrashedVideoItem>> = _trashedVideos.asStateFlow()
 
     fun getPositionMs(key: String, durationMs: Long = 0L): Long {
         val raw = _positions.value[key] ?: prefs.getLong(posKey(key), 0L)
@@ -127,6 +148,92 @@ class VideoPlaybackStore(
         _positions.update { it - key }
     }
 
+    /** Hides videos strictly inside the app without deleting or modifying any file on device. */
+    fun hideVideos(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        val byKey = LinkedHashMap<String, VideoItem>()
+        _hiddenVideos.value.forEach { byKey[it.stableKey] = it }
+        videos.forEach { byKey[it.stableKey] = it }
+        val updated = byKey.values.toList()
+        _hiddenVideos.value = updated
+        persistHiddenVideos(updated)
+    }
+
+    fun unhideVideo(key: String) {
+        unhideVideos(listOf(key))
+    }
+
+    fun unhideVideos(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        val updated = _hiddenVideos.value.filterNot { it.stableKey in keySet }
+        if (updated.size != _hiddenVideos.value.size) {
+            _hiddenVideos.value = updated
+            persistHiddenVideos(updated)
+        }
+    }
+
+    fun isHidden(video: VideoItem): Boolean =
+        _hiddenVideos.value.any { it.stableKey == video.stableKey || (video.id > 0L && it.id == video.id) }
+
+    fun hiddenVideoKeys(): Set<String> =
+        _hiddenVideos.value.mapTo(HashSet()) { it.stableKey }
+
+    fun markVideosTrashed(
+        videos: List<VideoItem>,
+        trashedAtMs: Long = System.currentTimeMillis(),
+        defaultRetentionMs: Long = 30L * 24L * 60L * 60L * 1_000L,
+    ) {
+        if (videos.isEmpty()) return
+        val byKey = LinkedHashMap<String, TrashedVideoItem>()
+        videos.forEach { video ->
+            byKey[video.stableKey] = TrashedVideoItem(
+                video = video,
+                trashedAtMs = trashedAtMs,
+                expiresAtMs = trashedAtMs + defaultRetentionMs,
+            )
+        }
+        _trashedVideos.value.forEach { existing ->
+            byKey.putIfAbsent(existing.video.stableKey, existing)
+        }
+        val updated = byKey.values.sortedByDescending { it.trashedAtMs }
+        _trashedVideos.value = updated
+        persistTrashedVideos(updated)
+    }
+
+    fun removeTrashedVideosByKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        val updated = _trashedVideos.value.filterNot { it.video.stableKey in keySet }
+        if (updated.size != _trashedVideos.value.size) {
+            _trashedVideos.value = updated
+            persistTrashedVideos(updated)
+        }
+    }
+
+    fun reconcileTrashedVideos(systemTrashed: List<TrashedVideoItem>) {
+        val updated = systemTrashed.sortedByDescending { it.trashedAtMs }
+        _trashedVideos.value = updated
+        persistTrashedVideos(updated)
+    }
+
+    fun updateRenamedVideoReferences(oldKey: String, updatedVideo: VideoItem) {
+        val savedPos = _positions.value[oldKey]
+        if (savedPos != null && oldKey != updatedVideo.stableKey) {
+            prefs.edit()
+                .remove(posKey(oldKey))
+                .putLong(posKey(updatedVideo.stableKey), savedPos)
+                .apply()
+            _positions.update { (it - oldKey) + (updatedVideo.stableKey to savedPos) }
+        }
+        val currentHidden = _hiddenVideos.value
+        if (currentHidden.any { it.stableKey == oldKey }) {
+            val nextHidden = currentHidden.map { if (it.stableKey == oldKey) updatedVideo else it }
+            _hiddenVideos.value = nextHidden
+            persistHiddenVideos(nextHidden)
+        }
+    }
+
     private fun loadAllPositions(): Map<String, Long> {
         val result = LinkedHashMap<String, Long>()
         prefs.all.forEach { (k, v) ->
@@ -137,10 +244,105 @@ class VideoPlaybackStore(
         return result
     }
 
+    private fun loadHiddenVideos(): List<VideoItem> {
+        val raw = prefs.getString(KEY_HIDDEN_VIDEOS, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        add(videoFromJson(obj))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistHiddenVideos(videos: List<VideoItem>) {
+        val arr = JSONArray()
+        videos.forEach { arr.put(videoToJson(it)) }
+        prefs.edit().putString(KEY_HIDDEN_VIDEOS, arr.toString()).apply()
+    }
+
+    private fun loadTrashedVideos(): List<TrashedVideoItem> {
+        val raw = prefs.getString(KEY_TRASHED_VIDEOS, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val videoObj = obj.optJSONObject("video") ?: continue
+                    val expiresRaw = obj.optLong("expiresAtMs", -1L)
+                    add(
+                        TrashedVideoItem(
+                            video = videoFromJson(videoObj),
+                            trashedAtMs = obj.optLong("trashedAtMs", 0L),
+                            expiresAtMs = expiresRaw.takeIf { it > 0L },
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistTrashedVideos(items: List<TrashedVideoItem>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("video", videoToJson(item.video))
+                    put("trashedAtMs", item.trashedAtMs)
+                    if (item.expiresAtMs != null && item.expiresAtMs > 0L) {
+                        put("expiresAtMs", item.expiresAtMs)
+                    }
+                },
+            )
+        }
+        prefs.edit().putString(KEY_TRASHED_VIDEOS, arr.toString()).apply()
+    }
+
+    private fun videoToJson(video: VideoItem): JSONObject = JSONObject().apply {
+        put("id", video.id)
+        put("title", video.title)
+        put("displayName", video.displayName)
+        put("contentUri", video.contentUri)
+        put("folderName", video.folderName)
+        put("folderPath", video.folderPath)
+        put("durationMs", video.durationMs)
+        put("sizeBytes", video.sizeBytes)
+        put("mimeType", video.mimeType)
+        put("dateAddedSec", video.dateAddedSec)
+        put("dateModifiedSec", video.dateModifiedSec)
+        put("width", video.width)
+        put("height", video.height)
+        put("generationModified", video.generationModified)
+    }
+
+    private fun videoFromJson(obj: JSONObject): VideoItem = VideoItem(
+        id = obj.optLong("id", 0L),
+        title = obj.optString("title", "Video"),
+        displayName = obj.optString("displayName", ""),
+        contentUri = obj.optString("contentUri", ""),
+        folderName = obj.optString("folderName", ""),
+        folderPath = obj.optString("folderPath", ""),
+        durationMs = obj.optLong("durationMs", 0L),
+        sizeBytes = obj.optLong("sizeBytes", 0L),
+        mimeType = obj.optString("mimeType", "video/*"),
+        dateAddedSec = obj.optLong("dateAddedSec", 0L),
+        dateModifiedSec = obj.optLong("dateModifiedSec", 0L),
+        width = obj.optInt("width", 0),
+        height = obj.optInt("height", 0),
+        generationModified = obj.optLong("generationModified", 0L),
+    )
+
     companion object {
         const val PREFS_NAME = "vplayer_video_state"
         private const val POS_PREFIX = "pos:"
         private const val KEY_TOTAL_WATCH_TIME_MS = "total_video_watch_time_ms"
+        private const val KEY_HIDDEN_VIDEOS = "hidden_videos_json"
+        private const val KEY_TRASHED_VIDEOS = "trashed_videos_json"
 
         private fun posKey(key: String): String = "$POS_PREFIX$key"
 

@@ -132,6 +132,8 @@ class AudioScanner @Inject constructor(
             val newTracks = mutableListOf<TrackEntity>()
             val updatedTracks = mutableListOf<TrackEntity>()
             val fingerprints = mutableListOf<MediaStoreTrackFingerprint>()
+            val seenScanIds = HashSet<Long>()
+            val seenPathKeys = HashSet<String>()
             val hiddenFileNameBackfills = HashMap<Long, String>()
             var metadataReadsCount = 0
 
@@ -173,6 +175,10 @@ class AudioScanner @Inject constructor(
                         val id = c.getLong(idIdx)
                         val duration = c.getLong(durationIdx).coerceAtLeast(0L)
                         if (id <= 0L || duration < minDurationMs) return@runCatching
+                        if (!seenScanIds.add(id)) {
+                            AppErrorLog.warn("AudioScanner", "Skipped duplicate MediaStore row id=$id")
+                            return@runCatching
+                        }
 
                         val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).coerceAtLeast(0L) else 0L
                         val mimeType = sanitizeText(
@@ -193,6 +199,20 @@ class AudioScanner @Inject constructor(
 
                         val rawFolder = safeString(c, folderColIdx)
                         val folderPath = extractFolderPath(rawFolder)
+                        val rawDisplayNamePreview = sanitizeText(
+                            raw = safeString(c, displayNameIdx),
+                            fallback = "",
+                            maxLength = MAX_TITLE_LENGTH,
+                        )
+                        val pathKey = com.vplayer.core.data.local.db.TrackIdentityDeduplicator
+                            .normalizedFolderFileKey(folderPath, rawDisplayNamePreview)
+                        if (pathKey != null && !seenPathKeys.add(pathKey)) {
+                            AppErrorLog.warn(
+                                "AudioScanner",
+                                "Skipped duplicate MediaStore path id=$id key='$pathKey'",
+                            )
+                            return@runCatching
+                        }
                         val contentUriObj = ContentUris.withAppendedId(collectionUri, id)
                         val contentUri = contentUriObj.toString()
 
@@ -209,11 +229,7 @@ class AudioScanner @Inject constructor(
                         fingerprints.add(fingerprint)
 
                         val existing = existingById[id]
-                        val rawDisplayName = sanitizeText(
-                            raw = safeString(c, displayNameIdx),
-                            fallback = "",
-                            maxLength = MAX_TITLE_LENGTH,
-                        )
+                        val rawDisplayName = rawDisplayNamePreview
                         // Skip full tag decoding and Room UPDATE for unchanged files.
                         if (existing != null &&
                             !IncrementalLibrarySync.needsFullRead(existing, fingerprint, forceOpaqueRescan)

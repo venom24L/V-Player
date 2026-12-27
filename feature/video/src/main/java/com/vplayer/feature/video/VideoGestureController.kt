@@ -9,16 +9,14 @@ import kotlin.math.abs
 enum class VideoGestureAxis {
     NONE,
     HORIZONTAL_SEEK,
-    VERTICAL_VOLUME,
-    VERTICAL_BRIGHTNESS,
+    VERTICAL_DRAG,
 }
 
 /**
  * Pure Kotlin state machine enforcing strict single-axis gesture locking for [VideoPlayerScreen]:
  * - First movement >= [touchSlopPx] locks the axis for the entire drag gesture.
  * - Horizontal lock -> seek forward/backward.
- * - Vertical lock on right half -> system media volume.
- * - Vertical lock on left half -> window brightness.
+ * - Vertical lock -> drag video player down to dismiss, or swipe up to open videos list.
  */
 class VideoGestureController(
     private val touchSlopPx: Float = 18f,
@@ -27,19 +25,20 @@ class VideoGestureController(
     var lockedAxis: VideoGestureAxis = VideoGestureAxis.NONE
         private set
 
-    private var startX: Float = 0f
     private var accumulatedX: Float = 0f
     private var accumulatedY: Float = 0f
     private var containerWidthPx: Float = 1f
     private var containerHeightPx: Float = 1f
 
+    val deltaY: Float
+        get() = accumulatedY
+
     fun beginDrag(
-        initialX: Float,
+        initialX: Float = 0f,
         widthPx: Float,
         heightPx: Float,
     ) {
         lockedAxis = VideoGestureAxis.NONE
-        startX = initialX
         accumulatedX = 0f
         accumulatedY = 0f
         containerWidthPx = widthPx.coerceAtLeast(1f)
@@ -60,10 +59,8 @@ class VideoGestureController(
             if (absX >= touchSlopPx || absY >= touchSlopPx) {
                 lockedAxis = if (absX >= absY) {
                     VideoGestureAxis.HORIZONTAL_SEEK
-                } else if (startX >= containerWidthPx / 2f) {
-                    VideoGestureAxis.VERTICAL_VOLUME
                 } else {
-                    VideoGestureAxis.VERTICAL_BRIGHTNESS
+                    VideoGestureAxis.VERTICAL_DRAG
                 }
             }
         }
@@ -87,16 +84,5 @@ class VideoGestureController(
         val fraction = (accumulatedX / containerWidthPx).coerceIn(-1f, 1f)
         val deltaMs = (fraction * fullWidthSeekRangeMs).toLong()
         return (startPositionMs + deltaMs).coerceIn(0L, durationMs)
-    }
-
-    /**
-     * Computes updated normalized level (`minLevel..1f`) for vertical drag (dragging up increases level).
-     */
-    fun computeVerticalLevel(
-        startLevel: Float,
-        minLevel: Float = 0f,
-    ): Float {
-        val fraction = (-accumulatedY / (containerHeightPx * 0.75f))
-        return (startLevel + fraction).coerceIn(minLevel, 1f)
     }
 }

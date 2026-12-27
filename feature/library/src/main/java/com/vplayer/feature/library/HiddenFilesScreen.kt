@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,12 +19,14 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.video.VideoItem
+import com.vplayer.core.data.video.VideoPlaybackStore
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
@@ -65,7 +71,8 @@ import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import kotlinx.coroutines.launch
 
 /**
- * Stateful full-screen destination listing user-hidden tracks so they can be restored anytime.
+ * Stateful full-screen destination listing user-hidden audio tracks and app-hidden videos
+ * so they can be restored anytime without touching device files.
  */
 @Composable
 fun HiddenFilesRoute(
@@ -73,13 +80,16 @@ fun HiddenFilesRoute(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val videoStore = remember(context) { VideoPlaybackStore.getInstance(context) }
     val hiddenTracks by viewModel.hiddenTracks.collectAsStateWithLifecycle()
+    val hiddenVideos by videoStore.hiddenVideos.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     HiddenFilesScreen(
         hiddenTracks = hiddenTracks,
+        hiddenVideos = hiddenVideos,
         snackbarHostState = snackbarHostState,
         listState = viewModel.hiddenFilesListState,
         onUnhideTrack = { track ->
@@ -103,6 +113,14 @@ fun HiddenFilesRoute(
                 }
             }
         },
+        onUnhideVideo = { video ->
+            videoStore.unhideVideo(video.stableKey)
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    context.getString(DsR.string.hidden_video_restored),
+                )
+            }
+        },
         onDismiss = onDismiss,
         modifier = modifier,
     )
@@ -111,9 +129,11 @@ fun HiddenFilesRoute(
 @Composable
 fun HiddenFilesScreen(
     hiddenTracks: List<MediaTrack>,
+    hiddenVideos: List<VideoItem> = emptyList(),
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onUnhideTrack: (MediaTrack) -> Unit,
     onUnhideTracks: (List<MediaTrack>) -> Unit = { tracks -> tracks.forEach(onUnhideTrack) },
+    onUnhideVideo: (VideoItem) -> Unit = {},
     onDismiss: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
@@ -133,6 +153,7 @@ fun HiddenFilesScreen(
         hiddenTracks.filter { it.id in selectedIds }
     }
     val allSelected = hiddenTracks.isNotEmpty() && selectedTracks.size == hiddenTracks.size
+    val isCompletelyEmpty = hiddenTracks.isEmpty() && hiddenVideos.isEmpty()
 
     BackHandler {
         if (selectedIds.isNotEmpty()) {
@@ -310,7 +331,7 @@ fun HiddenFilesScreen(
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                if (hiddenTracks.isEmpty()) {
+                if (isCompletelyEmpty) {
                     CenteredStateCard(
                         iconPainter = painterResource(VPlayerUiIcons.Hidden),
                         title = stringResource(DsR.string.hidden_files_empty_title),
@@ -338,31 +359,163 @@ fun HiddenFilesScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(
-                            items = hiddenTracks,
-                            key = { it.id },
-                            contentType = { "hidden_track" },
-                        ) { track ->
-                            val isSelected = track.id in selectedIds
-                            HiddenTrackRow(
-                                track = track,
-                                selectionMode = selectionMode,
-                                isSelected = isSelected,
-                                onToggleSelect = {
-                                    selectedIds = if (isSelected) {
-                                        selectedIds - track.id
-                                    } else {
-                                        selectedIds + track.id
-                                    }
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    selectedIds = selectedIds + track.id
-                                },
-                                onUnhide = { onUnhideTrack(track) },
-                            )
+                        if (hiddenTracks.isNotEmpty()) {
+                            item(key = "hidden_section_audio_header") {
+                                Text(
+                                    text = stringResource(DsR.string.hidden_section_audio),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp, bottom = 2.dp)
+                                        .testTag("hidden_section_audio_header"),
+                                )
+                            }
+                            items(
+                                items = hiddenTracks,
+                                key = { "audio_${it.id}" },
+                                contentType = { "hidden_track" },
+                            ) { track ->
+                                val isSelected = track.id in selectedIds
+                                HiddenTrackRow(
+                                    track = track,
+                                    selectionMode = selectionMode,
+                                    isSelected = isSelected,
+                                    onToggleSelect = {
+                                        selectedIds = if (isSelected) {
+                                            selectedIds - track.id
+                                        } else {
+                                            selectedIds + track.id
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedIds = selectedIds + track.id
+                                    },
+                                    onUnhide = { onUnhideTrack(track) },
+                                )
+                            }
+                        }
+
+                        if (hiddenVideos.isNotEmpty()) {
+                            item(key = "hidden_section_video_header") {
+                                Text(
+                                    text = stringResource(DsR.string.hidden_section_video),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(top = if (hiddenTracks.isNotEmpty()) 10.dp else 2.dp, bottom = 2.dp)
+                                        .testTag("hidden_section_video_header"),
+                                )
+                            }
+                            items(
+                                items = hiddenVideos,
+                                key = { "video_${it.stableKey}" },
+                                contentType = { "hidden_video" },
+                            ) { video ->
+                                HiddenVideoRow(
+                                    video = video,
+                                    onUnhide = { onUnhideVideo(video) },
+                                )
+                            }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HiddenVideoRow(
+    video: VideoItem,
+    onUnhide: () -> Unit,
+) {
+    NothingSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hidden_video_row_${video.id}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(72.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp)),
+            ) {
+                VideoThumbnail(
+                    video = video,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = video.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        textDirection = TextDirection.ContentOrRtl,
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (video.folderName.isNotBlank()) {
+                        Text(
+                            text = video.folderName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    Text(
+                        text = formatDurationMs(video.durationMs),
+                        style = VPlayerThemeExtras.textStyles.duration,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onUnhide,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, VPlayerThemeExtras.colors.accentRed),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("hidden_video_unhide_${video.id}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(VPlayerUiIcons.Visible),
+                        contentDescription = null,
+                        tint = VPlayerThemeExtras.colors.accentRed,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(DsR.string.hidden_files_unhide),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                    )
                 }
             }
         }

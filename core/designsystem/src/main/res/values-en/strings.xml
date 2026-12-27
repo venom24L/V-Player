@@ -260,7 +260,7 @@
     <string name="video_gesture_percent_fmt">%1$d%%</string>
     <string name="video_gesture_seek_fmt">%1$s / %2$s</string>
     <string name="video_resume_badge">Resumed from %1$s</string>
-    <string name="video_hint_gestures">Right: Volume · Left: Brightness · Horizontal: Seek</string>
+    <string name="video_hint_gestures">Swipe down: Close · Swipe up: Videos · Horizontal: Seek</string>
     <string name="video_tab_all">All</string>
     <string name="video_tab_folders">Folders</string>
     <string name="video_search_placeholder">Search videos or folders…</string>
@@ -677,4 +677,35 @@
     <string name="lib_artists_search_empty_title">No artist matches "%1$s"</string>
     <string name="lib_artists_search_empty_subtitle">Try another name or clear search to show all artists.</string>
     <string name="lib_cd_clear_artists_search">Clear artists search</string>
+
+    <!-- Video Multi-Select, Hidden Videos, Trash & MP4 Edit -->
+    <string name="video_action_hide">Hide</string>
+    <string name="video_action_share">Share</string>
+    <string name="video_action_delete">Delete</string>
+    <string name="video_hidden_done_fmt">Hidden %1$d video(s) in app only</string>
+    <string name="video_trashed_done_fmt">Moved %1$d video(s) to Recently Deleted</string>
+    <string name="video_trash_requires_android_11">Moving videos to Trash requires Android 11 or newer</string>
+    <string name="video_trash_failed">Could not move video to Recently Deleted</string>
+    <string name="video_restored_done">Video restored from Recently Deleted</string>
+    <string name="video_deleted_forever_done">Video permanently deleted</string>
+    <string name="video_delete_forever_msg">Permanently delete "%1$s" from your device? This cannot be undone.</string>
+    <string name="hidden_section_audio">Audio</string>
+    <string name="hidden_section_video">Videos</string>
+    <string name="hidden_video_restored">Video restored to library</string>
+    <string name="trash_section_audio_fmt">Audio (%1$d)</string>
+    <string name="trash_section_video_fmt">Videos (%1$d)</string>
+    <string name="trash_video_empty_title">No recently deleted videos</string>
+    <string name="trash_video_empty_subtitle">Deleted videos stay here for 30 days before permanent removal.</string>
+    <string name="video_cd_edit_mp4">Edit MP4 info</string>
+    <string name="mp4_edit_title">Edit MP4 file</string>
+    <string name="mp4_edit_hint">You can safely edit the title and filename (keeping the .mp4 extension) via MediaStore without re-encoding the video.</string>
+    <string name="mp4_edit_name_label">Title / Filename</string>
+    <string name="mp4_edit_save">Save changes</string>
+    <string name="mp4_edit_saved">MP4 metadata updated</string>
+    <string name="mp4_edit_failed">Could not update MP4 metadata</string>
+    <string name="video_cd_more">More options</string>
+    <string name="video_list_sheet_title">Videos list</string>
+    <string name="video_list_now_playing">Playing</string>
+    <string name="info_field_resolution">Resolution</string>
+    <string name="video_edit_title">Edit video info</string>
 </resources>

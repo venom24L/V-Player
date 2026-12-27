@@ -754,6 +754,17 @@ class LocalMediaLibraryRepository @Inject constructor(
                             relinkUserDataForTracks(scanResult.newTracks)
                             relinkUserDataForTracks(scanResult.updatedTracks)
                         }
+                        val dedupRemoved = runCatching {
+                            trackDao.deduplicateMediaStoreAudioTracks(
+                                presentMediaStoreIds = scanResult.presentTrackIds,
+                            )
+                        }.getOrDefault(0)
+                        if (dedupRemoved > 0) {
+                            com.vplayer.core.data.logging.AppErrorLog.info(
+                                tag = "LibrarySync",
+                                message = "Cleaned $dedupRemoved duplicate Room audio record(s) (no device files deleted)",
+                            )
+                        }
                         if (scannedTrashedTracks.isNotEmpty()) {
                             trackDao.reconcileTrashedTracks(scannedTrashedTracks)
                         }
@@ -1445,6 +1456,7 @@ class LocalMediaLibraryRepository @Inject constructor(
         _isFileEditInProgress.value = true
         activeEditTrackIds.add(track.id)
         var migratedTrackId = track.id
+        var editMigratedToNewId = false
         try {
             val result = updater.updateTitleAndFileName(
                 track = track,
@@ -1491,6 +1503,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                     },
                 )
                 if (migratedTrackId != track.id) {
+                    editMigratedToNewId = true
                     renamedTrackIdMap[track.id] = migratedTrackId
                     val updatedSnapshot = track.copy(
                         id = migratedTrackId,
@@ -1531,9 +1544,15 @@ class LocalMediaLibraryRepository @Inject constructor(
             result
         } finally {
             val expiry = System.currentTimeMillis() + EDIT_SYNC_GRACE_MS
-            recentEditExpiryByTrackId[track.id] = expiry
-            if (migratedTrackId != track.id) {
+            if (editMigratedToNewId) {
+                // Old row was already merged & removed from Room; never block future sync from dropping it.
+                recentEditExpiryByTrackId.remove(track.id)
                 recentEditExpiryByTrackId[migratedTrackId] = expiry
+            } else {
+                recentEditExpiryByTrackId[track.id] = expiry
+                if (migratedTrackId != track.id) {
+                    recentEditExpiryByTrackId[migratedTrackId] = expiry
+                }
             }
             activeEditTrackIds.remove(track.id)
             activeEditTrackIds.remove(migratedTrackId)

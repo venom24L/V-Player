@@ -1,8 +1,12 @@
 package com.vplayer.feature.library
 
 import android.app.Activity
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -21,12 +26,14 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -59,12 +67,17 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.video.TrashedVideoItem
+import com.vplayer.core.data.video.VideoPlaybackStore
+import com.vplayer.core.data.video.VideoScanner
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
+import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
@@ -72,10 +85,14 @@ import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import kotlinx.coroutines.launch
 
+private enum class TrashSection {
+    AUDIO,
+    VIDEO,
+}
+
 /**
- * Stateful full-screen destination listing trashed tracks so they can be restored
- * (with favorites, playlists, play count & resume position preserved) or permanently deleted
- * with system confirmation on Android 11+.
+ * Stateful full-screen destination listing trashed audio tracks and trashed videos
+ * (separated into two sections) with restore, confirmed permanent delete, and remaining days.
  */
 @Composable
 fun RecentlyDeletedRoute(
@@ -83,18 +100,30 @@ fun RecentlyDeletedRoute(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val videoStore = remember(context) { VideoPlaybackStore.getInstance(context) }
     val trashedTracks by viewModel.trashedTracks.collectAsStateWithLifecycle()
+    val trashedVideos by videoStore.trashedVideos.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     var pendingRestoreTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var pendingDeleteTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var confirmPermanentTrack by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
     var pendingInAppConfirmTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
 
+    var pendingRestoreVideoKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingDeleteVideoKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    var confirmPermanentVideo by remember { mutableStateOf<TrashedVideoItem?>(null) }
+
     LaunchedEffect(Unit) {
         viewModel.refreshTrashedMetadata()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            MediaPermissionHelper.hasVideoReadPermission(context)
+        ) {
+            val systemTrashed = VideoScanner.scanTrashedVideos(context)
+            videoStore.reconcileTrashedVideos(systemTrashed)
+        }
     }
 
     val restoreLauncher = rememberLauncherForActivityResult(
@@ -133,8 +162,35 @@ fun RecentlyDeletedRoute(
         }
     }
 
+    val restoreVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val keys = pendingRestoreVideoKeys
+        pendingRestoreVideoKeys = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && keys.isNotEmpty()) {
+            videoStore.removeTrashedVideosByKeys(keys)
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(DsR.string.video_restored_done))
+            }
+        }
+    }
+
+    val permanentDeleteVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val keys = pendingDeleteVideoKeys
+        pendingDeleteVideoKeys = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && keys.isNotEmpty()) {
+            videoStore.removeTrashedVideosByKeys(keys)
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(DsR.string.video_deleted_forever_done))
+            }
+        }
+    }
+
     RecentlyDeletedScreen(
         trashedTracks = trashedTracks,
+        trashedVideos = trashedVideos,
         snackbarHostState = snackbarHostState,
         listState = viewModel.recentlyDeletedListState,
         onRestoreTrack = { track ->
@@ -177,6 +233,36 @@ fun RecentlyDeletedRoute(
             if (tracks.isNotEmpty()) {
                 pendingInAppConfirmTracks = tracks
             }
+        },
+        onRestoreVideo = { item ->
+            val uri = runCatching { Uri.parse(item.video.contentUri) }.getOrNull()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri != null) {
+                val sender = runCatching {
+                    MediaStore.createTrashRequest(context.contentResolver, listOf(uri), false).intentSender
+                }.getOrNull()
+                if (sender != null) {
+                    pendingRestoreVideoKeys = listOf(item.video.stableKey)
+                    runCatching {
+                        restoreVideoLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                    }.onFailure {
+                        pendingRestoreVideoKeys = emptyList()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                        }
+                    }
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                    }
+                }
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(DsR.string.video_trash_requires_android_11))
+                }
+            }
+        },
+        onPermanentDeleteVideo = { item ->
+            confirmPermanentVideo = item
         },
         onDismiss = onDismiss,
         modifier = modifier,
@@ -252,6 +338,43 @@ fun RecentlyDeletedRoute(
         )
     }
 
+    confirmPermanentVideo?.let { targetVideo ->
+        ConfirmDeleteDialog(
+            title = stringResource(DsR.string.confirm_delete_forever_title),
+            message = stringResource(DsR.string.video_delete_forever_msg, targetVideo.video.title),
+            dialogTestTag = "trash_video_permanent_confirm_dialog",
+            onConfirm = {
+                confirmPermanentVideo = null
+                val uri = runCatching { Uri.parse(targetVideo.video.contentUri) }.getOrNull()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri != null) {
+                    val sender = runCatching {
+                        MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+                    }.getOrNull()
+                    if (sender != null) {
+                        pendingDeleteVideoKeys = listOf(targetVideo.video.stableKey)
+                        runCatching {
+                            permanentDeleteVideoLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        }.onFailure {
+                            pendingDeleteVideoKeys = emptyList()
+                            scope.launch {
+                                snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                            }
+                        }
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                        }
+                    }
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(DsR.string.video_trash_requires_android_11))
+                    }
+                }
+            },
+            onDismiss = { confirmPermanentVideo = null },
+        )
+    }
+
     confirmPermanentTrack?.let { (track, support) ->
         PermanentDeleteWarningDialog(
             trackTitle = track.title,
@@ -284,16 +407,20 @@ fun RecentlyDeletedRoute(
 @Composable
 fun RecentlyDeletedScreen(
     trashedTracks: List<MediaTrack>,
+    trashedVideos: List<TrashedVideoItem> = emptyList(),
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     nowMs: Long = System.currentTimeMillis(),
     onRestoreTrack: (MediaTrack) -> Unit,
     onRestoreTracks: (List<MediaTrack>) -> Unit = { tracks -> tracks.forEach(onRestoreTrack) },
     onPermanentDeleteTrack: (MediaTrack) -> Unit,
     onPermanentDeleteTracks: (List<MediaTrack>) -> Unit = { tracks -> tracks.forEach(onPermanentDeleteTrack) },
+    onRestoreVideo: (TrashedVideoItem) -> Unit = {},
+    onPermanentDeleteVideo: (TrashedVideoItem) -> Unit = {},
     onDismiss: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
+    var activeSection by rememberSaveable { mutableStateOf(TrashSection.AUDIO) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     val haptic = LocalHapticFeedback.current
 
@@ -367,7 +494,7 @@ fun RecentlyDeletedScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (trashedTracks.isNotEmpty()) {
+                    if (activeSection == TrashSection.AUDIO && trashedTracks.isNotEmpty()) {
                         NothingIconButton(
                             painter = painterResource(if (allSelected) VPlayerUiIcons.Deselect else VPlayerUiIcons.SelectAll),
                             contentDescription = stringResource(
@@ -388,7 +515,33 @@ fun RecentlyDeletedScreen(
                     }
                 }
 
-                if (selectedTracks.isNotEmpty()) {
+                // Segmented section pills: Audio vs Videos
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("trash_section_tabs"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NothingPillTab(
+                        label = stringResource(DsR.string.trash_section_audio_fmt, trashedTracks.size),
+                        isSelected = activeSection == TrashSection.AUDIO,
+                        onClick = { activeSection = TrashSection.AUDIO },
+                        testTag = "trash_tab_audio",
+                    )
+                    NothingPillTab(
+                        label = stringResource(DsR.string.trash_section_video_fmt, trashedVideos.size),
+                        isSelected = activeSection == TrashSection.VIDEO,
+                        onClick = {
+                            selectedIds = emptySet()
+                            activeSection = TrashSection.VIDEO
+                        },
+                        testTag = "trash_tab_video",
+                    )
+                }
+
+                if (activeSection == TrashSection.AUDIO && selectedTracks.isNotEmpty()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
@@ -538,64 +691,276 @@ fun RecentlyDeletedScreen(
 
                 DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                if (trashedTracks.isEmpty()) {
-                    CenteredStateCard(
-                        iconPainter = painterResource(VPlayerUiIcons.Trash),
-                        title = stringResource(DsR.string.trash_empty_title),
-                        subtitle = stringResource(DsR.string.trash_empty_subtitle),
-                        actionLabel = null,
-                        onActionClick = null,
-                        testTag = "recently_deleted_empty_state",
-                    )
-                } else {
-                    val selectionMode = selectedIds.isNotEmpty()
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                when (activeSection) {
+                    TrashSection.AUDIO -> {
+                        if (trashedTracks.isEmpty()) {
+                            CenteredStateCard(
+                                iconPainter = painterResource(VPlayerUiIcons.Trash),
+                                title = stringResource(DsR.string.trash_empty_title),
+                                subtitle = stringResource(DsR.string.trash_empty_subtitle),
+                                actionLabel = null,
+                                onActionClick = null,
+                                testTag = "recently_deleted_empty_state",
                             )
-                            .testTag("recently_deleted_list"),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 14.dp,
-                            bottom = 28.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(
-                            items = trashedTracks,
-                            key = { it.id },
-                            contentType = { "trashed_track" },
-                        ) { track ->
-                            val isSelected = track.id in selectedIds
-                            TrashedTrackRow(
-                                track = track,
-                                remainingDays = LibraryMediaActions.calculateRemainingDays(
-                                    expiresAtMs = track.trashExpiresAtMs,
-                                    trashedAtMs = track.trashedAtMs,
-                                    nowMs = nowMs,
+                        } else {
+                            val selectionMode = selectedIds.isNotEmpty()
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                                    )
+                                    .testTag("recently_deleted_list"),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 14.dp,
+                                    bottom = 28.dp,
                                 ),
-                                selectionMode = selectionMode,
-                                isSelected = isSelected,
-                                onToggleSelect = {
-                                    selectedIds = if (isSelected) {
-                                        selectedIds - track.id
-                                    } else {
-                                        selectedIds + track.id
-                                    }
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    selectedIds = selectedIds + track.id
-                                },
-                                onRestore = { onRestoreTrack(track) },
-                                onDeleteForever = { onPermanentDeleteTrack(track) },
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(
+                                    items = trashedTracks,
+                                    key = { it.id },
+                                    contentType = { "trashed_track" },
+                                ) { track ->
+                                    val isSelected = track.id in selectedIds
+                                    TrashedTrackRow(
+                                        track = track,
+                                        remainingDays = LibraryMediaActions.calculateRemainingDays(
+                                            expiresAtMs = track.trashExpiresAtMs,
+                                            trashedAtMs = track.trashedAtMs,
+                                            nowMs = nowMs,
+                                        ),
+                                        selectionMode = selectionMode,
+                                        isSelected = isSelected,
+                                        onToggleSelect = {
+                                            selectedIds = if (isSelected) {
+                                                selectedIds - track.id
+                                            } else {
+                                                selectedIds + track.id
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedIds = selectedIds + track.id
+                                        },
+                                        onRestore = { onRestoreTrack(track) },
+                                        onDeleteForever = { onPermanentDeleteTrack(track) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    TrashSection.VIDEO -> {
+                        if (trashedVideos.isEmpty()) {
+                            CenteredStateCard(
+                                iconPainter = painterResource(VPlayerUiIcons.Videocam),
+                                title = stringResource(DsR.string.trash_video_empty_title),
+                                subtitle = stringResource(DsR.string.trash_video_empty_subtitle),
+                                actionLabel = null,
+                                onActionClick = null,
+                                testTag = "recently_deleted_video_empty_state",
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                                    )
+                                    .testTag("recently_deleted_video_list"),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 14.dp,
+                                    bottom = 28.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(
+                                    items = trashedVideos,
+                                    key = { it.video.stableKey },
+                                    contentType = { "trashed_video" },
+                                ) { item ->
+                                    TrashedVideoRow(
+                                        item = item,
+                                        remainingDays = LibraryMediaActions.calculateRemainingDays(
+                                            expiresAtMs = item.expiresAtMs,
+                                            trashedAtMs = item.trashedAtMs,
+                                            nowMs = nowMs,
+                                        ),
+                                        onRestore = { onRestoreVideo(item) },
+                                        onDeleteForever = { onPermanentDeleteVideo(item) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashedVideoRow(
+    item: TrashedVideoItem,
+    remainingDays: Int,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit,
+) {
+    val video = item.video
+    NothingSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("trash_video_row_${video.id}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(72.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(8.dp)),
+                ) {
+                    VideoThumbnail(
+                        video = video,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = video.title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            textDirection = TextDirection.ContentOrRtl,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (video.folderName.isNotBlank()) {
+                            Text(
+                                text = video.folderName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
+                        Text(
+                            text = formatDurationMs(video.durationMs),
+                            style = VPlayerThemeExtras.textStyles.duration,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Text(
+                        text = pluralStringResource(DsR.plurals.days_remaining, remainingDays, remainingDays),
+                        style = VPlayerThemeExtras.textStyles.monoDetail,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("trash_video_days_${video.id}"),
+                    )
+                }
+            }
+
+            DottedDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    onClick = onRestore,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onBackground),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("trash_video_restore_${video.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Icon(
+                            painter = painterResource(VPlayerUiIcons.Restore),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(DsR.string.trash_restore),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onDeleteForever,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, VPlayerThemeExtras.colors.accentRed),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("trash_video_delete_${video.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Icon(
+                            painter = painterResource(VPlayerUiIcons.Trash),
+                            contentDescription = null,
+                            tint = VPlayerThemeExtras.colors.accentRed,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(DsR.string.trash_delete_forever),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = VPlayerThemeExtras.colors.accentRed,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
