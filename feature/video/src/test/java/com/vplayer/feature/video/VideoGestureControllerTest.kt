@@ -19,28 +19,30 @@ class VideoGestureControllerTest {
     }
 
     @Test
-    fun onDragDelta_locksVolumeOnRightHalfAndBrightnessOnLeftHalf() {
+    fun onDragDelta_locksVerticalDragAcrossScreenAndTracksDeltaY() {
         val controller = VideoGestureController(touchSlopPx = 10f)
 
-        // Right half -> volume
+        // Right side swipe up -> VERTICAL_DRAG (negative deltaY for playlist open)
         controller.beginDrag(initialX = 750f, widthPx = 1000f, heightPx = 500f)
         assertEquals(
-            VideoGestureAxis.VERTICAL_VOLUME,
+            VideoGestureAxis.VERTICAL_DRAG,
             controller.onDragDelta(deltaX = 2f, deltaY = -25f),
         )
         // Horizontal drift later must NOT switch axis.
         assertEquals(
-            VideoGestureAxis.VERTICAL_VOLUME,
+            VideoGestureAxis.VERTICAL_DRAG,
             controller.onDragDelta(deltaX = 400f, deltaY = 0f),
         )
+        assertEquals(-25f, controller.deltaY, 0.01f)
         controller.endDrag()
 
-        // Left half -> brightness
+        // Left side swipe down -> VERTICAL_DRAG (positive deltaY for drag-to-dismiss)
         controller.beginDrag(initialX = 250f, widthPx = 1000f, heightPx = 500f)
         assertEquals(
-            VideoGestureAxis.VERTICAL_BRIGHTNESS,
+            VideoGestureAxis.VERTICAL_DRAG,
             controller.onDragDelta(deltaX = 1f, deltaY = 30f),
         )
+        assertEquals(30f, controller.deltaY, 0.01f)
     }
 
     @Test
@@ -59,11 +61,15 @@ class VideoGestureControllerTest {
     }
 
     @Test
-    fun computeVerticalLevel_increasesWhenDraggingUpAndClamps() {
+    fun endDrag_resetsLockedAxisAndAccumulatedDeltaY() {
         val controller = VideoGestureController(touchSlopPx = 10f)
-        controller.beginDrag(initialX = 800f, widthPx = 1000f, heightPx = 400f)
-        controller.onDragDelta(deltaX = 0f, deltaY = -150f) // up by half of 0.75 * 400
+        controller.beginDrag(initialX = 400f, widthPx = 1000f, heightPx = 500f)
+        controller.onDragDelta(deltaX = 0f, deltaY = 85f)
+        assertEquals(VideoGestureAxis.VERTICAL_DRAG, controller.lockedAxis)
+        assertEquals(85f, controller.deltaY, 0.01f)
 
-        assertEquals(1f, controller.computeVerticalLevel(startLevel = 0.6f, minLevel = 0.05f), 0.01f)
+        controller.endDrag()
+        assertEquals(VideoGestureAxis.NONE, controller.lockedAxis)
+        assertEquals(0f, controller.deltaY, 0.01f)
     }
 }
