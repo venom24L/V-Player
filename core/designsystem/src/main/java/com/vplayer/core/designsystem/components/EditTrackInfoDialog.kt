@@ -40,8 +40,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +105,15 @@ fun EditTrackInfoDialog(
         removeCover: Boolean,
         edgeSoftness: Float?,
     ) -> Unit)? = null,
+    onSaveWithOptions: ((
+        customTitle: String?,
+        fontKey: String?,
+        applyToFile: Boolean,
+        renameFile: Boolean,
+        pickedCoverUri: String?,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+    ) -> Unit)? = null,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -111,6 +123,7 @@ fun EditTrackInfoDialog(
     var selectedFontKey by remember(currentFontKey) {
         mutableStateOf(TrackTitleFontOption.fromKey(currentFontKey).key)
     }
+    var renameFile by remember { mutableStateOf(false) }
     var pickedCoverUri by remember(currentCoverPath, currentEmbeddedContentUri) { mutableStateOf<String?>(null) }
     var coverRemoved by remember(currentCoverPath, currentEmbeddedContentUri) { mutableStateOf(false) }
     var draftEdgeSoftness by remember(currentCoverPath, currentEmbeddedContentUri, currentEdgeSoftness) {
@@ -253,9 +266,9 @@ fun EditTrackInfoDialog(
                             .fillMaxWidth()
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 5.dp)
                             .testTag("edit_info_scroll_column"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         // Display name input
                         OutlinedTextField(
@@ -548,24 +561,83 @@ fun EditTrackInfoDialog(
                             }
                         }
 
+                        // Separate opt-in file rename toggle (OFF by default — tags only unless enabled)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (renameFile) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Switch) { renameFile = !renameFile }
+                                .testTag("edit_info_rename_file_row"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.edit_info_rename_file_label),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.edit_info_rename_file_warning),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("edit_info_rename_file_warning"),
+                                    )
+                                }
+                                Switch(
+                                    checked = renameFile,
+                                    onCheckedChange = { renameFile = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("edit_info_rename_file_switch"),
+                                )
+                            }
+                        }
+
                         Text(
                             text = stringResource(R.string.edit_info_direct_file_hint),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
                                 .testTag("edit_info_direct_file_hint"),
                         )
                     }
 
                     DottedDivider()
 
-                    // 3. Fixed bottom Save action (edits real file directly by default)
+                    // 3. Fixed bottom Save action (edits tags + cover directly by default)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
                         Button(
                             onClick = {
@@ -573,8 +645,19 @@ fun EditTrackInfoDialog(
                                 if (trimmed.isEmpty()) return@Button
                                 val fontKey = selectedFontKey.takeIf { it.isNotBlank() }
                                 val effectiveSoftness = if (hasDraftCover) draftEdgeSoftness else null
+                                val optionsHandler = onSaveWithOptions
                                 val saveHandler = onSaveWithCover
-                                if (saveHandler != null) {
+                                if (optionsHandler != null) {
+                                    optionsHandler(
+                                        trimmed,
+                                        fontKey,
+                                        true,
+                                        renameFile,
+                                        pickedCoverUri,
+                                        coverRemoved,
+                                        effectiveSoftness,
+                                    )
+                                } else if (saveHandler != null) {
                                     saveHandler(
                                         trimmed,
                                         fontKey,

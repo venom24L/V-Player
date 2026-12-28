@@ -208,6 +208,7 @@ fun LibraryRoute(
     var pendingWriteCoverUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingWriteRemoveCover by rememberSaveable { mutableStateOf(false) }
     var pendingWriteEdgeSoftness by rememberSaveable { mutableStateOf<Float?>(null) }
+    var pendingWriteRenameFile by rememberSaveable { mutableStateOf(false) }
 
     val writeRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -219,12 +220,14 @@ fun LibraryRoute(
         val fallbackCoverUri = pendingWriteCoverUri
         val fallbackRemoveCover = pendingWriteRemoveCover
         val fallbackSoftness = pendingWriteEdgeSoftness
+        val fallbackRenameFile = pendingWriteRenameFile
         pendingWriteTrackId = null
         pendingWriteTitle = null
         pendingWriteFontKey = null
         pendingWriteCoverUri = null
         pendingWriteRemoveCover = false
         pendingWriteEdgeSoftness = null
+        pendingWriteRenameFile = false
 
         val targetTrack = vmPending?.track ?: fallbackId?.let { id ->
             val content = uiState as? LibraryUiState.Content
@@ -236,13 +239,14 @@ fun LibraryRoute(
         val targetCoverUri = vmPending?.pickedCoverUri ?: fallbackCoverUri
         val targetRemoveCover = vmPending?.removeCover ?: fallbackRemoveCover
         val targetSoftness = vmPending?.edgeSoftness ?: fallbackSoftness
+        val targetRenameFile = vmPending?.renameFile ?: fallbackRenameFile
 
         if (result.resultCode == Activity.RESULT_OK && targetTrack != null) {
             val effectiveTitle = targetTitle?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: targetTrack.originalTitle.ifBlank { targetTrack.title }
             val hasCoverEdit = targetRemoveCover || !targetCoverUri.isNullOrBlank()
-            if (effectiveTitle.isNotBlank() || hasCoverEdit) {
+            if (effectiveTitle.isNotBlank() || hasCoverEdit || targetRenameFile) {
                 viewModel.applyTrackTitleToFile(
                     track = targetTrack,
                     newTitle = effectiveTitle,
@@ -250,6 +254,7 @@ fun LibraryRoute(
                     pickedCoverUri = targetCoverUri,
                     removeCover = targetRemoveCover,
                     edgeSoftness = targetSoftness,
+                    renameFile = targetRenameFile,
                 )
             } else {
                 viewModel.notifyFileEditEmptyName()
@@ -607,12 +612,13 @@ fun LibraryRoute(
                 }
             }
         },
-        onSaveTrackAppearance = { track, customTitle, fontKey, _, pickedCoverUri, removeCover, edgeSoftness ->
+        onSaveTrackAppearance = { track, customTitle, fontKey, _, pickedCoverUri, removeCover, edgeSoftness, renameFile ->
             val targetTitle = customTitle?.trim().orEmpty()
             val effectiveOriginal = track.originalTitle.ifBlank { track.title }.trim()
             val titleChanged = targetTitle.isNotEmpty() && targetTitle != effectiveOriginal
             val coverChanged = removeCover || !pickedCoverUri.isNullOrBlank()
-            if (!titleChanged && !coverChanged) {
+            val renameRequested = renameFile && targetTitle.isNotEmpty()
+            if (!titleChanged && !coverChanged && !renameRequested) {
                 // Only in-app font or draw-time edge softness changed; no file rewrite required.
                 viewModel.updateTrackAppearance(
                     track = track,
@@ -636,6 +642,7 @@ fun LibraryRoute(
                     pendingWriteCoverUri = pickedCoverUri
                     pendingWriteRemoveCover = removeCover
                     pendingWriteEdgeSoftness = edgeSoftness
+                    pendingWriteRenameFile = renameRequested
                     viewModel.setPendingFileTitleEdit(
                         track = track,
                         newTitle = targetTitle,
@@ -643,6 +650,7 @@ fun LibraryRoute(
                         pickedCoverUri = pickedCoverUri,
                         removeCover = removeCover,
                         edgeSoftness = edgeSoftness,
+                        renameFile = renameRequested,
                     )
                     writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
                 } else {
@@ -656,6 +664,7 @@ fun LibraryRoute(
                     pickedCoverUri = pickedCoverUri,
                     removeCover = removeCover,
                     edgeSoftness = edgeSoftness,
+                    renameFile = renameRequested,
                 )
             }
         },
@@ -757,6 +766,7 @@ fun LibraryScreen(
         pickedCoverUri: String?,
         removeCover: Boolean,
         edgeSoftness: Float?,
+        renameFile: Boolean,
     ) -> Unit)? = null,
     onResetTrackInfo: (MediaTrack) -> Unit = {},
     tracksListState: LazyListState = rememberLazyListState(),
@@ -1738,7 +1748,7 @@ fun LibraryScreen(
             currentCoverPath = track.coverPath,
             currentEdgeSoftness = track.edgeSoftness,
             currentEmbeddedContentUri = track.contentUri.takeIf { track.mediaType == com.vplayer.core.data.model.MediaType.AUDIO },
-            onSaveWithCover = { customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
+            onSaveWithOptions = { customTitle, fontKey, applyToFile, renameFile, pickedCoverUri, removeCover, edgeSoftness ->
                 val handler = onSaveTrackAppearance
                 if (handler != null) {
                     handler(
@@ -1749,6 +1759,7 @@ fun LibraryScreen(
                         pickedCoverUri,
                         removeCover,
                         edgeSoftness,
+                        renameFile,
                     )
                 } else {
                     onSaveTrackInfo(track, customTitle, fontKey, applyToFile)

@@ -487,8 +487,15 @@ class UniformShuffleDistributionTest {
             assertFalse("External shuffleModeEnabled=true must be forced back to false", player.shuffleModeEnabled)
             assertTrue("Log must record action=externalToggle with top10", AppErrorLog.logText.value.contains("action=externalToggle total=362 top10=["))
 
-            // 4. Turn shuffle OFF -> keeps current track untouched at index 0, restores remaining 362 in original order
-            val expectedAfterOff = listOf(firstId) + originalIds.filter { it != firstId }
+            // 4. Turn shuffle OFF -> keeps current track playing untouched, sorts full library by Tracks sort order (DATE_ADDED DESC)
+            val expectedAfterOff = library
+                .sortedWith(
+                    compareByDescending<MediaTrack> { it.dateAddedSec }
+                        .thenBy { it.title.lowercase() }
+                        .thenByDescending { it.id },
+                )
+                .map { it.id }
+            val expectedIdxAfterOff = expectedAfterOff.indexOf(firstId)
             controller.setShuffleEnabled(false)
             waitUntil {
                 !session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, true) &&
@@ -496,7 +503,9 @@ class UniformShuffleDistributionTest {
             }
             assertFalse("ExoPlayer shuffleModeEnabled must be false", player.shuffleModeEnabled)
             assertFalse("App shuffle state must be false", controller.uiState.value.isShuffleEnabled)
-            assertEquals("Current track + original upcoming order must be restored", expectedAfterOff, controller.uiState.value.queue.map { it.id })
+            assertEquals("Active track must land at its true library sort index", expectedIdxAfterOff, player.currentMediaItemIndex)
+            assertEquals("Active track ID must remain untouched", firstId, player.currentMediaItem?.mediaId?.toLong())
+            assertEquals("Full queue must match Tracks sort order", expectedAfterOff, controller.uiState.value.queue.map { it.id })
         } finally {
             controller.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()

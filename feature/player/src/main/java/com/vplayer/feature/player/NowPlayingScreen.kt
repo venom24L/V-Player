@@ -177,6 +177,7 @@ fun NowPlayingScreen(
         pickedCoverUri: String?,
         removeCover: Boolean,
         edgeSoftness: Float?,
+        renameFile: Boolean,
     ) -> Unit)? = null,
     onResetTrackInfo: (MediaTrack) -> Unit = {},
     fileEditMessageResId: Int? = null,
@@ -1013,7 +1014,7 @@ fun NowPlayingScreen(
             currentCoverPath = track.coverPath,
             currentEdgeSoftness = track.edgeSoftness,
             currentEmbeddedContentUri = track.contentUri.takeIf { track.mediaType == com.vplayer.core.data.model.MediaType.AUDIO },
-            onSaveWithCover = { customTitle, fontKey, applyToFile, pickedCoverUri, removeCover, edgeSoftness ->
+            onSaveWithOptions = { customTitle, fontKey, applyToFile, renameFile, pickedCoverUri, removeCover, edgeSoftness ->
                 val handler = onSaveTrackAppearance
                 if (handler != null) {
                     handler(
@@ -1024,6 +1025,7 @@ fun NowPlayingScreen(
                         pickedCoverUri,
                         removeCover,
                         edgeSoftness,
+                        renameFile,
                     )
                 } else {
                     onSaveTrackInfo(track, customTitle, fontKey, applyToFile)
@@ -1032,7 +1034,7 @@ fun NowPlayingScreen(
                 val orig = track.originalTitle.ifBlank { track.title }.trim()
                 val titleChanged = trimmed.isNotEmpty() && trimmed != orig
                 val coverChanged = removeCover || !pickedCoverUri.isNullOrBlank()
-                if (!titleChanged && !coverChanged) {
+                if (!titleChanged && !coverChanged && !renameFile) {
                     val msg = context.getString(DsR.string.edit_info_saved)
                     dismissScope.launch { snackbarHostState.showSnackbar(msg) }
                 }

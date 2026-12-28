@@ -167,11 +167,19 @@ class ShuffleIntegrationTest {
             waitUntil { player.currentMediaItemIndex == 1 }
             assertEquals(order1[1], player.currentMediaItem?.mediaId?.toLong())
 
-            // 3. Turning shuffle OFF keeps history + current track untouched (0..1) and restores upcoming order
+            // 3. Turning shuffle OFF sorts the full queue by Tracks tab sort order (default DATE_ADDED DESC)
+            // and places the current track at its real sorted index without changing it.
             val activeIdBeforeOff = order1[1]
-            val expectedHistoryAndCurrent = order1.subList(0, 2)
-            val expectedRestoredUpcoming = originalIds.filter { it !in expectedHistoryAndCurrent }
-            val expectedAfterOff = expectedHistoryAndCurrent + expectedRestoredUpcoming
+            val activeTrackBeforeOff = tracks.first { it.id == activeIdBeforeOff }
+            val expectedAfterOff = tracks
+                .sortedWith(
+                    compareByDescending<MediaTrack> { it.dateAddedSec }
+                        .thenBy { it.title.lowercase() }
+                        .thenByDescending { it.id },
+                )
+                .map { it.id }
+            val expectedActiveIdxAfterOff = expectedAfterOff.indexOf(activeIdBeforeOff)
+            assertTrue(expectedActiveIdxAfterOff >= 0)
             controller.setShuffleEnabled(false)
             waitUntil {
                 !session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, true) &&
@@ -179,9 +187,8 @@ class ShuffleIntegrationTest {
             }
             assertFalse("ExoPlayer shuffleModeEnabled must stay false", player.shuffleModeEnabled)
             assertFalse("UI shuffle state must be false", controller.uiState.value.isShuffleEnabled)
-            assertEquals(1, player.currentMediaItemIndex)
-            assertEquals(activeIdBeforeOff, player.currentMediaItem?.mediaId?.toLong())
-            assertEquals(expectedHistoryAndCurrent, mediaIds(session).subList(0, 2))
+            assertEquals(expectedActiveIdxAfterOff, player.currentMediaItemIndex)
+            assertEquals(activeTrackBeforeOff.id, player.currentMediaItem?.mediaId?.toLong())
             assertEquals(expectedAfterOff, mediaIds(session))
 
             // 4. Library shufflePlay uses one weighted pass with ExoPlayer shuffle disabled

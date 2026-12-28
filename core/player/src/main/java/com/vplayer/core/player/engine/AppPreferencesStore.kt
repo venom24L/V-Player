@@ -13,12 +13,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.model.TrackSortOption
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import javax.inject.Inject
@@ -100,6 +102,9 @@ data class AppPreferences(
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
 
+    fun toTrackSortOption(): TrackSortOption =
+        TrackSortOption.fromStorageKeys(sortByKey, sortDirectionKey)
+
     companion object {
         const val MIN_SEEK_INTERVAL_SECONDS = 1
         const val MAX_SEEK_INTERVAL_SECONDS = 600
@@ -128,6 +133,17 @@ class AppPreferencesStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    @Volatile
+    private var cachedSortOption: TrackSortOption? = null
+
+    fun currentSortOption(): TrackSortOption =
+        cachedSortOption ?: TrackSortOption.fromStorageKeys(
+            AppPreferences.DEFAULT_SORT_BY_KEY,
+            AppPreferences.DEFAULT_SORT_DIRECTION_KEY,
+        )
+
+    fun currentSortOptionOrNull(): TrackSortOption? = cachedSortOption
+
     val preferencesFlow: Flow<AppPreferences> = context.appSettingsDataStore.data
         .catch { exception ->
             if (exception is IOException) {
@@ -173,6 +189,9 @@ class AppPreferencesStore @Inject constructor(
                 batteryOptimizationPromptDismissed = prefs[KEY_BATTERY_OPT_PROMPT_DISMISSED] ?: false,
             )
         }
+        .onEach { prefs ->
+            cachedSortOption = prefs.toTrackSortOption()
+        }
         .flowOn(ioDispatcher)
 
     suspend fun setRtl(isRtl: Boolean): Unit = withContext(ioDispatcher) {
@@ -200,6 +219,7 @@ class AppPreferencesStore @Inject constructor(
     }
 
     suspend fun setSortOption(sortByKey: String, sortDirectionKey: String): Unit = withContext(ioDispatcher) {
+        cachedSortOption = TrackSortOption.fromStorageKeys(sortByKey, sortDirectionKey)
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_SORT_BY] = sortByKey
             prefs[KEY_SORT_DIRECTION] = sortDirectionKey

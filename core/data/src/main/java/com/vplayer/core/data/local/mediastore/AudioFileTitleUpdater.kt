@@ -92,6 +92,7 @@ class AudioFileTitleUpdater @Inject constructor(
         beforeReplaceOriginal: suspend () -> Unit = {},
         onRollbackAfterPrepare: suspend () -> Unit = {},
         coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+        renameFile: Boolean = false,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val cleanTitle = requestedTitle.trim()
         val hasCoverEdit = coverEdit !is AudioCoverEdit.Keep
@@ -124,11 +125,34 @@ class AudioFileTitleUpdater @Inject constructor(
         val savedRelativePath = snapshot.relativePath
         val savedSizeBytes = snapshot.sizeBytes.takeIf { it > 0L } ?: track.sizeBytes
 
+        val beforeMediaStoreId = if (isSafTrack) track.id else (parseMediaStoreId(sourceUri) ?: track.id)
+        val beforeDateAddedSec = snapshot.dateAddedSec.takeIf { it > 0L } ?: track.dateAddedSec
+        val beforeDateModifiedSec = snapshot.dateModifiedSec.takeIf { it > 0L } ?: track.dateModifiedSec
+        val beforeFilePath = if (isSafTrack) {
+            null
+        } else {
+            snapshot.dataPath?.takeIf { runCatching { File(it).exists() }.getOrDefault(false) }
+                ?: deriveAbsolutePath(snapshot, currentFileName)
+        }
+        val beforeLastModifiedMs = beforeFilePath
+            ?.let(::File)
+            ?.takeIf { runCatching { it.exists() }.getOrDefault(false) }
+            ?.let { runCatching { it.lastModified() }.getOrDefault(0L) }
+            ?.takeIf { it > 0L }
+            ?: (beforeDateModifiedSec * 1_000L).takeIf { it > 0L }
+            ?: 0L
+
         AppErrorLog.info(
             tag = TAG,
             message = "Start edit trackId=${track.id} currentFile='$currentFileName' requestedTitle='$effectiveTitle' " +
-                "coverEdit=${coverEdit.javaClass.simpleName} uri=$sourceUri saf=$isSafTrack volume=$savedVolumeName " +
+                "renameFile=$renameFile coverEdit=${coverEdit.javaClass.simpleName} uri=$sourceUri saf=$isSafTrack volume=$savedVolumeName " +
                 "relPath='$savedRelativePath' dataPath='${snapshot.dataPath.orEmpty()}' size=$savedSizeBytes",
+        )
+        AppErrorLog.info(
+            tag = TAG,
+            message = "BEFORE edit trackId=${track.id} mediaStoreId=$beforeMediaStoreId " +
+                "dateAddedSec=$beforeDateAddedSec dateModifiedSec=$beforeDateModifiedSec " +
+                "fileLastModifiedMs=$beforeLastModifiedMs displayName='$currentFileName' renameFile=$renameFile",
         )
 
         if (!AudioFileNameUtils.isSupportedTagFormat(currentFileName, track.mimeType)) {
@@ -207,8 +231,9 @@ class AudioFileTitleUpdater @Inject constructor(
                 message = "Step 2 OK: tags/picture written & verified on working copy ($expectedWorkingSize bytes)",
             )
 
-            // Step 3: Resolve collision-free filename preserving extension in the same folder.
-            val uniqueFileName = if (cleanTitle.isEmpty()) {
+            // Step 3: Preserve DISPLAY_NAME unless explicit file rename is requested;
+            // when renaming, resolve a collision-free filename preserving extension in the same folder.
+            val uniqueFileName = if (!renameFile || cleanTitle.isEmpty()) {
                 currentFileName
             } else {
                 val siblings = if (isSafTrack) {
@@ -229,11 +254,11 @@ class AudioFileTitleUpdater @Inject constructor(
                     existingSiblingNames = siblings,
                 )
             }
-            val shouldRename = !uniqueFileName.equals(currentFileName, ignoreCase = false)
+            val shouldRename = renameFile && !uniqueFileName.equals(currentFileName, ignoreCase = false)
             attemptedFileName = uniqueFileName
             AppErrorLog.info(
                 tag = TAG,
-                message = "Step 3 OK: resolved filename '$uniqueFileName' (old='$currentFileName', shouldRename=$shouldRename)",
+                message = "Step 3 OK: resolved filename '$uniqueFileName' (old='$currentFileName', renameFile=$renameFile, shouldRename=$shouldRename)",
             )
 
             // Step 4: Release active player FD cleanly before touching original URI.
@@ -593,26 +618,64 @@ class AudioFileTitleUpdater @Inject constructor(
             }
 
             postWriteVerified = true
+            val preRestoreSnapshot = if (isSafTrack) null else queryTrackFileSnapshotOrNull(finalUri)
+            val candidateDisplayNameForPath = preRestoreSnapshot?.displayName?.ifBlank { null } ?: uniqueFileName
+            val lastModifiedRestoreStatus = if (isSafTrack) {
+                "skipped_saf"
+            } else {
+                restoreLastModifiedBestEffort(
+                    beforeLastModifiedMs = beforeLastModifiedMs,
+                    candidatePaths = listOfNotNull(
+                        preRestoreSnapshot?.dataPath,
+                        snapshot.dataPath,
+                        preRestoreSnapshot?.let { deriveAbsolutePath(it, candidateDisplayNameForPath) },
+                        deriveAbsolutePath(snapshot, candidateDisplayNameForPath),
+                        beforeFilePath,
+                    ).distinct(),
+                )
+            }
             val updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
             val resolvedFileName = updatedSnapshot.displayName.ifBlank { uniqueFileName }
             val resolvedSize = expectedWorkingSize.takeIf { it > 0L }
                 ?: updatedSnapshot.sizeBytes.takeIf { it > 0L }
                 ?: savedSizeBytes
             val nowSec = System.currentTimeMillis() / 1_000L
-            val resolvedDateModified = updatedSnapshot.dateModifiedSec.takeIf { it > 0L } ?: nowSec
-            // Always bump past the previous dateModifiedSec so embedded artwork caches bust immediately
-            // even when an edit finishes within the same wall-clock second.
-            val effectiveDateModified = maxOf(resolvedDateModified, track.dateModifiedSec + 1L)
+            val effectiveDateModified = updatedSnapshot.dateModifiedSec.takeIf { it > 0L }
+                ?: track.dateModifiedSec.takeIf { it > 0L }
+                ?: nowSec
             val resolvedTrackId = if (isSafTrack) {
                 track.id
             } else {
                 parseMediaStoreId(finalUri)?.takeIf { it > 0L } ?: track.id
             }
+            val afterDateAddedSec = updatedSnapshot.dateAddedSec.takeIf { it > 0L } ?: beforeDateAddedSec
+            val afterFilePath = if (isSafTrack) {
+                null
+            } else {
+                updatedSnapshot.dataPath?.takeIf { runCatching { File(it).exists() }.getOrDefault(false) }
+                    ?: deriveAbsolutePath(updatedSnapshot, resolvedFileName)
+                    ?: beforeFilePath
+            }
+            val afterLastModifiedMs = afterFilePath
+                ?.let(::File)
+                ?.takeIf { runCatching { it.exists() }.getOrDefault(false) }
+                ?.let { runCatching { it.lastModified() }.getOrDefault(0L) }
+                ?.takeIf { it > 0L }
+                ?: (effectiveDateModified * 1_000L).takeIf { it > 0L }
+                ?: 0L
 
             AppErrorLog.info(
                 tag = TAG,
                 message = "Step 7 OK: post-write verify passed oldTrackId=${track.id} newTrackId=$resolvedTrackId " +
                     "finalName='$resolvedFileName' size=$resolvedSize dateMod=$effectiveDateModified uri=$finalUri",
+            )
+            AppErrorLog.info(
+                tag = TAG,
+                message = "AFTER edit trackId=${track.id} oldMediaStoreId=$beforeMediaStoreId newMediaStoreId=$resolvedTrackId " +
+                    "beforeDateAddedSec=$beforeDateAddedSec afterDateAddedSec=$afterDateAddedSec " +
+                    "beforeDateModifiedSec=$beforeDateModifiedSec afterDateModifiedSec=$effectiveDateModified " +
+                    "beforeFileLastModifiedMs=$beforeLastModifiedMs afterFileLastModifiedMs=$afterLastModifiedMs " +
+                    "lastModifiedRestore=$lastModifiedRestoreStatus oldName='$currentFileName' newName='$resolvedFileName' renameFile=$renameFile",
             )
 
             AudioFileUpdateResult.Success(
@@ -1742,6 +1805,7 @@ class AudioFileTitleUpdater @Inject constructor(
         val displayName: String,
         val sizeBytes: Long,
         val dateModifiedSec: Long,
+        val dateAddedSec: Long = 0L,
         val folderColumnValue: String?,
         val relativePath: String? = null,
         val dataPath: String? = null,
@@ -1754,6 +1818,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 MediaStore.Audio.Media.DISPLAY_NAME,
                 MediaStore.Audio.Media.SIZE,
                 MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.DATE_ADDED,
                 MediaStore.Audio.Media.RELATIVE_PATH,
                 @Suppress("DEPRECATION")
                 MediaStore.Audio.Media.DATA,
@@ -1764,6 +1829,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 MediaStore.Audio.Media.DISPLAY_NAME,
                 MediaStore.Audio.Media.SIZE,
                 MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.DATE_ADDED,
                 MediaStore.Audio.Media.DATA,
             )
         }
@@ -1773,6 +1839,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 val nameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                 val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
                 val modIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                val addedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else {
@@ -1791,6 +1858,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     displayName = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx).orEmpty() else "",
                     sizeBytes = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L,
                     dateModifiedSec = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L,
+                    dateAddedSec = if (addedIdx >= 0 && !c.isNull(addedIdx)) c.getLong(addedIdx) else 0L,
                     folderColumnValue = folderVal,
                     relativePath = normalizeRelativePath(rawRel),
                     dataPath = rawData?.takeIf { it.isNotBlank() },
@@ -1824,12 +1892,19 @@ class AudioFileTitleUpdater @Inject constructor(
                             displayName = name,
                             sizeBytes = size,
                             dateModifiedSec = if (modMs > 0L) modMs / 1_000L else 0L,
+                            dateAddedSec = fallbackTrack.dateAddedSec,
                             folderColumnValue = null,
                         )
                     }
                 }
             }
-            return FileSnapshot("", fallbackTrack.sizeBytes, fallbackTrack.dateModifiedSec, null)
+            return FileSnapshot(
+                displayName = "",
+                sizeBytes = fallbackTrack.sizeBytes,
+                dateModifiedSec = fallbackTrack.dateModifiedSec,
+                dateAddedSec = fallbackTrack.dateAddedSec,
+                folderColumnValue = null,
+            )
         }
 
         val queried = queryTrackFileSnapshotOrNull(uri)
@@ -1840,11 +1915,37 @@ class AudioFileTitleUpdater @Inject constructor(
             displayName = "",
             sizeBytes = fallbackTrack.sizeBytes,
             dateModifiedSec = fallbackTrack.dateModifiedSec,
+            dateAddedSec = fallbackTrack.dateAddedSec,
             folderColumnValue = fallbackRel,
             relativePath = fallbackRel,
             dataPath = null,
             volumeName = resolveVolumeName(uri),
         )
+    }
+
+    private fun restoreLastModifiedBestEffort(
+        beforeLastModifiedMs: Long,
+        candidatePaths: List<String>,
+    ): String {
+        if (beforeLastModifiedMs <= 0L) return "skipped_no_timestamp"
+        var sawExistingFile = false
+        var lastError = "not_found"
+        for (path in candidatePaths) {
+            if (path.isBlank()) continue
+            val file = File(path)
+            if (!runCatching { file.exists() }.getOrDefault(false)) continue
+            sawExistingFile = true
+            val attempt = runCatching { file.setLastModified(beforeLastModifiedMs) }
+            if (attempt.getOrDefault(false)) {
+                return "restored(${file.lastModified()}ms)"
+            }
+            lastError = attempt.exceptionOrNull()?.javaClass?.simpleName ?: "returned_false"
+        }
+        return if (sawExistingFile) {
+            "blocked($lastError)"
+        } else {
+            "file_not_directly_accessible"
+        }
     }
 
     private fun deriveAbsolutePath(snapshot: FileSnapshot, targetFileName: String): String? {

@@ -58,6 +58,7 @@ fun PlayerRoute(
     var pendingWriteCoverUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingWriteRemoveCover by rememberSaveable { mutableStateOf(false) }
     var pendingWriteEdgeSoftness by rememberSaveable { mutableStateOf<Float?>(null) }
+    var pendingWriteRenameFile by rememberSaveable { mutableStateOf(false) }
 
     val writeRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -69,12 +70,14 @@ fun PlayerRoute(
         val fallbackCoverUri = pendingWriteCoverUri
         val fallbackRemoveCover = pendingWriteRemoveCover
         val fallbackSoftness = pendingWriteEdgeSoftness
+        val fallbackRenameFile = pendingWriteRenameFile
         pendingWriteTrackId = null
         pendingWriteTitle = null
         pendingWriteFontKey = null
         pendingWriteCoverUri = null
         pendingWriteRemoveCover = false
         pendingWriteEdgeSoftness = null
+        pendingWriteRenameFile = false
 
         val targetTrack = vmPending?.track ?: fallbackId?.let { id ->
             uiState.playerState.currentTrack?.takeIf { it.id == id }
@@ -85,13 +88,14 @@ fun PlayerRoute(
         val targetCoverUri = vmPending?.pickedCoverUri ?: fallbackCoverUri
         val targetRemoveCover = vmPending?.removeCover ?: fallbackRemoveCover
         val targetSoftness = vmPending?.edgeSoftness ?: fallbackSoftness
+        val targetRenameFile = vmPending?.renameFile ?: fallbackRenameFile
 
         if (result.resultCode == Activity.RESULT_OK && targetTrack != null) {
             val effectiveTitle = targetTitle?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: targetTrack.originalTitle.ifBlank { targetTrack.title }
             val hasCoverEdit = targetRemoveCover || !targetCoverUri.isNullOrBlank()
-            if (effectiveTitle.isNotBlank() || hasCoverEdit) {
+            if (effectiveTitle.isNotBlank() || hasCoverEdit || targetRenameFile) {
                 viewModel.applyTrackTitleToFile(
                     track = targetTrack,
                     newTitle = effectiveTitle,
@@ -99,6 +103,7 @@ fun PlayerRoute(
                     pickedCoverUri = targetCoverUri,
                     removeCover = targetRemoveCover,
                     edgeSoftness = targetSoftness,
+                    renameFile = targetRenameFile,
                 )
             } else {
                 viewModel.notifyFileEditEmptyName()
@@ -149,12 +154,13 @@ fun PlayerRoute(
         onToggleHalftone = viewModel::toggleHalftoneFilter,
         onToggleFavorite = viewModel::toggleFavorite,
         onToggleBookmark = viewModel::toggleBookmark,
-        onSaveTrackAppearance = { track, customTitle, fontKey, _, pickedCoverUri, removeCover, edgeSoftness ->
+        onSaveTrackAppearance = { track, customTitle, fontKey, _, pickedCoverUri, removeCover, edgeSoftness, renameFile ->
             val targetTitle = customTitle?.trim().orEmpty()
             val effectiveOriginal = track.originalTitle.ifBlank { track.title }.trim()
             val titleChanged = targetTitle.isNotEmpty() && targetTitle != effectiveOriginal
             val coverChanged = removeCover || !pickedCoverUri.isNullOrBlank()
-            if (!titleChanged && !coverChanged) {
+            val renameRequested = renameFile && targetTitle.isNotEmpty()
+            if (!titleChanged && !coverChanged && !renameRequested) {
                 // Only in-app font or draw-time edge softness changed; no file rewrite required.
                 viewModel.saveTrackAppearance(
                     track = track,
@@ -175,6 +181,7 @@ fun PlayerRoute(
                     pendingWriteCoverUri = pickedCoverUri
                     pendingWriteRemoveCover = removeCover
                     pendingWriteEdgeSoftness = edgeSoftness
+                    pendingWriteRenameFile = renameRequested
                     viewModel.setPendingFileTitleEdit(
                         track = track,
                         newTitle = targetTitle,
@@ -182,6 +189,7 @@ fun PlayerRoute(
                         pickedCoverUri = pickedCoverUri,
                         removeCover = removeCover,
                         edgeSoftness = edgeSoftness,
+                        renameFile = renameRequested,
                     )
                     writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
                 } else {
@@ -195,6 +203,7 @@ fun PlayerRoute(
                     pickedCoverUri = pickedCoverUri,
                     removeCover = removeCover,
                     edgeSoftness = edgeSoftness,
+                    renameFile = renameRequested,
                 )
             }
         },

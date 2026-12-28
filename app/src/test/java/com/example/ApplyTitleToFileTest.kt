@@ -236,6 +236,7 @@ class ApplyTitleToFileTest {
                 requestedTitle = "Renamed Title",
                 beforeReplaceOriginal = { preparedCalled = true },
                 onRollbackAfterPrepare = { rollbackCalled = true },
+                renameFile = true,
             )
 
             assertTrue(result is AudioFileUpdateResult.Failure)
@@ -366,6 +367,7 @@ class ApplyTitleToFileTest {
                 track = domainTrack,
                 newTitle = "Target:Name*",
                 fontKey = "tajawal",
+                renameFile = true,
             )
 
             assertTrue("Expected Success but got $result", result is AudioFileUpdateResult.Success)
@@ -591,6 +593,7 @@ class ApplyTitleToFileTest {
                 track = failTrack,
                 newTitle = "Should Rollback",
                 fontKey = null,
+                renameFile = true,
             )
             withTimeout(5_000L) {
                 while (failVm.fileEditMessageResId.value == null) {
@@ -1107,7 +1110,12 @@ class ApplyTitleToFileTest {
                 albumArtUri = null,
             )
 
-            val result = repo.applyTrackTitleToFile(track = track, newTitle = "New Track", fontKey = "serif")
+            val result = repo.applyTrackTitleToFile(
+                track = track,
+                newTitle = "New Track",
+                fontKey = "serif",
+                renameFile = true,
+            )
             assertTrue("Expected Success but got $result", result is AudioFileUpdateResult.Success)
             val success = result as AudioFileUpdateResult.Success
             assertEquals(newId, success.newTrackId)
@@ -1187,7 +1195,7 @@ class ApplyTitleToFileTest {
                 contentUri = "content://media/external/audio/media/$oldId",
                 albumArtUri = null,
             )
-            val scanResult = updater.updateTitleAndFileName(track, "ScannedTitle")
+            val scanResult = updater.updateTitleAndFileName(track, "ScannedTitle", renameFile = true)
             assertTrue("Expected scan recovery success but got $scanResult", scanResult is AudioFileUpdateResult.Success)
             assertTrue("Expected MediaScannerConnection to be invoked", scanCalled)
             assertEquals(scannedId, (scanResult as AudioFileUpdateResult.Success).newTrackId)
@@ -1208,7 +1216,7 @@ class ApplyTitleToFileTest {
                 listFiles()?.forEach { runCatching { it.delete() } }
             }
             updater.mediaScannerOverride = { _, _ -> null }
-            val unresolvedResult = updater.updateTitleAndFileName(track, "NoDuplicateAfterRename")
+            val unresolvedResult = updater.updateTitleAndFileName(track, "NoDuplicateAfterRename", renameFile = true)
             assertTrue(
                 "Expected Failure without duplicating when update() succeeded but URI is unresolved, got $unresolvedResult",
                 unresolvedResult is AudioFileUpdateResult.Failure,
@@ -1273,7 +1281,7 @@ class ApplyTitleToFileTest {
                 contentUri = "content://media/external/audio/media/$oldId",
                 albumArtUri = null,
             )
-            val result = updater.updateTitleAndFileName(track, "CorruptRename")
+            val result = updater.updateTitleAndFileName(track, "CorruptRename", renameFile = true)
             assertTrue(result is AudioFileUpdateResult.Failure)
             // After MediaStore.update() already renamed the file, rollback MUST NOT call MediaStore.insert
             // (prevents creating a second/corrupted duplicate copy on Android 15).
@@ -1437,6 +1445,7 @@ class ApplyTitleToFileTest {
                     coverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit,
                 ): TagEditResult = TagEditResult.Success(expectedTitle.orEmpty(), verifiedHasPicture = true)
             }
+            val cacheKeyBefore = com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.cacheKeyFor(trackId, 100L)
             val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
             val result = updater.updateTitleAndFileName(
                 track = sampleMediaTrack(
@@ -1452,7 +1461,10 @@ class ApplyTitleToFileTest {
             assertTrue(result is AudioFileUpdateResult.Success)
             val ok = result as AudioFileUpdateResult.Success
             assertEquals("cover_only.mp3", ok.newFileName)
-            assertTrue("dateModifiedSec must advance to bust artwork caches", ok.newDateModifiedSec > 100L)
+            assertEquals("dateModifiedSec reflects preserved MediaStore timestamp", 100L, ok.newDateModifiedSec)
+            com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.invalidateTrack(app, trackId)
+            val cacheKeyAfter = com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.cacheKeyFor(trackId, ok.newDateModifiedSec)
+            assertTrue("Artwork cache key must advance via invalidation revision even when dateModifiedSec is preserved", cacheKeyBefore != cacheKeyAfter)
             assertNull("DISPLAY_NAME must NOT be sent on cover-only edit", renameDisplayNamePassed)
             assertNull("TITLE must not be rewritten when requestedTitle is blank", capturedNewTitle)
             assertTrue(capturedCoverEdit is com.vplayer.core.data.local.mediastore.AudioCoverEdit.Replace)
@@ -1776,7 +1788,7 @@ class ApplyTitleToFileTest {
             }
             registerMediaStoreProvider(app, truncatingProvider)
 
-            val result = updater.updateTitleAndFileName(track, "LIFE")
+            val result = updater.updateTitleAndFileName(track, "LIFE", renameFile = true)
             assertTrue("Expected Failure, got $result", result is AudioFileUpdateResult.Failure)
             val failure = result as AudioFileUpdateResult.Failure
             assertNotNull("Expected recoverableIntentSender for post-rename RecoverableSecurityException", failure.recoverableIntentSender)
@@ -1951,7 +1963,7 @@ class ApplyTitleToFileTest {
                 lyricsPreferencesStore = LyricsPreferencesStore(app, Dispatchers.Unconfined),
             )
 
-            vm.applyTrackTitleToFile(track = staleTrack, newTitle = "LIFE LETTERS", fontKey = null)
+            vm.applyTrackTitleToFile(track = staleTrack, newTitle = "LIFE LETTERS", fontKey = null, renameFile = true)
             withTimeout(5_000L) {
                 while (controller.lastReload == null) delay(20L)
             }
@@ -2052,6 +2064,7 @@ class ApplyTitleToFileTest {
                         ).copy(folderPath = "Music/"),
                         newTitle = "New Song Name",
                         fontKey = null,
+                        renameFile = true,
                     )
                 }
                 val syncDeferred = async {
@@ -2367,11 +2380,313 @@ class ApplyTitleToFileTest {
                 sizeBytes = originalBytes.size.toLong(),
             ).copy(folderPath = "Music/")
 
-            val res = updater.updateTitleAndFileName(track, "Confirmed Target")
+            val res = updater.updateTitleAndFileName(track, "Confirmed Target", renameFile = true)
             assertTrue(res is AudioFileUpdateResult.Success)
             res as AudioFileUpdateResult.Success
             assertEquals(newId, res.newTrackId)
             assertEquals("content://media/external/audio/media/$newId", res.newContentUri)
+        }
+
+    @Test
+    fun `default tags-only edit keeps DISPLAY_NAME MediaStore ID DATE_ADDED restores lastModified and logs before and after`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            com.vplayer.core.data.logging.AppErrorLog.init(app)
+            com.vplayer.core.data.logging.AppErrorLog.clear()
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+
+            val trackId = 10002555L
+            val originalDateAddedSec = 1_650_000_000L
+            val originalDateModifiedSec = 1_680_000_123L
+            val originalLastModifiedMs = originalDateModifiedSec * 1_000L
+            val originalBytes = "TAGS_ONLY_ORIG_BYTES".toByteArray()
+            val taggedBytes = "TAGS_ONLY_WRITTEN_BYTES_WITH_COVER".toByteArray()
+            val backingFile = createTempAudioFile("original_track.mp3", originalBytes)
+            assertTrue(backingFile.setLastModified(originalLastModifiedMs))
+
+            var sentDisplayName: String? = null
+            var sentTitle: String? = null
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        @Suppress("DEPRECATION")
+                        MediaStore.Audio.Media.DATA,
+                        MediaStore.Audio.Media.TITLE,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(
+                            arrayOf<Any?>(
+                                trackId,
+                                "original_track.mp3",
+                                backingFile.length(),
+                                originalDateAddedSec,
+                                originalDateModifiedSec,
+                                "Music/",
+                                backingFile.absolutePath,
+                                sentTitle ?: "Original Track",
+                            ),
+                        )
+                    }
+                }
+
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    if (values?.containsKey(MediaStore.Audio.Media.DISPLAY_NAME) == true) {
+                        sentDisplayName = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    }
+                    values?.getAsString(MediaStore.Audio.Media.TITLE)?.let { sentTitle = it }
+                    return 1
+                }
+
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val pfdMode = if (mode.contains("w")) {
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, pfdMode)
+                }
+
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mpeg"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            db.trackDao().insertNewTracks(
+                listOf(
+                    TrackEntity(
+                        id = trackId,
+                        title = "Original Track",
+                        artist = "Artist",
+                        album = "Album",
+                        folderName = "Music",
+                        folderPath = "Music/",
+                        duration = 210_000L,
+                        size = originalBytes.size.toLong(),
+                        mimeType = "audio/mpeg",
+                        dateAdded = originalDateAddedSec,
+                        dateModified = originalDateModifiedSec,
+                        uri = "content://media/external/audio/media/$trackId",
+                        albumArtUri = null,
+                        fileName = "original_track.mp3",
+                    ),
+                ),
+            )
+
+            val tagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(taggedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            val repo = LocalMediaLibraryRepository(
+                context = app,
+                trackDao = db.trackDao(),
+                playlistDao = db.playlistDao(),
+                trackLyricsDao = db.trackLyricsDao(),
+                trackStatsDao = db.trackStatsDao(),
+                trackOverrideDao = db.trackOverrideDao(),
+                bookmarkDao = db.bookmarkDao(),
+                audioScanner = AudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                safHiddenAudioScanner = SafHiddenAudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                contentResolver = app.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+                audioFileTitleUpdater = updater,
+            )
+
+            val domainTrack = sampleMediaTrack(
+                id = trackId,
+                title = "Original Track",
+                fileName = "original_track.mp3",
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(dateAddedSec = originalDateAddedSec, dateModifiedSec = originalDateModifiedSec)
+
+            val res = repo.applyTrackTitleToFile(
+                track = domainTrack,
+                newTitle = "New Embedded Title",
+                fontKey = null,
+            )
+
+            assertTrue("Expected Success but got $res", res is AudioFileUpdateResult.Success)
+            val ok = res as AudioFileUpdateResult.Success
+            assertNull("DISPLAY_NAME must NOT be passed when renameFile=false", sentDisplayName)
+            assertEquals("New Embedded Title", sentTitle)
+            assertEquals("original_track.mp3", ok.newFileName)
+            assertEquals(trackId, ok.newTrackId)
+            assertEquals("content://media/external/audio/media/$trackId", ok.newContentUri)
+
+            val dbTrack = db.trackDao().getTrackById(trackId)!!
+            assertEquals("original_track.mp3", dbTrack.fileName)
+            assertEquals(originalDateAddedSec, dbTrack.dateAdded)
+            assertEquals("New Embedded Title", dbTrack.title)
+            assertEquals(originalLastModifiedMs, backingFile.lastModified())
+
+            val logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
+            assertTrue("Expected BEFORE edit log with ID and dates, was:\n$logText", logText.contains("BEFORE edit"))
+            assertTrue(logText.contains("mediaStoreId=$trackId"))
+            assertTrue(logText.contains("dateAddedSec=$originalDateAddedSec"))
+            assertTrue(logText.contains("beforeFileLastModifiedMs=$originalLastModifiedMs"))
+            assertTrue("Expected AFTER edit log with ID, dates, and restore status", logText.contains("AFTER edit"))
+            assertTrue(logText.contains("oldMediaStoreId=$trackId newMediaStoreId=$trackId"))
+            assertTrue(logText.contains("beforeDateAddedSec=$originalDateAddedSec afterDateAddedSec=$originalDateAddedSec"))
+            assertTrue(logText.contains("afterFileLastModifiedMs=$originalLastModifiedMs"))
+            assertTrue(logText.contains("lastModifiedRestore=restored"))
+        }
+
+    @Test
+    fun `LibrarySync logs added=0 and prevents phantom rows when MediaStore has video ID collision or duplicate file`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            Shadows.shadowOf(app).grantPermissions(
+                Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            )
+            com.vplayer.core.data.logging.AppErrorLog.init(app)
+            com.vplayer.core.data.logging.AppErrorLog.clear()
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+
+            val videoCollisionId = 3001L
+            val existingAudioId = 3002L
+            val duplicateAudioId = 3003L
+
+            db.trackDao().insertNewTracks(
+                listOf(
+                    TrackEntity(
+                        id = videoCollisionId,
+                        title = "Clip",
+                        artist = "",
+                        album = "",
+                        folderName = "Movies",
+                        folderPath = "Movies/",
+                        duration = 60_000L,
+                        size = 5_000_000L,
+                        mimeType = "video/mp4",
+                        dateAdded = 100L,
+                        dateModified = 200L,
+                        uri = "content://media/external/video/media/$videoCollisionId",
+                        albumArtUri = null,
+                        mediaType = MediaType.VIDEO.name,
+                        fileName = "clip.mp4",
+                    ),
+                    TrackEntity(
+                        id = existingAudioId,
+                        title = "Song",
+                        artist = "Artist",
+                        album = "Album",
+                        folderName = "Pop",
+                        folderPath = "Music/Pop/",
+                        duration = 180_000L,
+                        size = 2_000_000L,
+                        mimeType = "audio/mpeg",
+                        dateAdded = 500L,
+                        dateModified = 600L,
+                        uri = "content://media/external/audio/media/$existingAudioId",
+                        albumArtUri = null,
+                        mediaType = MediaType.AUDIO.name,
+                        fileName = "Song.mp3",
+                    ),
+                ),
+            )
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    queryArgs: android.os.Bundle?,
+                    cancellationSignal: android.os.CancellationSignal?,
+                ): Cursor? {
+                    val matchTrashed = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, -1) ?: -1
+                    if (matchTrashed == MediaStore.MATCH_ONLY) {
+                        return MatrixCursor(arrayOf(MediaStore.Audio.Media._ID))
+                    }
+                    return query(uri, projection, null, null, null)
+                }
+
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ARTIST,
+                        MediaStore.Audio.Media.ALBUM,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.DURATION,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.MIME_TYPE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.IS_MUSIC,
+                    )
+                    return MatrixCursor(cols).apply {
+                        // 1) Duplicate audio row appearing BEFORE existingAudioId in cursor order (DATE_ADDED DESC)
+                        addRow(arrayOf<Any>(duplicateAudioId, "Song", "Artist", "Album", "Song.mp3", 180_000L, 2_000_000L, "audio/mpeg", 500L, 600L, "Music/Pop/", 1))
+                        // 2) Row whose ID collides with an existing VIDEO primary key
+                        addRow(arrayOf<Any>(videoCollisionId, "Clip", "", "", "clip.m4a", 60_000L, 5_000_000L, "audio/mp4", 100L, 200L, "Movies/", 1))
+                        // 3) Existing unchanged audio row
+                        addRow(arrayOf<Any>(existingAudioId, "Song", "Artist", "Album", "Song.mp3", 180_000L, 2_000_000L, "audio/mpeg", 500L, 600L, "Music/Pop/", 1))
+                    }
+                }
+
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val repo = LocalMediaLibraryRepository(
+                context = app,
+                trackDao = db.trackDao(),
+                playlistDao = db.playlistDao(),
+                trackLyricsDao = db.trackLyricsDao(),
+                trackStatsDao = db.trackStatsDao(),
+                trackOverrideDao = db.trackOverrideDao(),
+                bookmarkDao = db.bookmarkDao(),
+                audioScanner = AudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                safHiddenAudioScanner = SafHiddenAudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                contentResolver = app.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            repo.refreshAudioLibrary(includeShortAudio = true, pendingTrashIds = emptySet())
+            repo.refreshAudioLibrary(includeShortAudio = true, pendingTrashIds = emptySet())
+
+            assertEquals(1, db.trackDao().getTracksByType(MediaType.AUDIO.name).size)
+            assertNotNull(db.trackDao().getTrackById(videoCollisionId))
+
+            val syncLines = com.vplayer.core.data.logging.AppErrorLog.logText.value
+                .lineSequence()
+                .filter { it.contains("[LibrarySync]") }
+                .toList()
+            assertEquals(2, syncLines.size)
+            assertTrue("Expected added=0 on every sync, logs=$syncLines", syncLines.all { it.contains("added=0") })
         }
 
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {

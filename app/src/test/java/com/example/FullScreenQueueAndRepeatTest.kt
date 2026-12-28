@@ -1413,4 +1413,53 @@ class FullScreenQueueAndRepeatTest {
         composeRule.onNodeWithTag("queue_item_38").assertIsDisplayed()
         composeRule.onNodeWithTag("queue_item_0").assertDoesNotExist()
     }
+
+    @Test
+    fun `clicking sequential centers onto active track even when queue sorts on a subsequent frame`() {
+        val shuffledTracks = (1L..40L).map { id -> track(id, "Song $id") }
+        val sortedTracks = shuffledTracks.reversed() // active track (id 10) moves from index 9 -> index 30
+        val activeTrack = shuffledTracks[9] // id 10
+        val queueState = androidx.compose.runtime.mutableStateOf(shuffledTracks)
+        val shuffleEnabled = androidx.compose.runtime.mutableStateOf(true)
+
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true, layoutDirection = LayoutDirection.Ltr, languageTag = "en") {
+                QueueScreen(
+                    queue = queueState.value,
+                    currentTrack = activeTrack,
+                    isPlaying = true,
+                    isShuffleEnabled = shuffleEnabled.value,
+                    trackRepeatCount = 1,
+                    onTogglePlayPause = {},
+                    onPlayIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveIndex = {},
+                    onSetShuffleEnabled = { enabled ->
+                        // Flip mode first on frame N; queue reorder arrives on frame N+1.
+                        shuffleEnabled.value = enabled
+                    },
+                    onIncrementRepeatCount = {},
+                    onDecrementRepeatCount = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_item_9").assertIsDisplayed()
+
+        // Step 1: Click Sequential -> mode becomes false before queue reorders.
+        composeRule.onNodeWithTag("queue_mode_sequential").performClick()
+        composeRule.waitForIdle()
+
+        // Step 2: Queue reorders asynchronously to newest-first/reversed order (active track now at index 30).
+        composeRule.runOnUiThread {
+            queueState.value = sortedTracks
+        }
+        composeRule.waitForIdle()
+
+        // Viewport must center onto index 30 (with Up Next visible below and item 0 scrolled above offscreen).
+        composeRule.onNodeWithTag("queue_item_30").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_up_next_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_0").assertDoesNotExist()
+    }
 }

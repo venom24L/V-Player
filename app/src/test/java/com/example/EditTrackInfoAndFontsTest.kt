@@ -471,6 +471,86 @@ class EditTrackInfoAndFontsTest {
         }
     }
 
+    @Test
+    fun `rename file option is off by default shows warning and passes renameFile when enabled`() {
+        var capturedRenameFile: Boolean? = null
+        var capturedTitle: String? = null
+
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Rtl,
+                languageTag = "ar",
+            ) {
+                EditTrackInfoDialog(
+                    currentDisplayTitle = "Original Song",
+                    originalTitle = "Original Song",
+                    currentFontKey = null,
+                    onSaveWithOptions = { title, _, _, renameFile, _, _, _ ->
+                        capturedTitle = title
+                        capturedRenameFile = renameFile
+                    },
+                    onReset = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("edit_info_rename_file_row").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_rename_file_switch").assertIsOff()
+        composeRule.onNodeWithTag("edit_info_rename_file_warning", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("edit_info_title_input").performScrollTo().performTextClearance()
+        composeRule.onNodeWithTag("edit_info_title_input").performTextInput("Tags Only Song")
+        composeRule.onNodeWithTag("edit_info_save_button").performClick()
+        composeRule.runOnIdle {
+            assertEquals("Tags Only Song", capturedTitle)
+            assertEquals(false, capturedRenameFile)
+        }
+
+        composeRule.onNodeWithTag("edit_info_rename_file_switch").performScrollTo().performClick()
+        composeRule.onNodeWithTag("edit_info_rename_file_switch").assertIsOn()
+        composeRule.onNodeWithTag("edit_info_save_button").performClick()
+        composeRule.runOnIdle {
+            assertEquals(true, capturedRenameFile)
+        }
+    }
+
+    @Test
+    fun `rename file option displays warning and defaults to off in English LTR`() {
+        var capturedRenameFile: Boolean? = null
+
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = false,
+                layoutDirection = LayoutDirection.Ltr,
+                languageTag = "en",
+            ) {
+                EditTrackInfoDialog(
+                    currentDisplayTitle = "Track Name",
+                    originalTitle = "Track Name",
+                    currentFontKey = null,
+                    onSaveWithOptions = { _, _, _, renameFile, _, _, _ ->
+                        capturedRenameFile = renameFile
+                    },
+                    onReset = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("edit_info_rename_file_row").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_info_rename_file_switch").assertIsOff()
+        composeRule.onNodeWithTag("edit_info_rename_file_warning", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("edit_info_save_button").performClick()
+        composeRule.runOnIdle {
+            assertEquals(false, capturedRenameFile)
+        }
+    }
+
     private fun sampleTrackEntity(id: Long, title: String) = TrackEntity(
         id = id,
         title = title,

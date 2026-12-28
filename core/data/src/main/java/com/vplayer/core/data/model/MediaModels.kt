@@ -42,7 +42,56 @@ enum class SortDirection {
 data class TrackSortOption(
     val sortBy: TrackSortBy = TrackSortBy.DATE_ADDED,
     val direction: SortDirection = SortDirection.DESC,
-)
+) {
+    fun sortTracks(tracks: List<MediaTrack>): List<MediaTrack> {
+        if (tracks.size <= 1) return tracks.toList()
+        val comparator = when (sortBy) {
+            TrackSortBy.NAME -> if (direction == SortDirection.ASC) {
+                compareBy<MediaTrack> { it.title.lowercase() }.thenBy { it.id }
+            } else {
+                compareByDescending<MediaTrack> { it.title.lowercase() }.thenByDescending { it.id }
+            }
+            TrackSortBy.DATE_ADDED -> if (direction == SortDirection.ASC) {
+                compareBy<MediaTrack> { it.dateAddedSec }
+                    .thenBy { it.title.lowercase() }
+                    .thenBy { it.id }
+            } else {
+                compareByDescending<MediaTrack> { it.dateAddedSec }
+                    .thenBy { it.title.lowercase() }
+                    .thenByDescending { it.id }
+            }
+            TrackSortBy.DURATION -> if (direction == SortDirection.ASC) {
+                compareBy<MediaTrack> { it.durationMs }
+                    .thenBy { it.title.lowercase() }
+                    .thenBy { it.id }
+            } else {
+                compareByDescending<MediaTrack> { it.durationMs }
+                    .thenBy { it.title.lowercase() }
+                    .thenByDescending { it.id }
+            }
+            TrackSortBy.SIZE -> if (direction == SortDirection.ASC) {
+                compareBy<MediaTrack> { it.sizeBytes }
+                    .thenBy { it.title.lowercase() }
+                    .thenBy { it.id }
+            } else {
+                compareByDescending<MediaTrack> { it.sizeBytes }
+                    .thenBy { it.title.lowercase() }
+                    .thenByDescending { it.id }
+            }
+        }
+        return tracks.sortedWith(comparator)
+    }
+
+    companion object {
+        fun fromStorageKeys(sortByKey: String?, sortDirectionKey: String?): TrackSortOption {
+            val sortBy = TrackSortBy.entries.firstOrNull { it.name == sortByKey }
+                ?: TrackSortBy.DATE_ADDED
+            val direction = SortDirection.entries.firstOrNull { it.name == sortDirectionKey }
+                ?: SortDirection.DESC
+            return TrackSortOption(sortBy = sortBy, direction = direction)
+        }
+    }
+}
 
 /**
  * Domain model representing a single local media item indexed in Room.

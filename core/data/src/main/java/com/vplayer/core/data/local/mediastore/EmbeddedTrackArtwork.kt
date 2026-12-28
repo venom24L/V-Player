@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Per-track embedded album art resolver & bounded disk cache.
@@ -38,6 +39,7 @@ object EmbeddedTrackArtwork {
 
     // Fast in-memory negative cache so rows without embedded art avoid repeated file probes.
     private val negativeCache = LruCache<String, Boolean>(1024)
+    private val invalidationRevisions = ConcurrentHashMap<Long, Int>()
     private val diskLock = Any()
 
     data class ArtRequest(
@@ -49,7 +51,10 @@ object EmbeddedTrackArtwork {
             get() = cacheKeyFor(trackId, dateModifiedSec)
     }
 
-    fun cacheKeyFor(trackId: Long, dateModifiedSec: Long): String = "${trackId}_$dateModifiedSec"
+    fun cacheKeyFor(trackId: Long, dateModifiedSec: Long): String {
+        val rev = invalidationRevisions[trackId] ?: 0
+        return if (rev > 0) "${trackId}_${dateModifiedSec}_r$rev" else "${trackId}_$dateModifiedSec"
+    }
 
     fun buildUri(
         trackId: Long,
@@ -280,6 +285,7 @@ object EmbeddedTrackArtwork {
 
     fun invalidateTrack(context: Context, trackId: Long) {
         if (trackId <= 0L) return
+        invalidationRevisions.compute(trackId) { _, cur -> (cur ?: 0) + 1 }
         val keyPrefix = "${trackId}_"
         synchronized(negativeCache) {
             negativeCache.snapshot().keys

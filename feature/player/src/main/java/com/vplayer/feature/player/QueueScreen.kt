@@ -201,6 +201,8 @@ fun QueueScreen(
     var pendingUndo by remember { mutableStateOf<QueueUndoEntry?>(null) }
     var restoredTrackEpochs by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var recenterRequestVersion by remember { mutableStateOf(0) }
+    var pendingRecenterTrackId by remember { mutableStateOf<Long?>(null) }
+    var isProgrammaticCenteringScroll by remember { mutableStateOf(false) }
     var suppressAutoScrollAfterRemoval by remember { mutableStateOf(false) }
     LaunchedEffect(pendingUndo) {
         if (pendingUndo != null) {
@@ -249,6 +251,7 @@ fun QueueScreen(
     val swipeRemoveLabel = stringResource(DsR.string.queue_swipe_remove_label)
     val latestCurrentTrackId by rememberUpdatedState(currentTrack?.id)
     val triggerRemove: (MediaTrack, Int, Int) -> Unit = { track, realIndex, displayIndex ->
+        pendingRecenterTrackId = null
         if (track.id == latestCurrentTrackId) {
             suppressAutoScrollAfterRemoval = true
         }
@@ -344,7 +347,18 @@ fun QueueScreen(
                     var lastFollowedTrackId by remember { mutableStateOf<Long?>(null) }
                     var lastFollowedShuffleEnabled by remember { mutableStateOf<Boolean?>(null) }
                     var lastHandledRecenterVersion by remember { mutableStateOf(0) }
-                    LaunchedEffect(currentTrack?.id, isShuffleEnabled, recenterRequestVersion) {
+                    var lastCenteredDisplayIndex by remember { mutableStateOf(-1) }
+                    LaunchedEffect(listState.isScrollInProgress) {
+                        if (listState.isScrollInProgress && !isProgrammaticCenteringScroll) {
+                            pendingRecenterTrackId = null
+                        }
+                    }
+                    LaunchedEffect(
+                        currentTrack?.id,
+                        isShuffleEnabled,
+                        recenterRequestVersion,
+                        activeDisplayIndex,
+                    ) {
                         val activeId = currentTrack?.id ?: return@LaunchedEffect
                         if (activeDisplayIndex < 0) return@LaunchedEffect
                         val explicitRecenter = recenterRequestVersion != lastHandledRecenterVersion
@@ -352,10 +366,18 @@ fun QueueScreen(
                             lastFollowedShuffleEnabled != isShuffleEnabled
                         val trackChanged = lastFollowedTrackId != activeId
                         val isInitialFollow = lastFollowedTrackId == null
+                        val followPendingRecenter = pendingRecenterTrackId == activeId &&
+                            activeDisplayIndex != lastCenteredDisplayIndex
 
                         lastHandledRecenterVersion = recenterRequestVersion
                         lastFollowedShuffleEnabled = isShuffleEnabled
                         lastFollowedTrackId = activeId
+
+                        if (modeChanged) {
+                            pendingRecenterTrackId = activeId
+                        } else if (trackChanged) {
+                            pendingRecenterTrackId = null
+                        }
 
                         if (suppressAutoScrollAfterRemoval && !explicitRecenter && !modeChanged) {
                             suppressAutoScrollAfterRemoval = false
@@ -363,7 +385,7 @@ fun QueueScreen(
                         }
                         suppressAutoScrollAfterRemoval = false
 
-                        if (!explicitRecenter && !modeChanged && !trackChanged) {
+                        if (!explicitRecenter && !modeChanged && !trackChanged && !followPendingRecenter) {
                             return@LaunchedEffect
                         }
 
@@ -373,14 +395,20 @@ fun QueueScreen(
                             itemHeightPx = rowHeightEstimatePx,
                             extraHeightBeforeActivePx = if (playedCount > 0) playedHeaderHeightPx else 0,
                         )
-                        if (draggingIndex == null && (explicitRecenter || modeChanged || !listState.isScrollInProgress)) {
-                            // Jump straight to the playing song on initial open, Sequential/Shuffle switch,
-                            // or explicit mode button tap so the list focuses immediately instead of scrolling
-                            // from the top across long queues.
-                            if (animationsEnabled && trackChanged && !isInitialFollow && !modeChanged && !explicitRecenter) {
-                                listState.animateScrollToItem(target.first, target.second)
-                            } else {
-                                listState.scrollToItem(target.first, target.second)
+                        if (draggingIndex == null && (explicitRecenter || modeChanged || followPendingRecenter || !listState.isScrollInProgress)) {
+                            lastCenteredDisplayIndex = activeDisplayIndex
+                            isProgrammaticCenteringScroll = true
+                            try {
+                                // Jump straight to the playing song on initial open, Sequential/Shuffle switch,
+                                // or explicit mode button tap so the list focuses immediately instead of scrolling
+                                // from the top across long queues.
+                                if (animationsEnabled && trackChanged && !isInitialFollow && !modeChanged && !explicitRecenter && !followPendingRecenter) {
+                                    listState.animateScrollToItem(target.first, target.second)
+                                } else {
+                                    listState.scrollToItem(target.first, target.second)
+                                }
+                            } finally {
+                                isProgrammaticCenteringScroll = false
                             }
                         }
                     }
@@ -909,12 +937,14 @@ fun QueueScreen(
                 onSequentialClick = {
                     pendingUndo = null
                     suppressAutoScrollAfterRemoval = false
+                    pendingRecenterTrackId = currentTrack?.id
                     recenterRequestVersion += 1
                     onSetShuffleEnabled(false)
                 },
                 onShuffleClick = {
                     pendingUndo = null
                     suppressAutoScrollAfterRemoval = false
+                    pendingRecenterTrackId = currentTrack?.id
                     recenterRequestVersion += 1
                     onReshuffle()
                 },

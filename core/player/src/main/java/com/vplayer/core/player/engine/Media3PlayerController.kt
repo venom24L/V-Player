@@ -24,6 +24,7 @@ import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.model.PlaybackSource
+import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
@@ -130,6 +131,9 @@ class Media3PlayerController private constructor(
     private var originalQueueSnapshot: List<MediaTrack> = emptyList()
     @Volatile
     private var includeLongTracksInShuffle: Boolean = false
+    @Volatile
+    private var currentTrackSortOption: TrackSortOption = appPreferencesStore.currentSortOption()
+    private var isMutatingControllerQueue: Boolean = false
     private val excludedLongTracksById = LinkedHashMap<Long, MediaTrack>()
     private val renamedTracksByOldId = java.util.concurrent.ConcurrentHashMap<Long, MediaTrack>()
 
@@ -191,6 +195,14 @@ class Media3PlayerController private constructor(
                 .distinctUntilChanged()
                 .collect { include ->
                     includeLongTracksInShuffle = include
+                }
+        }
+        controllerScope.launch {
+            appPreferencesStore.preferencesFlow
+                .map { it.toTrackSortOption() }
+                .distinctUntilChanged()
+                .collect { option ->
+                    currentTrackSortOption = option
                 }
         }
     }
@@ -1114,18 +1126,23 @@ class Media3PlayerController private constructor(
             }
         }
         withControllerOnMain("enableOrReshuffle(upcoming=${newUpcoming.size})") { controller ->
-            if (controller.shuffleModeEnabled) {
-                controller.shuffleModeEnabled = false
+            isMutatingControllerQueue = true
+            try {
+                if (controller.shuffleModeEnabled) {
+                    controller.shuffleModeEnabled = false
+                }
+                if (controller.mediaItemCount > 0) {
+                    val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
+                    replaceUpcomingItemsSafely(
+                        controller = controller,
+                        activeIndex = safeCtrlIdx,
+                        newUpcoming = newUpcoming,
+                    )
+                }
+                sendSetAppShuffleEnabled(controller, true)
+            } finally {
+                isMutatingControllerQueue = false
             }
-            if (controller.mediaItemCount > 0) {
-                val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
-                replaceUpcomingItemsSafely(
-                    controller = controller,
-                    activeIndex = safeCtrlIdx,
-                    newUpcoming = newUpcoming,
-                )
-            }
-            sendSetAppShuffleEnabled(controller, true)
             syncFromController()
         }
     }
@@ -1165,37 +1182,32 @@ class Media3PlayerController private constructor(
             ?.takeIf { it >= 0 }
             ?: 0
         val activeTrack = currentQueue[currentIdx]
-        val historyAndCurrent = ArrayList(currentQueue.subList(0, currentIdx + 1))
-        val existingUpcoming = if (currentIdx + 1 < currentQueue.size) {
-            currentQueue.subList(currentIdx + 1, currentQueue.size)
+        val combinedPool = mergeAllQueueTracksUnique(currentQueue, activeTrack)
+        excludedLongTracksById.clear()
+
+        val sortOption = resolveEffectiveTrackSortOption()
+        val sortedQueue = sortOption.sortTracks(combinedPool)
+        val targetActiveIdx = sortedQueue.indexOfFirst { it.id == activeTrack.id }.coerceAtLeast(0)
+        val beforeTracks = if (targetActiveIdx > 0) sortedQueue.subList(0, targetActiveIdx) else emptyList()
+        val afterTracks = if (targetActiveIdx + 1 < sortedQueue.size) {
+            sortedQueue.subList(targetActiveIdx + 1, sortedQueue.size)
         } else {
             emptyList()
         }
-        val remainingCandidates = mergeWithExcludedLongTracks(historyAndCurrent, existingUpcoming)
-        val restoredUpcoming = orderUpcomingBySnapshot(remainingCandidates, originalQueueSnapshot)
-        excludedLongTracksById.clear()
-        val upcomingChanged = !sameTrackIdOrder(existingUpcoming, restoredUpcoming)
-        val newQueue = if (upcomingChanged) {
-            ArrayList<MediaTrack>(historyAndCurrent.size + restoredUpcoming.size).apply {
-                addAll(historyAndCurrent)
-                addAll(restoredUpcoming)
-            }
-        } else {
-            currentQueue
-        }
+        val queueChanged = !sameTrackIdOrder(currentQueue, sortedQueue)
 
         _uiState.update {
             it.copy(
                 isShuffleEnabled = false,
                 shuffleOrder = emptyList(),
-                queue = newQueue,
+                queue = sortedQueue,
             )
         }
-        if (upcomingChanged) {
+        if (queueChanged) {
             controllerScope.launch {
                 runCatching {
                     playbackSessionStore.updateQueue(
-                        queueTrackIds = newQueue.map { it.id },
+                        queueTrackIds = sortedQueue.map { it.id },
                         activeTrackId = activeTrack.id,
                         shuffleOrder = emptyList(),
                     )
@@ -1203,17 +1215,112 @@ class Media3PlayerController private constructor(
             }
         }
         withControllerOnMain("setShuffleEnabled(false)") { controller ->
-            if (controller.shuffleModeEnabled) controller.shuffleModeEnabled = false
-            if (upcomingChanged && controller.mediaItemCount > 0) {
-                val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
-                replaceUpcomingItemsSafely(
-                    controller = controller,
-                    activeIndex = safeCtrlIdx,
-                    newUpcoming = restoredUpcoming,
-                )
+            isMutatingControllerQueue = true
+            try {
+                if (controller.shuffleModeEnabled) controller.shuffleModeEnabled = false
+                if (queueChanged && controller.mediaItemCount > 0) {
+                    val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
+                    applySequentialOrderSafely(
+                        controller = controller,
+                        activeIndex = safeCtrlIdx,
+                        beforeTracks = beforeTracks,
+                        afterTracks = afterTracks,
+                    )
+                }
+                sendSetAppShuffleEnabled(controller, false)
+            } finally {
+                isMutatingControllerQueue = false
             }
-            sendSetAppShuffleEnabled(controller, false)
             syncFromController()
+        }
+    }
+
+    private fun resolveEffectiveTrackSortOption(): TrackSortOption =
+        appPreferencesStore.currentSortOptionOrNull() ?: currentTrackSortOption
+
+    private fun mergeAllQueueTracksUnique(
+        currentQueue: List<MediaTrack>,
+        activeTrack: MediaTrack,
+    ): List<MediaTrack> {
+        val seenIds = HashSet<Long>(currentQueue.size + excludedLongTracksById.size + 1)
+        val merged = ArrayList<MediaTrack>(currentQueue.size + excludedLongTracksById.size + 1)
+        // Ensure activeTrack itself is always present once.
+        seenIds.add(activeTrack.id)
+        merged.add(activeTrack)
+        for (track in currentQueue) {
+            if (seenIds.add(track.id)) {
+                merged.add(track)
+            }
+        }
+        for ((_, track) in excludedLongTracksById) {
+            if (seenIds.add(track.id)) {
+                merged.add(track)
+            }
+        }
+        return merged
+    }
+
+    private fun applySequentialOrderSafely(
+        controller: MediaController,
+        activeIndex: Int,
+        beforeTracks: List<MediaTrack>,
+        afterTracks: List<MediaTrack>,
+    ) {
+        // 1. Replace items AFTER the active index first so activeIndex itself does not shift yet.
+        replaceUpcomingItemsSafely(
+            controller = controller,
+            activeIndex = activeIndex,
+            newUpcoming = afterTracks,
+        )
+        // 2. Replace items BEFORE activeIndex without touching activeIndex, calling prepare(), or calling seek().
+        if (activeIndex <= 0) {
+            if (beforeTracks.isEmpty()) return
+            addMediaItemsChunkedSafely(controller, insertIndex = 0, tracks = beforeTracks)
+            return
+        }
+        if (beforeTracks.isEmpty()) {
+            controller.removeMediaItems(0, activeIndex)
+            return
+        }
+        val mediaItems = beforeTracks.map { it.toMediaItem() }
+        try {
+            controller.replaceMediaItems(0, activeIndex, mediaItems)
+        } catch (t: Throwable) {
+            AppErrorLog.record(
+                tag = "MediaController.sequential",
+                message = "replaceMediaItems(0, $activeIndex, ${mediaItems.size}) failed; retrying chunked insert",
+                throwable = t,
+            )
+            controller.removeMediaItems(0, activeIndex)
+            addMediaItemsChunkedSafely(controller, insertIndex = 0, tracks = beforeTracks)
+        }
+    }
+
+    private fun addMediaItemsChunkedSafely(
+        controller: MediaController,
+        insertIndex: Int,
+        tracks: List<MediaTrack>,
+    ) {
+        if (tracks.isEmpty()) return
+        val mediaItems = tracks.map { it.toMediaItem() }
+        try {
+            controller.addMediaItems(insertIndex, mediaItems)
+        } catch (t: Throwable) {
+            AppErrorLog.record(
+                tag = "MediaController.sequential",
+                message = "addMediaItems($insertIndex, ${mediaItems.size}) failed; retrying chunked insert",
+                throwable = t,
+            )
+            val chunkSize = 100
+            var insertAt = insertIndex
+            var offset = 0
+            while (offset < mediaItems.size) {
+                val end = (offset + chunkSize).coerceAtMost(mediaItems.size)
+                val chunk = mediaItems.subList(offset, end)
+                controller.addMediaItems(insertAt, chunk)
+                insertAt += chunk.size
+                offset = end
+            }
         }
     }
 
@@ -2440,6 +2547,7 @@ class Media3PlayerController private constructor(
     }
 
     private fun syncFromController() {
+        if (isMutatingControllerQueue) return
         val controller = mediaController ?: return
         if (!appliedSavedShuffleToController && savedShufflePreferenceLoaded) {
             applySavedShuffleIfNeeded(controller)
@@ -2643,6 +2751,9 @@ class Media3PlayerController private constructor(
             putLong(PlaybackService.EXTRA_TRACK_ID, id)
             putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
             putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
+            putLong(PlaybackService.EXTRA_DATE_ADDED_SEC, dateAddedSec)
+            putLong(PlaybackService.EXTRA_DURATION_MS, durationMs)
+            putLong(PlaybackService.EXTRA_SIZE_BYTES, sizeBytes)
             if (mediaType != MediaType.AUDIO) {
                 putString(PlaybackService.EXTRA_MEDIA_TYPE, mediaType.name)
             }
@@ -2685,10 +2796,10 @@ class Media3PlayerController private constructor(
             album = mediaMetadata.albumTitle?.toString().orEmpty(),
             folderName = "",
             folderPath = "",
-            durationMs = 0L,
-            sizeBytes = 0L,
+            durationMs = extras?.getLong(PlaybackService.EXTRA_DURATION_MS, 0L) ?: 0L,
+            sizeBytes = extras?.getLong(PlaybackService.EXTRA_SIZE_BYTES, 0L) ?: 0L,
             mimeType = localConfiguration?.mimeType.orEmpty(),
-            dateAddedSec = 0L,
+            dateAddedSec = extras?.getLong(PlaybackService.EXTRA_DATE_ADDED_SEC, 0L) ?: 0L,
             dateModifiedSec = extras?.getLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L,
             contentUri = contentUri,
             albumArtUri = mediaMetadata.artworkUri?.toString()

@@ -41,6 +41,7 @@ import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
 import com.vplayer.core.data.model.PlaybackSource
+import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.data.repository.MediaLibraryRepository
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
@@ -160,6 +161,8 @@ class PlaybackService : MediaSessionService() {
     private var currentSeekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS
     @Volatile
     private var includeLongTracksInShuffle: Boolean = false
+    @Volatile
+    private var currentTrackSortOption: TrackSortOption = TrackSortOption()
     @Volatile
     private var currentAccentArgb: Int = DefaultVinylArtwork.DEFAULT_ACCENT_ARGB
     private var currentLanguage: AppLanguage = AppLanguage.ENGLISH
@@ -372,6 +375,14 @@ class PlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect { include ->
                     includeLongTracksInShuffle = include
+                }
+        }
+        serviceScope.launch {
+            appPreferencesStore.preferencesFlow
+                .map { it.toTrackSortOption() }
+                .distinctUntilChanged()
+                .collect { option ->
+                    currentTrackSortOption = option
                 }
         }
     }
@@ -1287,21 +1298,29 @@ class PlaybackService : MediaSessionService() {
         if (count > 0) {
             val currentIdx = exo.currentMediaItemIndex.coerceIn(0, count - 1)
             val currentItems = snapshotMediaItems(exo)
-            val historyAndCurrent = currentItems.subList(0, currentIdx + 1)
-            val existingUpcoming = if (currentIdx + 1 < currentItems.size) {
-                currentItems.subList(currentIdx + 1, currentItems.size)
+            val activeItem = currentItems[currentIdx]
+            val merged = mergeAllMediaItemsUnique(currentItems, activeItem)
+            val sortOption = appPreferencesStore.currentSortOptionOrNull() ?: currentTrackSortOption
+            val sortedItems = sortMediaItemsByOption(merged, sortOption)
+            val targetIdx = sortedItems.indexOfFirst { it.mediaId == activeItem.mediaId }.coerceAtLeast(0)
+            val beforeItems = if (targetIdx > 0) sortedItems.subList(0, targetIdx) else emptyList()
+            val afterItems = if (targetIdx + 1 < sortedItems.size) {
+                sortedItems.subList(targetIdx + 1, sortedItems.size)
             } else {
                 emptyList()
             }
-            val merged = mergeExcludedLongMediaItems(historyAndCurrent, existingUpcoming)
-            val restoredUpcoming = orderMediaItemsBySnapshot(merged, originalQueueMediaItems)
             excludedLongMediaItemsById.clear()
-            val changed = existingUpcoming.size != restoredUpcoming.size ||
-                existingUpcoming.indices.any { existingUpcoming[it].mediaId != restoredUpcoming[it].mediaId }
+            val changed = currentItems.size != sortedItems.size ||
+                currentItems.indices.any { currentItems[it].mediaId != sortedItems[it].mediaId }
             if (changed) {
                 isMutatingQueueInPlace = true
                 try {
-                    replaceUpcomingItemsInPlace(exo, currentIdx, restoredUpcoming)
+                    replaceItemsAroundActiveInPlace(
+                        exo = exo,
+                        activeIndex = currentIdx,
+                        beforeItems = beforeItems,
+                        afterItems = afterItems,
+                    )
                     lastQueueSignature = snapshotMediaIds(exo)
                 } finally {
                     isMutatingQueueInPlace = false
@@ -1316,6 +1335,83 @@ class PlaybackService : MediaSessionService() {
         updateNotificationCustomLayout()
         serviceScope.launch(ioDispatcher) {
             runCatching { appPreferencesStore.setShuffleEnabled(false) }
+        }
+    }
+
+    private fun mergeAllMediaItemsUnique(
+        currentItems: List<MediaItem>,
+        activeItem: MediaItem,
+    ): List<MediaItem> {
+        val seenIds = HashSet<String>(currentItems.size + excludedLongMediaItemsById.size + 1)
+        val merged = ArrayList<MediaItem>(currentItems.size + excludedLongMediaItemsById.size + 1)
+        seenIds.add(activeItem.mediaId)
+        merged.add(activeItem)
+        for (item in currentItems) {
+            if (seenIds.add(item.mediaId)) {
+                merged.add(item)
+            }
+        }
+        for ((_, item) in excludedLongMediaItemsById) {
+            if (seenIds.add(item.mediaId)) {
+                merged.add(item)
+            }
+        }
+        return merged
+    }
+
+    private fun sortMediaItemsByOption(
+        items: List<MediaItem>,
+        sortOption: TrackSortOption,
+    ): List<MediaItem> {
+        if (items.size <= 1) return items.toList()
+        val itemByIndex = HashMap<Int, MediaItem>(items.size)
+        val proxyTracks = items.mapIndexed { idx, item ->
+            itemByIndex[idx] = item
+            val extras = item.mediaMetadata.extras
+            val trackId = item.mediaId.toLongOrNull() ?: (-1L - idx)
+            MediaTrack(
+                id = trackId,
+                title = item.mediaMetadata.title?.toString().orEmpty(),
+                artist = item.mediaMetadata.artist?.toString().orEmpty(),
+                album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+                folderName = "",
+                folderPath = "",
+                durationMs = extras?.getLong(EXTRA_DURATION_MS, 0L) ?: 0L,
+                sizeBytes = extras?.getLong(EXTRA_SIZE_BYTES, 0L) ?: 0L,
+                mimeType = "",
+                dateAddedSec = extras?.getLong(EXTRA_DATE_ADDED_SEC, 0L) ?: 0L,
+                contentUri = "",
+                albumArtUri = null,
+                dateModifiedSec = extras?.getLong(EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L,
+                playCount = idx, // preserve fallback index lookup cleanly via id map below
+            )
+        }
+        val itemByMediaId = items.associateBy { it.mediaId }
+        val sortedTracks = sortOption.sortTracks(proxyTracks)
+        return sortedTracks.mapNotNull { track ->
+            itemByMediaId[track.id.toString()] ?: itemByIndex[track.playCount]
+        }
+    }
+
+    private fun replaceItemsAroundActiveInPlace(
+        exo: ExoPlayer,
+        activeIndex: Int,
+        beforeItems: List<MediaItem>,
+        afterItems: List<MediaItem>,
+    ) {
+        // 1. Replace upcoming items AFTER activeIndex first so activeIndex does not shift.
+        replaceUpcomingItemsInPlace(exo, activeIndex, afterItems)
+        // 2. Replace items BEFORE activeIndex without calling setMediaItems/prepare/seek on the active item.
+        if (activeIndex <= 0) {
+            if (beforeItems.isNotEmpty()) {
+                exo.addMediaItems(0, beforeItems)
+            }
+            return
+        }
+        if (beforeItems.isEmpty()) {
+            exo.removeMediaItems(0, activeIndex)
+        } else {
+            exo.replaceMediaItems(0, activeIndex, beforeItems)
         }
     }
 
@@ -1909,6 +2005,9 @@ class PlaybackService : MediaSessionService() {
             putLong(EXTRA_TRACK_ID, id)
             putString(EXTRA_CONTENT_URI, contentUri)
             putLong(EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
+            putLong(EXTRA_DATE_ADDED_SEC, dateAddedSec)
+            putLong(EXTRA_DURATION_MS, durationMs)
+            putLong(EXTRA_SIZE_BYTES, sizeBytes)
             putString(EXTRA_MEDIA_TYPE, mediaType.name)
         }
         val safeArtUri = albumArtUri
@@ -2432,12 +2531,21 @@ class PlaybackService : MediaSessionService() {
                         shuffleSetExternallyBeforeRestore = true
                         appShuffleEnabled = enabled
                         val exo = exoPlayerInstance
-                        if (exo != null && exo.shuffleModeEnabled) {
-                            isApplyingRestoredPrefs = true
-                            try {
-                                exo.shuffleModeEnabled = false
-                            } finally {
-                                isApplyingRestoredPrefs = false
+                        if (exo != null) {
+                            if (exo.shuffleModeEnabled) {
+                                isApplyingRestoredPrefs = true
+                                try {
+                                    exo.shuffleModeEnabled = false
+                                } finally {
+                                    isApplyingRestoredPrefs = false
+                                }
+                            }
+                            if (!enabled) {
+                                excludedLongMediaItemsById.clear()
+                                if (exo.mediaItemCount > 0) {
+                                    lastQueueSignature = snapshotMediaIds(exo)
+                                    persistQueueOrderAsync(exo)
+                                }
                             }
                         }
                         publishShuffleStateToSession(enabled)
@@ -3240,6 +3348,9 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_MEDIA_TYPE: String = "com.vplayer.extra.MEDIA_TYPE"
         const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_DATE_MODIFIED_SEC: String = "com.vplayer.extra.DATE_MODIFIED_SEC"
+        const val EXTRA_DATE_ADDED_SEC: String = "com.vplayer.extra.DATE_ADDED_SEC"
+        const val EXTRA_DURATION_MS: String = "com.vplayer.extra.DURATION_MS"
+        const val EXTRA_SIZE_BYTES: String = "com.vplayer.extra.SIZE_BYTES"
         const val EXTRA_REPEAT_COUNT: String = "com.vplayer.extra.REPEAT_COUNT"
         const val EXTRA_SHUFFLE_ENABLED: String = "com.vplayer.extra.SHUFFLE_ENABLED"
         const val EXTRA_SHUFFLE_ORDER: String = "com.vplayer.extra.SHUFFLE_ORDER"

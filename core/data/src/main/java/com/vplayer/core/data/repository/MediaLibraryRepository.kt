@@ -247,6 +247,7 @@ interface MediaLibraryRepository {
         removeCover: Boolean = false,
         edgeSoftness: Float? = null,
         donorTrackIds: List<Long> = emptyList(),
+        renameFile: Boolean = false,
     ): AudioFileUpdateResult = AudioFileUpdateResult.Failure(
         kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
         message = "File editing not available",
@@ -713,11 +714,30 @@ class LocalMediaLibraryRepository @Inject constructor(
                     )
                 }.getOrDefault(emptyList())
                 val existingById = existingRows.associateBy { it.id }
+                val nonAudioTrackIds = runCatching {
+                    trackDao.getTrackIdsOutsideTypeAndSource(
+                        mediaType = MediaType.AUDIO.name,
+                        source = MediaTrackSource.MEDIASTORE.name,
+                    ).toHashSet()
+                }.getOrDefault(emptySet())
+                val preSupersededOldIds = renamedTrackIdMap.keys.filterTo(HashSet()) { oldId ->
+                    val targetId = resolveCurrentTrackId(oldId)
+                    targetId != oldId && targetId in existingById
+                }
+                val ignoredTrackIds = if (nonAudioTrackIds.isEmpty() && preSupersededOldIds.isEmpty()) {
+                    emptySet()
+                } else {
+                    HashSet<Long>(nonAudioTrackIds.size + preSupersededOldIds.size).apply {
+                        addAll(nonAudioTrackIds)
+                        addAll(preSupersededOldIds)
+                    }
+                }
 
                 when (
                     val scanResult = audioScanner.scanAudioTracksIncremental(
                         existingById = existingById,
                         includeShortAudio = includeShortAudio,
+                        ignoredTrackIds = ignoredTrackIds,
                     )
                 ) {
                     is IncrementalAudioScanResult.PermissionDenied -> {
@@ -749,10 +769,58 @@ class LocalMediaLibraryRepository @Inject constructor(
                                     supersededOldIdToKeeper[oldId] = resolvedTargetId
                                 }
                             }
-                            val filteredNewTracks = if (supersededOldIdToKeeper.isEmpty()) {
+                            val nonSupersededNewTracks = if (supersededOldIdToKeeper.isEmpty()) {
                                 scanResult.newTracks
                             } else {
                                 scanResult.newTracks.filter { it.id !in supersededOldIdToKeeper }
+                            }
+                            // Any candidate new track that collides with a present existing Room row on canonical
+                            // URI or normalized (folderPath, fileName) and would be immediately dropped by
+                            // TrackIdentityDeduplicator must not be inserted+deleted every sync as added=1.
+                            val redundantNewIds = if (nonSupersededNewTracks.isEmpty()) {
+                                emptySet()
+                            } else {
+                                val existingActivePresent = existingRows.filter {
+                                    !it.isTrashed && it.id in scanResult.presentTrackIds
+                                }
+                                val existingUriKeys = existingActivePresent.mapNotNullTo(HashSet()) {
+                                    com.vplayer.core.data.local.db.TrackIdentityDeduplicator.canonicalMediaStoreUriKey(it.uri)
+                                }
+                                val existingPathKeys = existingActivePresent.mapNotNullTo(HashSet()) {
+                                    com.vplayer.core.data.local.db.TrackIdentityDeduplicator.normalizedFolderFileKey(
+                                        it.folderPath,
+                                        it.fileName,
+                                    )
+                                }
+                                val blockedIds = HashSet<Long>()
+                                val remainingNew = ArrayList<TrackEntity>(nonSupersededNewTracks.size)
+                                for (cand in nonSupersededNewTracks) {
+                                    val uriKey = com.vplayer.core.data.local.db.TrackIdentityDeduplicator.canonicalMediaStoreUriKey(cand.uri)
+                                    val pathKey = com.vplayer.core.data.local.db.TrackIdentityDeduplicator.normalizedFolderFileKey(
+                                        cand.folderPath,
+                                        cand.fileName,
+                                    )
+                                    if ((uriKey != null && uriKey in existingUriKeys) ||
+                                        (pathKey != null && pathKey in existingPathKeys)
+                                    ) {
+                                        blockedIds.add(cand.id)
+                                    } else {
+                                        remainingNew.add(cand)
+                                    }
+                                }
+                                if (remainingNew.size > 1) {
+                                    val groups = com.vplayer.core.data.local.db.TrackIdentityDeduplicator.findDuplicateGroups(
+                                        tracks = remainingNew,
+                                        presentMediaStoreIds = scanResult.presentTrackIds,
+                                    )
+                                    groups.flatMap { it.duplicates }.forEach { blockedIds.add(it.id) }
+                                }
+                                blockedIds
+                            }
+                            val filteredNewTracks = if (redundantNewIds.isEmpty()) {
+                                nonSupersededNewTracks
+                            } else {
+                                nonSupersededNewTracks.filter { it.id !in redundantNewIds }
                             }
                             val filteredUpdatedTracks = if (supersededOldIdToKeeper.isEmpty()) {
                                 scanResult.updatedTracks
@@ -785,17 +853,20 @@ class LocalMediaLibraryRepository @Inject constructor(
                                     trackDao.upsertHiddenTrackKeys(keysToUpsert)
                                 }
                             }
-                            if (filteredNewTracks.isNotEmpty() ||
+                            val applyResult = if (filteredNewTracks.isNotEmpty() ||
                                 filteredUpdatedTracks.isNotEmpty() ||
                                 safeDeletedIds.isNotEmpty()
                             ) {
-                                trackDao.applyIncrementalSync(
+                                val syncResult = trackDao.applyIncrementalSync(
                                     newTracks = filteredNewTracks,
                                     updatedTracks = filteredUpdatedTracks,
                                     deletedIds = safeDeletedIds,
                                 )
                                 relinkUserDataForTracks(filteredNewTracks)
                                 relinkUserDataForTracks(filteredUpdatedTracks)
+                                syncResult
+                            } else {
+                                null
                             }
                             var aliasMergedCount = 0
                             for ((oldId, keeperId) in supersededOldIdToKeeper) {
@@ -806,11 +877,12 @@ class LocalMediaLibraryRepository @Inject constructor(
                                     )
                                 }.getOrDefault(0)
                             }
-                            val dedupRemoved = aliasMergedCount + runCatching {
-                                trackDao.deduplicateMediaStoreAudioTracks(
+                            val dedupRemovedIds = runCatching {
+                                trackDao.deduplicateMediaStoreAudioTracksDetailed(
                                     presentMediaStoreIds = scanResult.presentTrackIds,
                                 )
-                            }.getOrDefault(0)
+                            }.getOrDefault(emptySet())
+                            val dedupRemoved = aliasMergedCount + dedupRemovedIds.size
                             if (dedupRemoved > 0) {
                                 com.vplayer.core.data.logging.AppErrorLog.info(
                                     tag = "LibrarySync",
@@ -840,11 +912,17 @@ class LocalMediaLibraryRepository @Inject constructor(
                                     }
                                 }
                             }
+                            val actualAddedCount = applyResult?.insertedIds?.count { it !in dedupRemovedIds } ?: 0
+                            val actualStats = scanResult.stats.copy(
+                                addedCount = actualAddedCount,
+                                updatedCount = applyResult?.updatedCount ?: 0,
+                                deletedCount = applyResult?.deletedCount ?: 0,
+                            )
                             com.vplayer.core.data.logging.AppErrorLog.info(
                                 tag = "LibrarySync",
-                                message = scanResult.stats.toLogMessage(),
+                                message = actualStats.toLogMessage(),
                             )
-                            LibrarySyncResult.Success(syncedTrackCount = scanResult.stats.scannedCount)
+                            LibrarySyncResult.Success(syncedTrackCount = actualStats.scannedCount)
                         } catch (throwable: Throwable) {
                             LibrarySyncResult.Error(
                                 message = throwable.localizedMessage ?: context.getString(DataR.string.error_db_sync_failed),
@@ -1500,6 +1578,7 @@ class LocalMediaLibraryRepository @Inject constructor(
         removeCover: Boolean,
         edgeSoftness: Float?,
         donorTrackIds: List<Long>,
+        renameFile: Boolean,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val updater = audioFileTitleUpdater
             ?: return@withContext AudioFileUpdateResult.Failure(
@@ -1553,6 +1632,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                 beforeReplaceOriginal = beforeReplaceOriginal,
                 onRollbackAfterPrepare = onRollbackAfterPrepare,
                 coverEdit = coverEdit,
+                renameFile = renameFile,
             )
             if (result is AudioFileUpdateResult.Success) {
                 migratedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id

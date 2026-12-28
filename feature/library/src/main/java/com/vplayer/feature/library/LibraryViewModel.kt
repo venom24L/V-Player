@@ -96,6 +96,7 @@ class LibraryViewModel @Inject constructor(
         val pickedCoverUri: String? = null,
         val removeCover: Boolean = false,
         val edgeSoftness: Float? = null,
+        val renameFile: Boolean = false,
     )
     data class RecoveryUiEvent(
         val exportedCount: Int,
@@ -113,6 +114,7 @@ class LibraryViewModel @Inject constructor(
         val permissionTargetUri: String? = null,
         val backupFilePath: String? = null,
         val donorTrackIds: List<Long> = emptyList(),
+        val renameFile: Boolean = false,
     )
 
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
@@ -1157,6 +1159,7 @@ class LibraryViewModel @Inject constructor(
         pickedCoverUri: String? = null,
         removeCover: Boolean = false,
         edgeSoftness: Float? = null,
+        renameFile: Boolean = false,
     ) {
         pendingFileTitleEdit = PendingFileTitleEdit(
             track = track,
@@ -1165,6 +1168,7 @@ class LibraryViewModel @Inject constructor(
             pickedCoverUri = pickedCoverUri,
             removeCover = removeCover,
             edgeSoftness = edgeSoftness,
+            renameFile = renameFile,
         )
     }
 
@@ -1265,6 +1269,7 @@ class LibraryViewModel @Inject constructor(
             removeCover = action.removeCover,
             edgeSoftness = action.edgeSoftness,
             donorTrackIds = retryDonorIds,
+            renameFile = action.renameFile,
         )
     }
 
@@ -1276,6 +1281,7 @@ class LibraryViewModel @Inject constructor(
         removeCover: Boolean = false,
         edgeSoftness: Float? = null,
         donorTrackIds: List<Long> = emptyList(),
+        renameFile: Boolean = false,
     ) {
         val cleanTitle = newTitle.trim()
         val coverChangedInFile = removeCover || !pickedCoverUri.isNullOrBlank()
@@ -1317,6 +1323,7 @@ class LibraryViewModel @Inject constructor(
                 removeCover = removeCover,
                 edgeSoftness = edgeSoftness,
                 donorTrackIds = allDonorIds,
+                renameFile = renameFile,
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
@@ -1401,6 +1408,7 @@ class LibraryViewModel @Inject constructor(
                             permissionTargetUri = result.permissionTargetUri,
                             backupFilePath = result.backupFilePath,
                             donorTrackIds = allDonorIds,
+                            renameFile = renameFile,
                         )
                         return@launch
                     }

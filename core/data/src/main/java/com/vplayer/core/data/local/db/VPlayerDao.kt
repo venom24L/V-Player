@@ -736,25 +736,31 @@ interface TrackDao {
     @Transaction
     suspend fun deduplicateMediaStoreAudioTracks(
         presentMediaStoreIds: Set<Long> = emptySet(),
-    ): Int {
+    ): Int = deduplicateMediaStoreAudioTracksDetailed(presentMediaStoreIds).size
+
+    @Transaction
+    suspend fun deduplicateMediaStoreAudioTracksDetailed(
+        presentMediaStoreIds: Set<Long> = emptySet(),
+    ): Set<Long> {
         val allAudio = getTracksByTypeAndSource(
             mediaType = MediaType.AUDIO.name,
             source = MediaTrackSource.MEDIASTORE.name,
         ).filter { !it.isTrashed }
-        if (allAudio.size <= 1) return 0
+        if (allAudio.size <= 1) return emptySet()
 
         val groups = TrackIdentityDeduplicator.findDuplicateGroups(
             tracks = allAudio,
             presentMediaStoreIds = presentMediaStoreIds,
         )
-        var removedCount = 0
+        val removedIds = HashSet<Long>()
         for (group in groups) {
-            removedCount += mergeDuplicatesIntoKeeperInternal(
+            mergeDuplicatesIntoKeeperInternal(
                 keeper = group.keeper,
                 donors = group.duplicates,
             )
+            group.duplicates.forEach { removedIds.add(it.id) }
         }
-        return removedCount
+        return removedIds
     }
 
     private suspend fun mergeDuplicatesIntoKeeperInternal(
@@ -1140,6 +1146,9 @@ interface TrackDao {
     @Query("SELECT id FROM tracks WHERE mediaType = :mediaType AND source = :source AND isTrashed = 0")
     suspend fun getTrackIdsByTypeAndSource(mediaType: String, source: String): List<Long>
 
+    @Query("SELECT id FROM tracks WHERE mediaType != :mediaType OR source != :source")
+    suspend fun getTrackIdsOutsideTypeAndSource(mediaType: String, source: String): List<Long>
+
     @Query("SELECT * FROM tracks WHERE mediaType = :mediaType AND source = :source")
     suspend fun getTracksByTypeAndSource(mediaType: String, source: String): List<TrackEntity>
 
@@ -1227,14 +1236,22 @@ interface TrackDao {
      * and re-applying hidden state via [hidden_track_keys] even if MediaStore assigned a new `_ID`),
      * and deletes only removed tracks. Unchanged rows are never written.
      */
+    data class ApplyIncrementalSyncResult(
+        val insertedIds: Set<Long>,
+        val updatedCount: Int,
+        val deletedCount: Int,
+    )
+
     @Transaction
     suspend fun applyIncrementalSync(
         newTracks: List<TrackEntity>,
         updatedTracks: List<TrackEntity>,
         deletedIds: List<Long>,
-    ) {
+    ): ApplyIncrementalSyncResult {
         val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
         val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
+        val insertedIds = HashSet<Long>()
+        var updatedCount = 0
 
         fun reconcileHidden(track: TrackEntity): TrackEntity {
             return if (track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)) {
@@ -1251,7 +1268,10 @@ interface TrackDao {
             val preparedNew = newTracks.map(::reconcileHidden)
             val insertResults = insertNewTracks(preparedNew)
             preparedNew.forEachIndexed { index, track ->
-                if (insertResults.getOrNull(index) == -1L) {
+                val insertRowId = insertResults.getOrNull(index) ?: -1L
+                if (insertRowId != -1L) {
+                    insertedIds.add(track.id)
+                } else {
                     updateTrackMetadata(
                         id = track.id,
                         title = track.title,
@@ -1271,6 +1291,7 @@ interface TrackDao {
                     if (track.isHidden) {
                         setHidden(track.id, true)
                     }
+                    updatedCount++
                 }
             }
         }
@@ -1295,6 +1316,7 @@ interface TrackDao {
             if (track.isHidden) {
                 setHidden(track.id, true)
             }
+            updatedCount++
         }
         if (upgradedKeys.isNotEmpty()) {
             upsertHiddenTrackKeys(upgradedKeys)
@@ -1304,6 +1326,11 @@ interface TrackDao {
                 deleteTracksByIds(chunk)
             }
         }
+        return ApplyIncrementalSyncResult(
+            insertedIds = insertedIds,
+            updatedCount = updatedCount,
+            deletedCount = deletedIds.size,
+        )
     }
 
     private companion object {
