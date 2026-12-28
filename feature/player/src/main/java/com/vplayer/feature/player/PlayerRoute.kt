@@ -97,13 +97,16 @@ fun PlayerRoute(
             val hasCoverEdit = targetRemoveCover || !targetCoverUri.isNullOrBlank()
             if (effectiveTitle.isNotBlank() || hasCoverEdit || targetRenameFile) {
                 viewModel.applyTrackTitleToFile(
-                    track = targetTrack,
+                    track = targetTrack.copy(
+                        contentUri = AudioWriteRequestHelper.toCanonicalAudioUri(targetTrack.contentUri),
+                    ),
                     newTitle = effectiveTitle,
                     fontKey = targetFont,
                     pickedCoverUri = targetCoverUri,
                     removeCover = targetRemoveCover,
                     edgeSoftness = targetSoftness,
                     renameFile = targetRenameFile,
+                    writePermissionGranted = true,
                 )
             } else {
                 viewModel.notifyFileEditEmptyName()

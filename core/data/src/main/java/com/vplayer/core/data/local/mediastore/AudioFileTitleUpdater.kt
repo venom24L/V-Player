@@ -66,6 +66,7 @@ sealed interface AudioFileUpdateResult {
         val pendingWorkingFilePath: String? = null,
         val pendingBeforeLastModifiedMs: Long = 0L,
         val pendingCandidatePaths: List<String> = emptyList(),
+        val pendingWriteBeforeCommit: Boolean = false,
     ) : AudioFileUpdateResult
 }
 
@@ -96,6 +97,16 @@ class AudioFileTitleUpdater @Inject constructor(
     @Volatile
     var mediaScannerOverride: (suspend (String, String?) -> Uri?)? = null
 
+    /** Optional test hook replacing [MediaStore.createWriteRequest] in unit/Robolectric tests. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    var writeRequestIntentSenderOverride: ((Uri) -> IntentSender?)? = null
+
+    /** Optional test hook overriding [AudioWriteRequestHelper.hasWritePermission] in unit/Robolectric tests. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    var hasWritePermissionOverride: ((Uri) -> Boolean)? = null
+
     suspend fun updateTitleAndFileName(
         track: MediaTrack,
         requestedTitle: String,
@@ -103,6 +114,7 @@ class AudioFileTitleUpdater @Inject constructor(
         onRollbackAfterPrepare: suspend () -> Unit = {},
         coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
         renameFile: Boolean = false,
+        writePermissionGranted: Boolean = false,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val cleanTitle = requestedTitle.trim()
         val hasCoverEdit = coverEdit !is AudioCoverEdit.Keep
@@ -181,6 +193,75 @@ class AudioFileTitleUpdater @Inject constructor(
             return@withContext AudioFileUpdateResult.Failure(
                 kind = AudioFileEditFailureKind.UNSUPPORTED_FORMAT,
                 message = "Unsupported audio container for tagging",
+            )
+        }
+
+        // Proactive MediaStore.createWriteRequest BEFORE writing any bytes on Android 11–15+.
+        // On Android 15, contentResolver.update can return 0 rows silently without throwing
+        // RecoverableSecurityException when per-URI write consent was not proactively granted.
+        val hasExistingWritePermission = hasWritePermissionOverride?.invoke(sourceUri)
+            ?: AudioWriteRequestHelper.hasWritePermission(context, sourceUri)
+        if (
+            !isSafTrack &&
+            !writePermissionGranted &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !hasExistingWritePermission
+        ) {
+            val proactiveSender = writeRequestIntentSenderOverride?.invoke(sourceUri)
+                ?: AudioWriteRequestHelper.createWritePendingIntent(context, sourceUri)?.intentSender
+            if (proactiveSender != null) {
+                val proactiveTargetFileName = if (!renameFile || cleanTitle.isEmpty()) {
+                    currentFileName
+                } else {
+                    val siblings = queryMediaStoreFolderSiblingNames(
+                        trackId = track.id,
+                        folderColumnValue = snapshot.folderColumnValue,
+                        volumeName = savedVolumeName,
+                        snapshot = snapshot,
+                        excludeDisplayName = currentFileName,
+                    )
+                    AudioFileNameUtils.resolveUniqueFileName(
+                        desiredTitle = cleanTitle,
+                        currentFileName = currentFileName,
+                        mimeType = track.mimeType,
+                        existingSiblingNames = siblings,
+                    )
+                }
+                val proactiveValues = ContentValues().apply {
+                    if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
+                    if (renameFile && !proactiveTargetFileName.equals(currentFileName, ignoreCase = false)) {
+                        put(MediaStore.Audio.Media.DISPLAY_NAME, proactiveTargetFileName)
+                    }
+                    if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
+                    if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
+                }
+                val candidatePaths = listOfNotNull(
+                    snapshot.dataPath,
+                    deriveAbsolutePath(snapshot, currentFileName),
+                    beforeFilePath,
+                ).distinct()
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Proactive MediaStore.createWriteRequest before write for trackId=$beforeMediaStoreId uri=$sourceUri dateMod=$beforeDateModifiedSec",
+                )
+                return@withContext AudioFileUpdateResult.Failure(
+                    kind = AudioFileEditFailureKind.PERMISSION_DENIED,
+                    message = "Write permission required before editing $sourceUri",
+                    recoverableIntentSender = proactiveSender,
+                    permissionTargetUri = sourceUri.toString(),
+                    pendingMetadataValues = proactiveValues,
+                    pendingDateModifiedSec = beforeDateModifiedSec,
+                    pendingDateAddedSec = beforeDateAddedSec,
+                    pendingExpectedTitle = effectiveTitle,
+                    pendingExpectedFileName = proactiveTargetFileName,
+                    pendingBeforeLastModifiedMs = beforeLastModifiedMs,
+                    pendingCandidatePaths = candidatePaths,
+                    pendingWriteBeforeCommit = true,
+                )
+            }
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "Proactive createWriteRequest returned null for $sourceUri; proceeding with guarded write/update",
             )
         }
 
@@ -438,6 +519,11 @@ class AudioFileTitleUpdater @Inject constructor(
                     sourceUri
                 }
             } else if (!shouldRename) {
+                val titleOnlyCandidatePaths = listOfNotNull(
+                    snapshot.dataPath,
+                    deriveAbsolutePath(snapshot, currentFileName),
+                    beforeFilePath,
+                ).distinct()
                 when (
                     val titleOnlyResult = resolveTitleOnlyUpdateUri(
                         sourceUri = sourceUri,
@@ -445,6 +531,8 @@ class AudioFileTitleUpdater @Inject constructor(
                         originalDateAddedSec = beforeDateAddedSec,
                         originalDateModifiedSec = beforeDateModifiedSec,
                         clearPending = markedPending,
+                        dataPaths = titleOnlyCandidatePaths,
+                        volumeName = savedVolumeName,
                     )
                 ) {
                     is TitleOnlyUpdateResult.Updated -> {
@@ -452,17 +540,13 @@ class AudioFileTitleUpdater @Inject constructor(
                         titleOnlyResult.uri
                     }
                     is TitleOnlyUpdateResult.PermissionDenied -> {
+                        val deniedUri = titleOnlyResult.targetUri
                         AppErrorLog.warn(
                             tag = TAG,
-                            message = "Step 6 TITLE-only update hit SecurityException on canonical URI $sourceUri; keeping pending update for retry after consent",
+                            message = "Step 6 TITLE-only update hit fallback SecurityException on URI $deniedUri; keeping pending update for retry after consent",
                             throwable = titleOnlyResult.error,
                         )
-                        val sender = extractRecoverableIntentSender(titleOnlyResult.error, sourceUri)
-                        val candidatePaths = listOfNotNull(
-                            snapshot.dataPath,
-                            deriveAbsolutePath(snapshot, currentFileName),
-                            beforeFilePath,
-                        ).distinct()
+                        val sender = extractRecoverableIntentSender(titleOnlyResult.error, deniedUri)
                         keepPendingArtifactsForRetry = true
                         onRollbackAfterPrepare()
                         return@withContext AudioFileUpdateResult.Failure(
@@ -470,7 +554,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             message = titleOnlyResult.error.localizedMessage ?: "Write permission denied",
                             cause = titleOnlyResult.error,
                             recoverableIntentSender = sender,
-                            permissionTargetUri = sourceUri.toString(),
+                            permissionTargetUri = deniedUri.toString(),
                             backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
                             pendingMetadataValues = ContentValues(titleOnlyResult.pendingValues),
                             pendingDateModifiedSec = beforeDateModifiedSec,
@@ -481,7 +565,8 @@ class AudioFileTitleUpdater @Inject constructor(
                             pendingClearIsPending = markedPending,
                             pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
                             pendingBeforeLastModifiedMs = beforeLastModifiedMs,
-                            pendingCandidatePaths = candidatePaths,
+                            pendingCandidatePaths = titleOnlyCandidatePaths,
+                            pendingWriteBeforeCommit = false,
                         )
                     }
                     is TitleOnlyUpdateResult.Failed -> {
@@ -1004,6 +1089,7 @@ class AudioFileTitleUpdater @Inject constructor(
         data class PermissionDenied(
             val error: SecurityException,
             val pendingValues: ContentValues,
+            val targetUri: Uri,
         ) : TitleOnlyUpdateResult
         data class Failed(val reason: String) : TitleOnlyUpdateResult
     }
@@ -1014,6 +1100,8 @@ class AudioFileTitleUpdater @Inject constructor(
         originalDateAddedSec: Long = 0L,
         originalDateModifiedSec: Long = 0L,
         clearPending: Boolean = false,
+        dataPaths: List<String> = emptyList(),
+        volumeName: String? = null,
     ): TitleOnlyUpdateResult {
         val primaryOutcome = updateMediaStoreMetadataOutcome(
             uri = sourceUri,
@@ -1026,36 +1114,87 @@ class AudioFileTitleUpdater @Inject constructor(
         when (primaryOutcome) {
             MetadataUpdateOutcome.Updated -> return TitleOnlyUpdateResult.Updated(sourceUri)
             is MetadataUpdateOutcome.SecurityFailure -> {
-                // NEVER fall back to alternate volume URI or MediaScannerConnection.scanFile
-                // on SecurityException / RecoverableSecurityException.
+                // Fallback path only: NEVER fall back to alternate volume URI or scanFile.
                 return TitleOnlyUpdateResult.PermissionDenied(
                     error = primaryOutcome.error,
                     pendingValues = ContentValues(primaryOutcome.attemptedValues),
+                    targetUri = sourceUri,
                 )
             }
             MetadataUpdateOutcome.ZeroRows -> Unit
         }
-        // SQLite returns 0 rows when requested values already match existing row values.
+        // Re-query the exact URI to distinguish:
+        // (a) Row EXISTS -> SQLite 0-row no-op ONLY if values already match, otherwise permanent failure.
+        // (b) Row MISSING (MediaStore re-scanned after byte write) -> re-bind trackId by DATA path and retry.
         val existingSnap = queryTrackFileSnapshotOrNull(sourceUri)
-        val existingTitle = queryMediaStoreTitle(sourceUri)
-        if (existingTitle != null && existingTitle.trim() == effectiveTitle) {
-            val dateModMatches = originalDateModifiedSec <= 0L ||
-                existingSnap == null ||
-                existingSnap.dateModifiedSec == originalDateModifiedSec
-            if (dateModMatches) {
-                AppErrorLog.info(TAG, "Step 6 TITLE-only update returned 0 rows because MediaStore TITLE and DATE_MODIFIED already match for $sourceUri")
-                return TitleOnlyUpdateResult.Updated(sourceUri)
+        if (existingSnap != null) {
+            val existingTitle = queryMediaStoreTitle(sourceUri)
+            if (existingTitle != null && existingTitle.trim() == effectiveTitle) {
+                val dateModMatches = originalDateModifiedSec <= 0L ||
+                    existingSnap.dateModifiedSec == originalDateModifiedSec
+                if (dateModMatches) {
+                    AppErrorLog.info(TAG, "Step 6 TITLE-only update returned 0 rows because MediaStore TITLE and DATE_MODIFIED already match for $sourceUri")
+                    return TitleOnlyUpdateResult.Updated(sourceUri)
+                }
+            }
+            return TitleOnlyUpdateResult.Failed(
+                reason = "MediaStore TITLE-only update returned 0 rows on existing row $sourceUri (existingTitle='${existingTitle.orEmpty()}', dateMod=${existingSnap.dateModifiedSec})",
+            )
+        }
+
+        val reboundUri = rebindUriByDataPaths(
+            originalUri = sourceUri,
+            dataPaths = dataPaths,
+            volumeName = volumeName,
+        ) ?: return TitleOnlyUpdateResult.Failed(
+            reason = "MediaStore row disappeared on $sourceUri after write and could not be rebound via DATA path",
+        )
+        val reboundOutcome = updateMediaStoreMetadataOutcome(
+            uri = reboundUri,
+            newTitle = effectiveTitle,
+            newDisplayName = null,
+            originalDateAddedSec = originalDateAddedSec,
+            originalDateModifiedSec = originalDateModifiedSec,
+            clearPending = clearPending,
+        )
+        return when (reboundOutcome) {
+            MetadataUpdateOutcome.Updated -> {
+                val verifiedTitle = queryMediaStoreTitle(reboundUri)
+                if (verifiedTitle != null && verifiedTitle.trim() != effectiveTitle) {
+                    TitleOnlyUpdateResult.Failed(
+                        reason = "Rebound MediaStore update on $reboundUri did not persist TITLE (got '$verifiedTitle', expected '$effectiveTitle')",
+                    )
+                } else {
+                    AppErrorLog.info(TAG, "Step 6 TITLE-only update succeeded after rebinding $sourceUri -> $reboundUri")
+                    TitleOnlyUpdateResult.Updated(reboundUri)
+                }
+            }
+            is MetadataUpdateOutcome.SecurityFailure -> TitleOnlyUpdateResult.PermissionDenied(
+                error = reboundOutcome.error,
+                pendingValues = ContentValues(reboundOutcome.attemptedValues),
+                targetUri = reboundUri,
+            )
+            MetadataUpdateOutcome.ZeroRows -> {
+                val reboundTitle = queryMediaStoreTitle(reboundUri)
+                if (reboundTitle != null && reboundTitle.trim() == effectiveTitle) {
+                    TitleOnlyUpdateResult.Updated(reboundUri)
+                } else {
+                    TitleOnlyUpdateResult.Failed(
+                        reason = "Rebound MediaStore TITLE-only update returned 0 rows on $reboundUri (existingTitle='${reboundTitle.orEmpty()}')",
+                    )
+                }
             }
         }
-        return TitleOnlyUpdateResult.Failed(
-            reason = "MediaStore TITLE-only update returned 0 rows on $sourceUri (existingTitle='${existingTitle.orEmpty()}')",
-        )
     }
 
     /**
      * Retries a pending `contentResolver.update` on the exact canonical [targetUriString] with the
-     * exact saved [pendingValues] after the user grants write consent via [RecoverableSecurityException].
-     * Never re-resolves the URI from MediaStore and never falls back to TITLE-only re-scan.
+     * exact saved [pendingValues] after the user grants write consent.
+     * If `update` returns 0 rows:
+     * - If the row STILL exists at [targetUriString] with mismatched values: restores backup and fails permanently.
+     * - If the row disappeared (MediaStore re-scanned after write): re-binds the new `trackId` via DATA path
+     *   and retries `contentResolver.update` on the new canonical URI.
+     * Never treats TITLE-only re-scan as success. Deletes backup & working copy only after verified success.
      */
     suspend fun retryPendingMetadataUpdate(
         targetUriString: String,
@@ -1073,13 +1212,15 @@ class AudioFileTitleUpdater @Inject constructor(
         fallbackTrackId: Long = -1L,
         mimeType: String = "",
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
-        val targetUri = runCatching { Uri.parse(targetUriString) }.getOrNull()
-        if (targetUri == null || targetUri == Uri.EMPTY) {
+        val rawTargetUri = runCatching { Uri.parse(targetUriString) }.getOrNull()
+        if (rawTargetUri == null || rawTargetUri == Uri.EMPTY) {
             return@withContext AudioFileUpdateResult.Failure(
                 kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
                 message = "Invalid pending metadata URI",
             )
         }
+        var activeUri = AudioWriteRequestHelper.toCanonicalAudioUri(rawTargetUri)
+        val savedVolumeName = resolveVolumeName(activeUri)
         val valuesToApply = ContentValues(pendingValues).apply {
             if (clearPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Audio.Media.IS_PENDING, 0)
@@ -1088,21 +1229,24 @@ class AudioFileTitleUpdater @Inject constructor(
                 put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
             }
         }
+        val resolvedExpectedTitle = expectedTitle.ifBlank {
+            valuesToApply.getAsString(MediaStore.Audio.Media.TITLE).orEmpty()
+        }
 
-        val outcome = applyContentValuesWithTimestampFallback(
-            uri = targetUri,
+        var outcome = applyContentValuesWithTimestampFallback(
+            uri = activeUri,
             primaryValues = valuesToApply,
-            newTitle = expectedTitle.ifBlank { valuesToApply.getAsString(MediaStore.Audio.Media.TITLE).orEmpty() },
+            newTitle = resolvedExpectedTitle,
             newDisplayName = valuesToApply.getAsString(MediaStore.Audio.Media.DISPLAY_NAME),
             originalDateAddedSec = originalDateAddedSec,
             originalDateModifiedSec = originalDateModifiedSec,
             clearPending = clearPending,
         )
         if (outcome is MetadataUpdateOutcome.SecurityFailure) {
-            val sender = extractRecoverableIntentSender(outcome.error, targetUri)
+            val sender = extractRecoverableIntentSender(outcome.error, activeUri)
             AppErrorLog.warn(
                 tag = TAG,
-                message = "retryPendingMetadataUpdate hit SecurityException again on $targetUri; keeping pending state",
+                message = "retryPendingMetadataUpdate hit fallback SecurityException again on $activeUri; keeping pending state",
                 throwable = outcome.error,
             )
             return@withContext AudioFileUpdateResult.Failure(
@@ -1110,44 +1254,158 @@ class AudioFileTitleUpdater @Inject constructor(
                 message = outcome.error.localizedMessage ?: "Write permission still required",
                 cause = outcome.error,
                 recoverableIntentSender = sender,
-                permissionTargetUri = targetUri.toString(),
+                permissionTargetUri = activeUri.toString(),
                 backupFilePath = backupFilePath,
                 pendingMetadataValues = ContentValues(valuesToApply),
                 pendingDateModifiedSec = originalDateModifiedSec,
                 pendingDateAddedSec = originalDateAddedSec,
-                pendingExpectedTitle = expectedTitle,
+                pendingExpectedTitle = resolvedExpectedTitle,
                 pendingExpectedFileName = expectedFileName,
                 pendingExpectedSizeBytes = expectedSizeBytes,
                 pendingClearIsPending = clearPending,
                 pendingWorkingFilePath = workingFilePath,
                 pendingBeforeLastModifiedMs = beforeLastModifiedMs,
                 pendingCandidatePaths = candidatePaths,
+                pendingWriteBeforeCommit = false,
             )
         }
+
         if (outcome == MetadataUpdateOutcome.ZeroRows) {
-            val existingTitle = queryMediaStoreTitle(targetUri)
-            val existingSnap = queryTrackFileSnapshotOrNull(targetUri)
-            val titleMatches = expectedTitle.isBlank() || existingTitle?.trim() == expectedTitle.trim()
-            val nameMatches = expectedFileName.isBlank() ||
-                existingSnap?.displayName.equals(expectedFileName, ignoreCase = true)
-            if (!titleMatches || !nameMatches) {
-                return@withContext AudioFileUpdateResult.Failure(
-                    kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
-                    message = "Pending MediaStore update returned 0 rows for $targetUri",
-                    permissionTargetUri = targetUri.toString(),
-                    backupFilePath = backupFilePath,
-                    pendingMetadataValues = ContentValues(valuesToApply),
-                    pendingDateModifiedSec = originalDateModifiedSec,
-                    pendingDateAddedSec = originalDateAddedSec,
-                    pendingExpectedTitle = expectedTitle,
-                    pendingExpectedFileName = expectedFileName,
-                    pendingExpectedSizeBytes = expectedSizeBytes,
-                    pendingClearIsPending = clearPending,
-                    pendingWorkingFilePath = workingFilePath,
-                    pendingBeforeLastModifiedMs = beforeLastModifiedMs,
-                    pendingCandidatePaths = candidatePaths,
+            val existingSnap = queryTrackFileSnapshotOrNull(activeUri)
+            if (existingSnap != null) {
+                val existingTitle = queryMediaStoreTitle(activeUri)
+                val titleMatches = resolvedExpectedTitle.isBlank() ||
+                    (existingTitle != null && existingTitle.trim() == resolvedExpectedTitle.trim())
+                val nameMatches = expectedFileName.isBlank() ||
+                    existingSnap.displayName.equals(expectedFileName, ignoreCase = true)
+                val dateModMatches = originalDateModifiedSec <= 0L ||
+                    existingSnap.dateModifiedSec == originalDateModifiedSec
+                if (!titleMatches || !nameMatches || !dateModMatches) {
+                    AppErrorLog.record(
+                        tag = TAG,
+                        message = "retryPendingMetadataUpdate failed permanently: 0 rows on existing row $activeUri " +
+                            "(existingTitle='${existingTitle.orEmpty()}', name='${existingSnap.displayName}', dateMod=${existingSnap.dateModifiedSec}); restoring backup",
+                    )
+                    if (!backupFilePath.isNullOrBlank()) {
+                        val backupFile = File(backupFilePath)
+                        if (backupFile.exists() && backupFile.length() > 0L) {
+                            val restoredBytes = writeTempFileToUriOutcome(backupFile, activeUri)
+                            if (restoredBytes.writtenBytes == backupFile.length()) {
+                                restoreLastModifiedBestEffort(beforeLastModifiedMs, candidatePaths)
+                                if (originalDateModifiedSec > 0L) {
+                                    restoreMediaStoreDateModifiedOnly(activeUri, originalDateModifiedSec)
+                                }
+                            }
+                        }
+                    }
+                    // Preserve backup & working copy on failure per safe-failure guarantee.
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                        message = "MediaStore update returned 0 rows on existing file $activeUri",
+                        backupFilePath = backupFilePath?.takeIf { File(it).exists() },
+                        pendingWorkingFilePath = workingFilePath?.takeIf { File(it).exists() },
+                    )
+                }
+            } else {
+                val reboundUri = rebindUriByDataPaths(
+                    originalUri = activeUri,
+                    dataPaths = candidatePaths,
+                    volumeName = savedVolumeName,
                 )
+                if (reboundUri == null) {
+                    AppErrorLog.record(
+                        tag = TAG,
+                        message = "retryPendingMetadataUpdate failed: row missing on $activeUri and DATA-path rebind found no match",
+                    )
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                        message = "MediaStore row disappeared and could not be rebound via DATA path",
+                        backupFilePath = backupFilePath?.takeIf { File(it).exists() },
+                        pendingWorkingFilePath = workingFilePath?.takeIf { File(it).exists() },
+                    )
+                }
+                activeUri = reboundUri
+                outcome = applyContentValuesWithTimestampFallback(
+                    uri = activeUri,
+                    primaryValues = valuesToApply,
+                    newTitle = resolvedExpectedTitle,
+                    newDisplayName = valuesToApply.getAsString(MediaStore.Audio.Media.DISPLAY_NAME),
+                    originalDateAddedSec = originalDateAddedSec,
+                    originalDateModifiedSec = originalDateModifiedSec,
+                    clearPending = clearPending,
+                )
+                if (outcome is MetadataUpdateOutcome.SecurityFailure) {
+                    val sender = extractRecoverableIntentSender(outcome.error, activeUri)
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.PERMISSION_DENIED,
+                        message = outcome.error.localizedMessage ?: "Write permission required on rebound URI",
+                        cause = outcome.error,
+                        recoverableIntentSender = sender,
+                        permissionTargetUri = activeUri.toString(),
+                        backupFilePath = backupFilePath,
+                        pendingMetadataValues = ContentValues(valuesToApply),
+                        pendingDateModifiedSec = originalDateModifiedSec,
+                        pendingDateAddedSec = originalDateAddedSec,
+                        pendingExpectedTitle = resolvedExpectedTitle,
+                        pendingExpectedFileName = expectedFileName,
+                        pendingExpectedSizeBytes = expectedSizeBytes,
+                        pendingClearIsPending = clearPending,
+                        pendingWorkingFilePath = workingFilePath,
+                        pendingBeforeLastModifiedMs = beforeLastModifiedMs,
+                        pendingCandidatePaths = candidatePaths,
+                        pendingWriteBeforeCommit = false,
+                    )
+                }
+                if (outcome == MetadataUpdateOutcome.ZeroRows) {
+                    val reboundSnap = queryTrackFileSnapshotOrNull(activeUri)
+                    val reboundTitle = queryMediaStoreTitle(activeUri)
+                    val titleOk = resolvedExpectedTitle.isBlank() ||
+                        (reboundTitle != null && reboundTitle.trim() == resolvedExpectedTitle.trim())
+                    val nameOk = expectedFileName.isBlank() ||
+                        reboundSnap?.displayName.equals(expectedFileName, ignoreCase = true)
+                    if (!titleOk || !nameOk) {
+                        return@withContext AudioFileUpdateResult.Failure(
+                            kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                            message = "Rebound MediaStore update returned 0 rows for $activeUri",
+                            backupFilePath = backupFilePath?.takeIf { File(it).exists() },
+                            pendingWorkingFilePath = workingFilePath?.takeIf { File(it).exists() },
+                        )
+                    }
+                }
             }
+        }
+
+        // Verify updated MediaStore values before restoring timestamps and deleting temp/backup files.
+        val verifyTitle = queryMediaStoreTitle(activeUri)
+        val verifySnap = queryTrackFileSnapshotOrNull(activeUri)
+        val titleVerified = resolvedExpectedTitle.isBlank() || verifyTitle == null ||
+            verifyTitle.trim() == resolvedExpectedTitle.trim()
+        val nameVerified = expectedFileName.isBlank() || verifySnap == null ||
+            verifySnap.displayName.equals(expectedFileName, ignoreCase = true)
+        if (!titleVerified || !nameVerified) {
+            AppErrorLog.record(
+                tag = TAG,
+                message = "retryPendingMetadataUpdate verification failed on $activeUri " +
+                    "(gotTitle='$verifyTitle' expected='$resolvedExpectedTitle', gotName='${verifySnap?.displayName}' expected='$expectedFileName')",
+            )
+            if (!backupFilePath.isNullOrBlank()) {
+                val backupFile = File(backupFilePath)
+                if (backupFile.exists() && backupFile.length() > 0L) {
+                    val restoredBytes = writeTempFileToUriOutcome(backupFile, activeUri)
+                    if (restoredBytes.writtenBytes == backupFile.length()) {
+                        restoreLastModifiedBestEffort(beforeLastModifiedMs, candidatePaths)
+                        if (originalDateModifiedSec > 0L) {
+                            restoreMediaStoreDateModifiedOnly(activeUri, originalDateModifiedSec)
+                        }
+                    }
+                }
+            }
+            return@withContext AudioFileUpdateResult.Failure(
+                kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                message = "MediaStore values did not match after update on $activeUri",
+                backupFilePath = backupFilePath?.takeIf { File(it).exists() },
+                pendingWorkingFilePath = workingFilePath?.takeIf { File(it).exists() },
+            )
         }
 
         // Restore filesystem mtime and double-check MediaStore DATE_MODIFIED on the exact same URI.
@@ -1155,19 +1413,19 @@ class AudioFileTitleUpdater @Inject constructor(
             beforeLastModifiedMs = beforeLastModifiedMs,
             candidatePaths = candidatePaths,
         )
-        var afterSnapshot = queryTrackFileSnapshotOrNull(targetUri)
+        var afterSnapshot = queryTrackFileSnapshotOrNull(activeUri)
         if (originalDateModifiedSec > 0L && afterSnapshot != null && afterSnapshot.dateModifiedSec != originalDateModifiedSec) {
-            val dateOutcome = restoreMediaStoreDateModifiedOnly(targetUri, originalDateModifiedSec)
+            val dateOutcome = restoreMediaStoreDateModifiedOnly(activeUri, originalDateModifiedSec)
             if (dateOutcome is MetadataUpdateOutcome.Updated) {
-                afterSnapshot = queryTrackFileSnapshotOrNull(targetUri)
+                afterSnapshot = queryTrackFileSnapshotOrNull(activeUri)
             }
         }
 
-        // Clean up backup & working copy only after the pending update succeeded.
+        // Clean up backup & working copy only after the pending update succeeded AND verified.
         workingFilePath?.let { runCatching { File(it).delete() } }
         backupFilePath?.let { runCatching { File(it).delete() } }
 
-        val resolvedId = parseMediaStoreId(targetUri)?.takeIf { it > 0L } ?: fallbackTrackId
+        val resolvedId = parseMediaStoreId(activeUri)?.takeIf { it > 0L } ?: fallbackTrackId
         val resolvedName = afterSnapshot?.displayName?.ifBlank { null } ?: expectedFileName
         val resolvedSize = expectedSizeBytes.takeIf { it > 0L } ?: afterSnapshot?.sizeBytes ?: 0L
         val resolvedDateMod = afterSnapshot?.dateModifiedSec?.takeIf { it > 0L }
@@ -1175,15 +1433,15 @@ class AudioFileTitleUpdater @Inject constructor(
             ?: (System.currentTimeMillis() / 1_000L)
         AppErrorLog.info(
             tag = TAG,
-            message = "retryPendingMetadataUpdate OK uri=$targetUri id=$resolvedId title='$expectedTitle' " +
+            message = "retryPendingMetadataUpdate OK uri=$activeUri id=$resolvedId title='$resolvedExpectedTitle' " +
                 "name='$resolvedName' dateMod=$resolvedDateMod lastModifiedRestore=$lastModifiedRestoreStatus",
         )
         AudioFileUpdateResult.Success(
-            newTitle = expectedTitle.ifBlank { valuesToApply.getAsString(MediaStore.Audio.Media.TITLE).orEmpty() },
+            newTitle = resolvedExpectedTitle,
             newFileName = resolvedName,
             newSizeBytes = resolvedSize,
             newDateModifiedSec = resolvedDateMod,
-            newContentUri = targetUri.toString(),
+            newContentUri = activeUri.toString(),
             newTrackId = resolvedId,
         )
     }
@@ -2048,16 +2306,14 @@ class AudioFileTitleUpdater @Inject constructor(
         }.takeIf { it.size() > 0 } ?: ContentValues(primaryValues)
 
         val primaryOutcome = try {
-            if (contentResolver.update(uri, primaryValues, null, null) > 0) {
-                MetadataUpdateOutcome.Updated
-            } else {
-                MetadataUpdateOutcome.ZeroRows
-            }
+            val rows = contentResolver.update(uri, primaryValues, null, null)
+            AppErrorLog.info(TAG, "contentResolver.update tier=1 uri=$uri rows=$rows")
+            if (rows > 0) MetadataUpdateOutcome.Updated else MetadataUpdateOutcome.ZeroRows
         } catch (sec: SecurityException) {
-            AppErrorLog.warn(TAG, "contentResolver.update hit SecurityException for $uri", sec)
+            AppErrorLog.warn(TAG, "contentResolver.update tier=1 hit fallback SecurityException for $uri", sec)
             return MetadataUpdateOutcome.SecurityFailure(sec, pendingRetryValues)
         } catch (t: Throwable) {
-            AppErrorLog.warn(TAG, "contentResolver.update failed for $uri (timestamps=all)", t)
+            AppErrorLog.warn(TAG, "contentResolver.update tier=1 failed for $uri (timestamps=all)", t)
             MetadataUpdateOutcome.ZeroRows
         }
         if (primaryOutcome == MetadataUpdateOutcome.Updated) {
@@ -2073,14 +2329,11 @@ class AudioFileTitleUpdater @Inject constructor(
                 put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
             }
             val tier2Outcome = try {
-                if (contentResolver.update(uri, dateModifiedOnlyValues, null, null) > 0) {
-                    AppErrorLog.info(TAG, "contentResolver.update succeeded preserving DATE_MODIFIED=$originalDateModifiedSec (omitted DATE_ADDED) on $uri")
-                    MetadataUpdateOutcome.Updated
-                } else {
-                    MetadataUpdateOutcome.ZeroRows
-                }
+                val rows = contentResolver.update(uri, dateModifiedOnlyValues, null, null)
+                AppErrorLog.info(TAG, "contentResolver.update tier=2 uri=$uri rows=$rows dateMod=$originalDateModifiedSec")
+                if (rows > 0) MetadataUpdateOutcome.Updated else MetadataUpdateOutcome.ZeroRows
             } catch (sec: SecurityException) {
-                AppErrorLog.warn(TAG, "Tier-2 contentResolver.update hit SecurityException for $uri", sec)
+                AppErrorLog.warn(TAG, "Tier-2 contentResolver.update hit fallback SecurityException for $uri", sec)
                 return MetadataUpdateOutcome.SecurityFailure(sec, ContentValues(dateModifiedOnlyValues))
             } catch (t: Throwable) {
                 AppErrorLog.warn(TAG, "Tier-2 contentResolver.update failed for $uri (timestamps=date_modified_only)", t)
@@ -2103,19 +2356,58 @@ class AudioFileTitleUpdater @Inject constructor(
         }
         if (noTimestampValues.size() == 0) return MetadataUpdateOutcome.ZeroRows
         return try {
-            if (contentResolver.update(uri, noTimestampValues, null, null) > 0) {
-                AppErrorLog.warn(TAG, "Tier-3 contentResolver.update succeeded WITHOUT timestamps on $uri")
-                MetadataUpdateOutcome.Updated
-            } else {
-                MetadataUpdateOutcome.ZeroRows
-            }
+            val rows = contentResolver.update(uri, noTimestampValues, null, null)
+            AppErrorLog.info(TAG, "contentResolver.update tier=3 (no timestamps) uri=$uri rows=$rows")
+            if (rows > 0) MetadataUpdateOutcome.Updated else MetadataUpdateOutcome.ZeroRows
         } catch (sec: SecurityException) {
-            AppErrorLog.warn(TAG, "Tier-3 contentResolver.update hit SecurityException for $uri", sec)
+            AppErrorLog.warn(TAG, "Tier-3 contentResolver.update hit fallback SecurityException for $uri", sec)
             MetadataUpdateOutcome.SecurityFailure(sec, ContentValues(noTimestampValues))
         } catch (t: Throwable) {
             AppErrorLog.warn(TAG, "Tier-3 contentResolver.update failed for $uri", t)
             MetadataUpdateOutcome.ZeroRows
         }
+    }
+
+    /**
+     * Queries MediaStore on the canonical primary audio collection by exact filesystem `DATA` path
+     * to re-bind a track's URI if MediaStore re-scanned the file and assigned a new `trackId`.
+     */
+    private fun queryMediaStoreUriByDataPath(
+        dataPath: String,
+        volumeName: String?,
+    ): Uri? {
+        val cleanPath = dataPath.trim()
+        if (cleanPath.isEmpty()) return null
+        val collection = mediaStoreCollectionUri(volumeName)
+        @Suppress("DEPRECATION")
+        val selection = "${MediaStore.Audio.Media.DATA} = ?"
+        val selectionArgs = arrayOf(cleanPath)
+        val projection = arrayOf(MediaStore.Audio.Media._ID)
+        return runCatching {
+            contentResolver.query(collection, projection, selection, selectionArgs, null)?.use { c ->
+                if (!c.moveToFirst()) return@use null
+                val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
+                if (idIdx < 0 || c.isNull(idIdx)) return@use null
+                val id = c.getLong(idIdx)
+                if (id <= 0L) return@use null
+                AudioWriteRequestHelper.toCanonicalAudioUri(ContentUris.withAppendedId(collection, id))
+            }
+        }.getOrNull()
+    }
+
+    private fun rebindUriByDataPaths(
+        originalUri: Uri,
+        dataPaths: List<String>,
+        volumeName: String?,
+    ): Uri? {
+        for (path in dataPaths.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+            val candidate = queryMediaStoreUriByDataPath(path, volumeName)
+            if (candidate != null && candidate != originalUri && isUriReadable(candidate)) {
+                AppErrorLog.info(TAG, "Rebound missing MediaStore row via DATA='$path': $originalUri -> $candidate")
+                return candidate
+            }
+        }
+        return null
     }
 
     private fun hasExistingFileOnDiskOrMediaStore(

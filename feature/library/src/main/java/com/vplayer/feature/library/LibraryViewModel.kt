@@ -125,6 +125,7 @@ class LibraryViewModel @Inject constructor(
         val pendingWorkingFilePath: String? = null,
         val pendingBeforeLastModifiedMs: Long = 0L,
         val pendingCandidatePaths: List<String> = emptyList(),
+        val pendingWriteBeforeCommit: Boolean = false,
     )
 
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
@@ -1224,7 +1225,7 @@ class LibraryViewModel @Inject constructor(
         }
         val targetUri = action.permissionTargetUri
         val pendingValues = action.pendingMetadataValues
-        if (pendingValues != null && !targetUri.isNullOrBlank()) {
+        if (!action.pendingWriteBeforeCommit && pendingValues != null && !targetUri.isNullOrBlank()) {
             val coverChangedInFile = action.removeCover || !action.pickedCoverUri.isNullOrBlank()
             val normalizedFontKey = action.fontKey?.trim()?.takeIf { it.isNotEmpty() }
             val resolvedSoftness = if (action.removeCover) null else action.edgeSoftness?.coerceIn(0f, 1f)?.takeIf { it > 0.005f }
@@ -1294,6 +1295,7 @@ class LibraryViewModel @Inject constructor(
                                 pendingMetadataValues = result.pendingMetadataValues ?: pendingValues,
                                 backupFilePath = result.backupFilePath ?: action.backupFilePath,
                                 pendingWorkingFilePath = result.pendingWorkingFilePath ?: action.pendingWorkingFilePath,
+                                pendingWriteBeforeCommit = result.pendingWriteBeforeCommit,
                             )
                             return@launch
                         }
@@ -1366,6 +1368,7 @@ class LibraryViewModel @Inject constructor(
             edgeSoftness = action.edgeSoftness,
             donorTrackIds = retryDonorIds,
             renameFile = action.renameFile,
+            writePermissionGranted = action.pendingWriteBeforeCommit,
         )
     }
 
@@ -1378,6 +1381,7 @@ class LibraryViewModel @Inject constructor(
         edgeSoftness: Float? = null,
         donorTrackIds: List<Long> = emptyList(),
         renameFile: Boolean = false,
+        writePermissionGranted: Boolean = false,
     ) {
         val cleanTitle = newTitle.trim()
         val coverChangedInFile = removeCover || !pickedCoverUri.isNullOrBlank()
@@ -1420,6 +1424,7 @@ class LibraryViewModel @Inject constructor(
                 edgeSoftness = edgeSoftness,
                 donorTrackIds = allDonorIds,
                 renameFile = renameFile,
+                writePermissionGranted = writePermissionGranted,
             )
             when (result) {
                 is AudioFileUpdateResult.Success -> {
@@ -1515,6 +1520,7 @@ class LibraryViewModel @Inject constructor(
                             pendingWorkingFilePath = result.pendingWorkingFilePath,
                             pendingBeforeLastModifiedMs = result.pendingBeforeLastModifiedMs,
                             pendingCandidatePaths = result.pendingCandidatePaths,
+                            pendingWriteBeforeCommit = result.pendingWriteBeforeCommit,
                         )
                         return@launch
                     }

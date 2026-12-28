@@ -3304,6 +3304,407 @@ class ApplyTitleToFileTest {
             )
         }
 
+    @Test
+    fun `proactive createWriteRequest runs before writing bytes then succeeds with DATE_MODIFIED preserved after approval`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 1000132915L
+            val canonicalUri = "content://media/external_primary/audio/media/$trackId"
+            val originalBytes = "ORIG_PROACTIVE".toByteArray()
+            val updatedBytes = "UPDATED_PROACTIVE".toByteArray()
+            val originalLastModifiedMs = 1_630_000_500_000L
+            val backingFile = File(app.cacheDir, "proactive_telegram.mp3").apply {
+                writeBytes(originalBytes)
+                setLastModified(originalLastModifiedMs)
+                tempFiles.add(this)
+            }
+            val originalDateAddedSec = 1_630_000_000L
+            val originalDateModifiedSec = 1_630_000_500L
+            var currentTitle = "MONTAGEM TENTA (Slowed)"
+            var currentDateMod = originalDateModifiedSec
+            var writeOpened = false
+            var updateCalled = false
+            val consentIntent = android.app.PendingIntent.getActivity(
+                app,
+                101,
+                android.content.Intent("com.vplayer.PROACTIVE_CONSENT"),
+                android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            var requestedConsentUri: Uri? = null
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> trackId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> "proactive_telegram.mp3"
+                                MediaStore.Audio.Media.RELATIVE_PATH -> "Music/Telegram/"
+                                MediaStore.Audio.Media.TITLE -> currentTitle
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> originalDateAddedSec
+                                MediaStore.Audio.Media.DATE_MODIFIED -> currentDateMod
+                                MediaStore.Audio.Media.DATA -> backingFile.absolutePath
+                                else -> null
+                            }
+                        })
+                    }
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (mode.contains("w")) {
+                        writeOpened = true
+                        currentDateMod = originalDateModifiedSec + 44_444L
+                    }
+                    val flags = when {
+                        mode.contains("w") && mode.contains("t") ->
+                            ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
+                        mode.contains("w") -> ParcelFileDescriptor.MODE_READ_WRITE
+                        else -> ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, flags)
+                }
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    updateCalled = true
+                    values?.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                    values?.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)?.let { currentDateMod = it }
+                    return 1
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
+                hasWritePermissionOverride = { false }
+                writeRequestIntentSenderOverride = { uri ->
+                    requestedConsentUri = uri
+                    consentIntent.intentSender
+                }
+            }
+            val track = sampleMediaTrack(
+                id = trackId,
+                title = "MONTAGEM TENTA (Slowed)",
+                fileName = "proactive_telegram.mp3",
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(
+                folderPath = "Music/Telegram/",
+                contentUri = "content://media/external/audio/media/$trackId",
+                dateAddedSec = originalDateAddedSec,
+                dateModifiedSec = originalDateModifiedSec,
+            )
+
+            // Phase 1: Must proactively request consent BEFORE opening file for write or calling update().
+            val pending = updater.updateTitleAndFileName(
+                track = track,
+                requestedTitle = "MONTAGEM TENTA CLEAN",
+                renameFile = false,
+                writePermissionGranted = false,
+            )
+            assertTrue("Expected proactive Failure(PERMISSION_DENIED), got $pending", pending is AudioFileUpdateResult.Failure)
+            val failure = pending as AudioFileUpdateResult.Failure
+            assertEquals(AudioFileEditFailureKind.PERMISSION_DENIED, failure.kind)
+            assertTrue("Must mark pendingWriteBeforeCommit=true", failure.pendingWriteBeforeCommit)
+            assertFalse("Must NOT write file before RESULT_OK", writeOpened)
+            assertFalse("Must NOT call update() before RESULT_OK", updateCalled)
+            assertEquals(canonicalUri, requestedConsentUri?.toString())
+            assertEquals(canonicalUri, failure.permissionTargetUri)
+            assertEquals(
+                originalDateModifiedSec,
+                failure.pendingMetadataValues?.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED),
+            )
+            assertArrayEquals(originalBytes, backingFile.readBytes())
+
+            // Phase 2: After RESULT_OK, retry with writePermissionGranted = true completes write + update + DATE_MODIFIED restore.
+            val approved = updater.updateTitleAndFileName(
+                track = track.copy(contentUri = failure.permissionTargetUri!!),
+                requestedTitle = "MONTAGEM TENTA CLEAN",
+                renameFile = false,
+                writePermissionGranted = true,
+            )
+            assertTrue("Expected Success after RESULT_OK, got $approved", approved is AudioFileUpdateResult.Success)
+            val ok = approved as AudioFileUpdateResult.Success
+            assertTrue(writeOpened)
+            assertTrue(updateCalled)
+            assertEquals("MONTAGEM TENTA CLEAN", currentTitle)
+            assertEquals(originalDateModifiedSec, currentDateMod)
+            assertEquals(originalDateModifiedSec, ok.newDateModifiedSec)
+            assertEquals(originalLastModifiedMs, backingFile.lastModified())
+            assertArrayEquals(updatedBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `retryPendingMetadataUpdate returning 0 rows on existing row restores backup and preserves artifacts without fake success`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 1000132999L
+            val canonicalUri = "content://media/external_primary/audio/media/$trackId"
+            val originalBytes = "ORIG_ZERO_ROWS".toByteArray()
+            val modifiedBytes = "MODIFIED_ZERO_ROWS".toByteArray()
+            val originalLastModifiedMs = 1_640_000_500_000L
+            val backingFile = File(app.cacheDir, "zero_rows_existing.mp3").apply {
+                writeBytes(modifiedBytes)
+                setLastModified(originalLastModifiedMs + 25_000L)
+                tempFiles.add(this)
+            }
+            val backupFile = File(app.filesDir, "bak_zero_rows.mp3").apply {
+                writeBytes(originalBytes)
+                tempFiles.add(this)
+            }
+            val workingFile = File(app.cacheDir, "work_zero_rows.mp3").apply {
+                writeBytes(modifiedBytes)
+                tempFiles.add(this)
+            }
+            val originalDateModifiedSec = 1_640_000_500L
+            var currentDateMod = originalDateModifiedSec + 999L
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> trackId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> "zero_rows_existing.mp3"
+                                MediaStore.Audio.Media.TITLE -> "Old Unchanged Title"
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> 1_640_000_000L
+                                MediaStore.Audio.Media.DATE_MODIFIED -> currentDateMod
+                                MediaStore.Audio.Media.DATA -> backingFile.absolutePath
+                                else -> null
+                            }
+                        })
+                    }
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val flags = when {
+                        mode.contains("w") && mode.contains("t") ->
+                            ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
+                        mode.contains("w") -> ParcelFileDescriptor.MODE_READ_WRITE
+                        else -> ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, flags)
+                }
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    // Simulate silent 0 rows for TITLE updates, while allowing DATE_MODIFIED-only restore.
+                    if (values != null && !values.containsKey(MediaStore.Audio.Media.TITLE)) {
+                        values.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)?.let { currentDateMod = it }
+                        return 1
+                    }
+                    return 0
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult =
+                    TagEditResult.Success(newTitle)
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val pendingValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.TITLE, "New Title Should Fail")
+                put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
+            }
+
+            val res = updater.retryPendingMetadataUpdate(
+                targetUriString = canonicalUri,
+                pendingValues = pendingValues,
+                originalDateAddedSec = 1_640_000_000L,
+                originalDateModifiedSec = originalDateModifiedSec,
+                expectedTitle = "New Title Should Fail",
+                expectedFileName = "zero_rows_existing.mp3",
+                expectedSizeBytes = modifiedBytes.size.toLong(),
+                backupFilePath = backupFile.absolutePath,
+                workingFilePath = workingFile.absolutePath,
+                beforeLastModifiedMs = originalLastModifiedMs,
+                candidatePaths = listOf(backingFile.absolutePath),
+                fallbackTrackId = trackId,
+            )
+            assertTrue("Expected permanent Failure on 0-row existing row, got $res", res is AudioFileUpdateResult.Failure)
+            val failure = res as AudioFileUpdateResult.Failure
+            assertNull("Must not spin with retry IntentSender", failure.recoverableIntentSender)
+            assertNull("Must clear pendingMetadataValues on permanent failure", failure.pendingMetadataValues)
+            assertArrayEquals("Original bytes must be restored from backup", originalBytes, backingFile.readBytes())
+            assertEquals(originalLastModifiedMs, backingFile.lastModified())
+            assertEquals(originalDateModifiedSec, currentDateMod)
+            assertTrue("Backup file must remain preserved on failure", backupFile.exists())
+            assertTrue("Working file must remain preserved on failure", workingFile.exists())
+        }
+
+    @Test
+    fun `retryPendingMetadataUpdate rebinds trackId via DATA path when row disappeared after re-scan`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val oldId = 1000132555L
+            val newId = 1000132777L
+            val oldCanonicalUri = "content://media/external_primary/audio/media/$oldId"
+            val newCanonicalUri = "content://media/external_primary/audio/media/$newId"
+            val updatedBytes = "REBOUND_AUDIO_CONTENT".toByteArray()
+            val originalLastModifiedMs = 1_650_000_500_000L
+            val backingFile = File(app.cacheDir, "rebind_rescan.mp3").apply {
+                writeBytes(updatedBytes)
+                setLastModified(originalLastModifiedMs + 10_000L)
+                tempFiles.add(this)
+            }
+            val backupFile = File(app.filesDir, "bak_rebind.mp3").apply {
+                writeBytes("ORIG".toByteArray())
+                tempFiles.add(this)
+            }
+            val workingFile = File(app.cacheDir, "work_rebind.mp3").apply {
+                writeBytes(updatedBytes)
+                tempFiles.add(this)
+            }
+            val originalDateModifiedSec = 1_650_000_500L
+            var currentTitle = "Stale Rescanned Title"
+            var currentDateMod = originalDateModifiedSec + 500L
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    val cursor = MatrixCursor(cols)
+                    val isOldRow = uri.toString() == oldCanonicalUri
+                    val isNewRow = uri.toString() == newCanonicalUri
+                    val isDataQuery = selection?.contains(MediaStore.Audio.Media.DATA) == true &&
+                        selectionArgs?.firstOrNull() == backingFile.absolutePath
+                    if (!isOldRow && (isNewRow || isDataQuery)) {
+                        cursor.addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> newId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> "rebind_rescan.mp3"
+                                MediaStore.Audio.Media.TITLE -> currentTitle
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> 1_650_000_000L
+                                MediaStore.Audio.Media.DATE_MODIFIED -> currentDateMod
+                                MediaStore.Audio.Media.DATA -> backingFile.absolutePath
+                                else -> null
+                            }
+                        })
+                    }
+                    return cursor
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (uri.toString() == oldCanonicalUri) throw java.io.FileNotFoundException("Old row gone")
+                    return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    if (uri.toString() != newCanonicalUri) return 0
+                    values?.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                    values?.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)?.let { currentDateMod = it }
+                    return 1
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult =
+                    TagEditResult.Success(newTitle)
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val pendingValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.TITLE, "Rebound Final Title")
+                put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
+            }
+
+            val res = updater.retryPendingMetadataUpdate(
+                targetUriString = oldCanonicalUri,
+                pendingValues = pendingValues,
+                originalDateAddedSec = 1_650_000_000L,
+                originalDateModifiedSec = originalDateModifiedSec,
+                expectedTitle = "Rebound Final Title",
+                expectedFileName = "rebind_rescan.mp3",
+                expectedSizeBytes = updatedBytes.size.toLong(),
+                backupFilePath = backupFile.absolutePath,
+                workingFilePath = workingFile.absolutePath,
+                beforeLastModifiedMs = originalLastModifiedMs,
+                candidatePaths = listOf(backingFile.absolutePath),
+                fallbackTrackId = oldId,
+            )
+            assertTrue("Expected Success after DATA-path rebind, got $res", res is AudioFileUpdateResult.Success)
+            val ok = res as AudioFileUpdateResult.Success
+            assertEquals(newId, ok.newTrackId)
+            assertEquals(newCanonicalUri, ok.newContentUri)
+            assertEquals("Rebound Final Title", currentTitle)
+            assertEquals(originalDateModifiedSec, currentDateMod)
+            assertEquals(originalDateModifiedSec, ok.newDateModifiedSec)
+            assertEquals(originalLastModifiedMs, backingFile.lastModified())
+            assertFalse("Backup must be deleted after verified rebind success", backupFile.exists())
+            assertFalse("Working copy must be deleted after verified rebind success", workingFile.exists())
+        }
+
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {
         val info = ProviderInfo().apply {
             authority = MediaStore.AUTHORITY

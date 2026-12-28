@@ -248,6 +248,7 @@ interface MediaLibraryRepository {
         edgeSoftness: Float? = null,
         donorTrackIds: List<Long> = emptyList(),
         renameFile: Boolean = false,
+        writePermissionGranted: Boolean = false,
     ): AudioFileUpdateResult = AudioFileUpdateResult.Failure(
         kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
         message = "File editing not available",
@@ -1603,6 +1604,7 @@ class LocalMediaLibraryRepository @Inject constructor(
         edgeSoftness: Float?,
         donorTrackIds: List<Long>,
         renameFile: Boolean,
+        writePermissionGranted: Boolean,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val updater = audioFileTitleUpdater
             ?: return@withContext AudioFileUpdateResult.Failure(
@@ -1657,6 +1659,7 @@ class LocalMediaLibraryRepository @Inject constructor(
                 onRollbackAfterPrepare = onRollbackAfterPrepare,
                 coverEdit = coverEdit,
                 renameFile = renameFile,
+                writePermissionGranted = writePermissionGranted,
             )
             if (result is AudioFileUpdateResult.Success) {
                 migratedTrackId = commitFileEditSuccessToRoom(

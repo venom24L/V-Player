@@ -3,8 +3,11 @@ package com.vplayer.core.data.local.mediastore
 import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.provider.MediaStore
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
@@ -44,6 +47,28 @@ object AudioWriteRequestHelper {
     fun toCanonicalAudioUri(uriString: String): String {
         val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return uriString
         return toCanonicalAudioUri(parsed).toString()
+    }
+
+    /**
+     * Returns `true` when this process already holds write URI permission for the canonical
+     * MediaStore URI (or when running on API < 30 / non-MediaStore URIs).
+     */
+    fun hasWritePermission(
+        context: Context,
+        uri: Uri,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.R) return true
+        if (!isMediaStoreUri(uri.toString())) return true
+        val canonicalUri = toCanonicalAudioUri(uri)
+        return runCatching {
+            context.checkUriPermission(
+                canonicalUri,
+                Process.myPid(),
+                Process.myUid(),
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
     }
 
     fun requiresWriteRequest(
