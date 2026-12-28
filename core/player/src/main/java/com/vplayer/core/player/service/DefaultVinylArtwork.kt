@@ -30,6 +30,12 @@ object DefaultVinylArtwork {
         override fun sizeOf(key: String, value: Bitmap): Int = 1
     }
 
+    fun clearCache() {
+        synchronized(bitmapCache) {
+            runCatching { bitmapCache.evictAll() }
+        }
+    }
+
     /**
      * Resolves the current theme accent color without pulling Compose into `:core:player`.
      */

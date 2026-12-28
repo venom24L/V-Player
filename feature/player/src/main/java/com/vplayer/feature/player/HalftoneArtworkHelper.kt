@@ -35,6 +35,10 @@ object HalftoneArtworkHelper {
     private const val HALFTONE_CELL_PX = 7
     private val artworkCache = LruCache<String, CachedArtworkPair>(8)
 
+    fun clearCache() {
+        runCatching { artworkCache.evictAll() }
+    }
+
     @androidx.annotation.VisibleForTesting
     fun cacheArtworkForTest(
         trackId: Long,

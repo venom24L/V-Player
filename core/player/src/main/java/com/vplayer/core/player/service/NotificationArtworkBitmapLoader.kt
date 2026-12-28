@@ -418,13 +418,17 @@ class NotificationArtworkBitmapLoader internal constructor(
         }
     }
 
+    fun clearCache() {
+        runCatching { cache.evictAll() }
+        runCatching { knownMissingArtKeys.evictAll() }
+    }
+
     fun release() {
         cancelActiveRequest()
         cancelPrefetchQueue()
         managedExecutor?.shutdownNow()
         managedPrefetchExecutor?.shutdownNow()
-        cache.evictAll()
-        knownMissingArtKeys.evictAll()
+        clearCache()
     }
 
     companion object {

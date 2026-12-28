@@ -138,6 +138,7 @@ class PlaybackService : MediaSessionService() {
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
     private var autoSaveJob: Job? = null
     private var shuffleJob: Job? = null
+    private var pendingColdStartRestoreJob: Job? = null
 
     private var activeTrackId: Long? = null
     private var activeTrackDurationMs: Long = 0L
@@ -418,6 +419,18 @@ class PlaybackService : MediaSessionService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    override fun onTrimMemory(level: Int) {
+        notificationBitmapLoader?.clearCache()
+        DefaultVinylArtwork.clearCache()
+        super.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        notificationBitmapLoader?.clearCache()
+        DefaultVinylArtwork.clearCache()
+        super.onLowMemory()
+    }
+
     override fun onDestroy() {
         AppErrorLog.info("PlaybackService", "onDestroy: service destroyed (activeTrackId=$activeTrackId)")
         autoTransitionGapCoordinator.clearAll()
@@ -428,6 +441,8 @@ class PlaybackService : MediaSessionService() {
         equalizerManager.release()
         shuffleJob?.cancel()
         shuffleJob = null
+        pendingColdStartRestoreJob?.cancel()
+        pendingColdStartRestoreJob = null
         notificationBitmapLoader?.release()
         notificationBitmapLoader = null
         exoPlayerInstance = null
@@ -971,6 +986,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun handleResumeFromMediaItemEnd(exo: ExoPlayer): Boolean {
+        if (exo.mediaItemCount == 0) {
+            restoreSessionQueueAndRun(action = "play") { restored ->
+                restored.play()
+                publishWidgetSnapshotIfChanged(restored)
+            }
+            return true
+        }
         if (!autoTransitionGapCoordinator.consumeBoundaryOnResume(::publishAutoTransitionGapState)) {
             return false
         }
@@ -1648,42 +1670,164 @@ class PlaybackService : MediaSessionService() {
             return
         }
 
-        // Cold start after app kill or device reboot: restore queue & last track off the Main thread.
-        serviceScope.launch {
-            val snapshot = widgetPlaybackStore.getSnapshot()
-            val dbQueue = withContext(ioDispatcher) {
-                runCatching { mediaLibraryRepository.observeAudioTracks().first() }
-                    .getOrDefault(emptyList())
-            }
-            val savedPosMs = snapshot.trackId?.let { id ->
-                withContext(ioDispatcher) {
-                    runCatching { mediaLibraryRepository.getLastPlayedPosition(id) }.getOrDefault(0L)
+        // Cold start after LOW_MEMORY_KILL or device reboot: restore saved queue & position first, then run action.
+        restoreSessionQueueAndRun(
+            action = action,
+            stopIfEmpty = true,
+        ) { restoredPlayer ->
+            when (action) {
+                WidgetColdStartResolver.ACTION_PLAY_PAUSE -> {
+                    restoredPlayer.play()
                 }
-            } ?: 0L
 
-            val plan = WidgetColdStartResolver.resolvePlan(
-                action = action,
-                snapshot = snapshot,
-                dbQueue = dbQueue,
-                savedPositionForCurrentMs = savedPosMs,
-            )
+                WidgetColdStartResolver.ACTION_NEXT -> {
+                    executeOrderAwareSkipNext(
+                        player = restoredPlayer,
+                        overrideRepeatMode = RepeatModeState.ALL,
+                        ensurePlay = true,
+                        allowRestore = false,
+                    )
+                }
 
-            if (plan == null) {
-                // Prevent Android 14/15 ForegroundServiceDidNotStartInTimeException when DB is empty.
-                ensureIdleForegroundNotificationAndStop()
+                WidgetColdStartResolver.ACTION_PREVIOUS -> {
+                    executeOrderAwareSkipPrevious(
+                        player = restoredPlayer,
+                        overrideRepeatMode = RepeatModeState.ALL,
+                        forcePreviousTrack = true,
+                        ensurePlay = true,
+                        allowRestore = false,
+                    )
+                }
+
+                WidgetColdStartResolver.ACTION_SEEK_BACK -> {
+                    restoredPlayer.seekBack()
+                    lastKnownPositionMs = restoredPlayer.currentPosition.coerceAtLeast(0L)
+                }
+
+                WidgetColdStartResolver.ACTION_SEEK_FORWARD -> {
+                    restoredPlayer.seekForward()
+                    lastKnownPositionMs = restoredPlayer.currentPosition.coerceAtLeast(0L)
+                }
+            }
+            publishWidgetSnapshotIfChanged(restoredPlayer)
+        }
+    }
+
+    private suspend fun loadSavedQueueAndPositionForRestore(): Triple<List<MediaItem>, Int, Long>? =
+        withContext(ioDispatcher) {
+            if (this@PlaybackService::playbackSessionStore.isInitialized) {
+                val snapshot = runCatching { playbackSessionStore.getSnapshot() }.getOrNull()
+                if (snapshot != null && snapshot.hasRestorableTrack) {
+                    val fallback = snapshot.toFallbackMediaTrack()
+                    if (fallback != null) {
+                        val idsToLoad = if (snapshot.queueTrackIds.isNotEmpty()) {
+                            if (fallback.id in snapshot.queueTrackIds) snapshot.queueTrackIds
+                            else listOf(fallback.id) + snapshot.queueTrackIds
+                        } else {
+                            listOf(fallback.id)
+                        }
+                        val dbTracks = if (this@PlaybackService::mediaLibraryRepository.isInitialized) {
+                            runCatching { mediaLibraryRepository.getTracksByIds(idsToLoad) }
+                                .getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                        val queueTracks = if (dbTracks.isNotEmpty()) {
+                            if (dbTracks.any { it.id == fallback.id }) dbTracks else listOf(fallback) + dbTracks
+                        } else {
+                            listOf(fallback)
+                        }
+                        val startIndex = queueTracks.indexOfFirst { it.id == fallback.id }.coerceAtLeast(0)
+                        val startPosMs = snapshot.resolveRestoredPositionMs()
+                        return@withContext Triple(
+                            queueTracks.map { it.toServiceMediaItem() },
+                            startIndex,
+                            startPosMs,
+                        )
+                    }
+                }
+            }
+
+            if (this@PlaybackService::widgetPlaybackStore.isInitialized &&
+                this@PlaybackService::mediaLibraryRepository.isInitialized
+            ) {
+                val snapshot = runCatching { widgetPlaybackStore.getSnapshot() }.getOrNull()
+                if (snapshot != null) {
+                    val dbQueue = runCatching { mediaLibraryRepository.observeAudioTracks().first() }
+                        .getOrDefault(emptyList())
+                    val savedPosMs = snapshot.trackId?.let { id ->
+                        runCatching { mediaLibraryRepository.getLastPlayedPosition(id) }.getOrDefault(0L)
+                    } ?: 0L
+                    // Always resolve at the saved track & position first so afterRestore executes the command once.
+                    val plan = WidgetColdStartResolver.resolvePlan(
+                        action = WidgetColdStartResolver.ACTION_PLAY_PAUSE,
+                        snapshot = snapshot,
+                        dbQueue = dbQueue,
+                        savedPositionForCurrentMs = savedPosMs,
+                    )
+                    if (plan != null) {
+                        return@withContext Triple(
+                            plan.queue.map { it.toServiceMediaItem() },
+                            plan.targetIndex,
+                            plan.startPositionMs,
+                        )
+                    }
+                }
+            }
+
+            null
+        }
+
+    private fun restoreSessionQueueAndRun(
+        action: String,
+        stopIfEmpty: Boolean = false,
+        onComplete: ((Boolean) -> Unit)? = null,
+        afterRestore: (Player) -> Unit,
+    ) {
+        pendingColdStartRestoreJob?.cancel()
+        pendingColdStartRestoreJob = serviceScope.launch {
+            val restored = loadSavedQueueAndPositionForRestore()
+            if (restored == null) {
+                AppErrorLog.warn(
+                    tag = "PlaybackService.coldRestore",
+                    message = "No saved queue/track available to restore before $action",
+                )
+                if (stopIfEmpty) {
+                    // Prevent Android 14/15 ForegroundServiceDidNotStartInTimeException when DB is empty.
+                    ensureIdleForegroundNotificationAndStop()
+                }
+                onComplete?.invoke(false)
                 return@launch
             }
 
-            val currentPlayer = mediaSession?.player ?: return@launch
-            currentPlayer.setMediaItems(
-                plan.queue.map { it.toServiceMediaItem() },
-                plan.targetIndex,
-                plan.startPositionMs,
-            )
-            currentPlayer.prepare()
-            currentPlayer.play()
-            syncActiveTrackMetadata(currentPlayer)
-            publishWidgetSnapshotIfChanged(currentPlayer)
+            val (items, startIndex, startPosMs) = restored
+            val activePlayer = mediaSession?.player ?: exoPlayerInstance ?: run {
+                onComplete?.invoke(false)
+                return@launch
+            }
+
+            if (activePlayer.mediaItemCount == 0) {
+                isMutatingQueueInPlace = true
+                try {
+                    originalQueueMediaItems = ArrayList(items)
+                    activePlayer.setMediaItems(items, startIndex, startPosMs)
+                    activePlayer.prepare()
+                    lastQueueSignature = snapshotMediaIds(activePlayer)
+                    lastKnownPositionMs = startPosMs
+                    syncActiveTrackMetadata(activePlayer)
+                    publishShuffleStateToSession(appShuffleEnabled)
+                    publishWidgetSnapshotIfChanged(activePlayer)
+                } finally {
+                    isMutatingQueueInPlace = false
+                }
+                AppErrorLog.info(
+                    tag = "PlaybackService.coldRestore",
+                    message = "Restored ${items.size} items at index=$startIndex posMs=$startPosMs before $action",
+                )
+            }
+
+            afterRestore(activePlayer)
+            onComplete?.invoke(true)
         }
     }
 
@@ -1887,7 +2031,16 @@ class PlaybackService : MediaSessionService() {
             return when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                     if (player.mediaItemCount == 0) {
-                        handleWidgetCommand(WidgetColdStartResolver.ACTION_PREVIOUS)
+                        restoreSessionQueueAndRun(action = "KEYCODE_MEDIA_PREVIOUS") { restored ->
+                            executeOrderAwareSkipPrevious(
+                                player = restored,
+                                overrideRepeatMode = RepeatModeState.ALL,
+                                forcePreviousTrack = true,
+                                ensurePlay = true,
+                                allowRestore = false,
+                            )
+                            publishWidgetSnapshotIfChanged(restored)
+                        }
                     } else {
                         executeOrderAwareSkipPrevious(
                             player = player,
@@ -1901,7 +2054,15 @@ class PlaybackService : MediaSessionService() {
 
                 KeyEvent.KEYCODE_MEDIA_NEXT -> {
                     if (player.mediaItemCount == 0) {
-                        handleWidgetCommand(WidgetColdStartResolver.ACTION_NEXT)
+                        restoreSessionQueueAndRun(action = "KEYCODE_MEDIA_NEXT") { restored ->
+                            executeOrderAwareSkipNext(
+                                player = restored,
+                                overrideRepeatMode = RepeatModeState.ALL,
+                                ensurePlay = true,
+                                allowRestore = false,
+                            )
+                            publishWidgetSnapshotIfChanged(restored)
+                        }
                     } else {
                         executeOrderAwareSkipNext(
                             player = player,
@@ -1916,7 +2077,10 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_HEADSETHOOK,
                 -> {
                     if (player.mediaItemCount == 0) {
-                        handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
+                        restoreSessionQueueAndRun(action = "KEYCODE_MEDIA_PLAY_PAUSE") { restored ->
+                            restored.play()
+                            publishWidgetSnapshotIfChanged(restored)
+                        }
                     } else if (player.isPlaying || autoTransitionGapCoordinator.isGapPending) {
                         cancelAutoTransitionGap(clearBoundary = false)
                         player.pause()
@@ -1934,7 +2098,10 @@ class PlaybackService : MediaSessionService() {
 
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
                     if (player.mediaItemCount == 0) {
-                        handleWidgetCommand(WidgetColdStartResolver.ACTION_PLAY_PAUSE)
+                        restoreSessionQueueAndRun(action = "KEYCODE_MEDIA_PLAY") { restored ->
+                            restored.play()
+                            publishWidgetSnapshotIfChanged(restored)
+                        }
                     } else {
                         if (player.playbackState == Player.STATE_ENDED) {
                             player.seekTo(0L)
@@ -2102,36 +2269,93 @@ class PlaybackService : MediaSessionService() {
             return try {
                 when (customCommand.customAction) {
                     COMMAND_SKIP_NEXT -> {
-                        executeOrderAwareSkipNext(
-                            player = player,
-                            overrideRepeatMode = RepeatModeState.ALL,
-                            ensurePlay = true,
-                        )
-                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        if (player.mediaItemCount == 0) {
+                            val future = SettableFuture.create<SessionResult>()
+                            executeOrderAwareSkipNext(
+                                player = player,
+                                overrideRepeatMode = RepeatModeState.ALL,
+                                ensurePlay = true,
+                                onRestoreComplete = {
+                                    future.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                                },
+                            )
+                            future
+                        } else {
+                            executeOrderAwareSkipNext(
+                                player = player,
+                                overrideRepeatMode = RepeatModeState.ALL,
+                                ensurePlay = true,
+                            )
+                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
                     }
 
                     COMMAND_SKIP_PREVIOUS -> {
-                        executeOrderAwareSkipPrevious(
-                            player = player,
-                            overrideRepeatMode = RepeatModeState.ALL,
-                            forcePreviousTrack = true,
-                            ensurePlay = true,
-                        )
-                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        if (player.mediaItemCount == 0) {
+                            val future = SettableFuture.create<SessionResult>()
+                            executeOrderAwareSkipPrevious(
+                                player = player,
+                                overrideRepeatMode = RepeatModeState.ALL,
+                                forcePreviousTrack = true,
+                                ensurePlay = true,
+                                onRestoreComplete = {
+                                    future.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                                },
+                            )
+                            future
+                        } else {
+                            executeOrderAwareSkipPrevious(
+                                player = player,
+                                overrideRepeatMode = RepeatModeState.ALL,
+                                forcePreviousTrack = true,
+                                ensurePlay = true,
+                            )
+                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
                     }
 
                     COMMAND_SEEK_BACK -> {
-                        player.seekBack()
-                        lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
-                        persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
-                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        if (player.mediaItemCount == 0) {
+                            val future = SettableFuture.create<SessionResult>()
+                            restoreSessionQueueAndRun(
+                                action = COMMAND_SEEK_BACK,
+                                onComplete = {
+                                    future.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                                },
+                            ) { restored ->
+                                restored.seekBack()
+                                lastKnownPositionMs = restored.currentPosition.coerceAtLeast(0L)
+                                persistSessionAsync(restored, overridePosMs = lastKnownPositionMs)
+                            }
+                            future
+                        } else {
+                            player.seekBack()
+                            lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                            persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
+                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
                     }
 
                     COMMAND_SEEK_FORWARD -> {
-                        player.seekForward()
-                        lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
-                        persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
-                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        if (player.mediaItemCount == 0) {
+                            val future = SettableFuture.create<SessionResult>()
+                            restoreSessionQueueAndRun(
+                                action = COMMAND_SEEK_FORWARD,
+                                onComplete = {
+                                    future.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                                },
+                            ) { restored ->
+                                restored.seekForward()
+                                lastKnownPositionMs = restored.currentPosition.coerceAtLeast(0L)
+                                persistSessionAsync(restored, overridePosMs = lastKnownPositionMs)
+                            }
+                            future
+                        } else {
+                            player.seekForward()
+                            lastKnownPositionMs = player.currentPosition.coerceAtLeast(0L)
+                            persistSessionAsync(player, overridePosMs = lastKnownPositionMs)
+                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
                     }
 
                     COMMAND_SET_REPEAT_COUNT -> {
@@ -2844,11 +3068,33 @@ class PlaybackService : MediaSessionService() {
         player: Player,
         overrideRepeatMode: RepeatModeState? = null,
         ensurePlay: Boolean = true,
+        allowRestore: Boolean = true,
+        onRestoreComplete: ((Boolean) -> Unit)? = null,
     ) {
         cancelAutoTransitionGap(clearBoundary = true)
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
-            AppErrorLog.warn("PlaybackService.skipNext", "Ignored: ExoPlayer mediaItemCount == 0")
+            if (allowRestore) {
+                AppErrorLog.info(
+                    tag = "PlaybackService.skipNext",
+                    message = "ExoPlayer mediaItemCount == 0; restoring saved queue/position before skipping next",
+                )
+                restoreSessionQueueAndRun(
+                    action = "skipNext",
+                    onComplete = onRestoreComplete,
+                ) { restored ->
+                    executeOrderAwareSkipNext(
+                        player = restored,
+                        overrideRepeatMode = overrideRepeatMode,
+                        ensurePlay = ensurePlay,
+                        allowRestore = false,
+                    )
+                    publishWidgetSnapshotIfChanged(restored)
+                }
+            } else {
+                AppErrorLog.warn("PlaybackService.skipNext", "Ignored: ExoPlayer mediaItemCount == 0 after restore")
+                onRestoreComplete?.invoke(false)
+            }
             return
         }
         val result = PlaybackSkipExecutor.executeSkipNext(
@@ -2867,6 +3113,7 @@ class PlaybackService : MediaSessionService() {
                 message = "Advancing from index=${result.fromIndex} to index=${result.action.index} (count=$queueSize, appShuffle=$appShuffleEnabled, exoShuffle=${player.shuffleModeEnabled}, ensurePlay=$ensurePlay, didPrepare=${result.didPrepare}, didPlay=${result.didPlay}, playWhenReady=${player.playWhenReady})",
             )
         }
+        onRestoreComplete?.invoke(true)
     }
 
     private fun executeOrderAwareSkipPrevious(
@@ -2874,11 +3121,34 @@ class PlaybackService : MediaSessionService() {
         overrideRepeatMode: RepeatModeState? = null,
         forcePreviousTrack: Boolean = true,
         ensurePlay: Boolean = true,
+        allowRestore: Boolean = true,
+        onRestoreComplete: ((Boolean) -> Unit)? = null,
     ) {
         cancelAutoTransitionGap(clearBoundary = true)
         val queueSize = player.mediaItemCount
         if (queueSize == 0) {
-            AppErrorLog.warn("PlaybackService.skipPrevious", "Ignored: ExoPlayer mediaItemCount == 0")
+            if (allowRestore) {
+                AppErrorLog.info(
+                    tag = "PlaybackService.skipPrevious",
+                    message = "ExoPlayer mediaItemCount == 0; restoring saved queue/position before skipping previous",
+                )
+                restoreSessionQueueAndRun(
+                    action = "skipPrevious",
+                    onComplete = onRestoreComplete,
+                ) { restored ->
+                    executeOrderAwareSkipPrevious(
+                        player = restored,
+                        overrideRepeatMode = overrideRepeatMode,
+                        forcePreviousTrack = forcePreviousTrack,
+                        ensurePlay = ensurePlay,
+                        allowRestore = false,
+                    )
+                    publishWidgetSnapshotIfChanged(restored)
+                }
+            } else {
+                AppErrorLog.warn("PlaybackService.skipPrevious", "Ignored: ExoPlayer mediaItemCount == 0 after restore")
+                onRestoreComplete?.invoke(false)
+            }
             return
         }
         val result = PlaybackSkipExecutor.executeSkipPrevious(
@@ -2905,8 +3175,12 @@ class PlaybackService : MediaSessionService() {
                     message = "Restarting current track index=${result.fromIndex} (posMs=${player.currentPosition}, ensurePlay=$ensurePlay, didPlay=${result.didPlay})",
                 )
             }
-            else -> return
+            else -> {
+                onRestoreComplete?.invoke(true)
+                return
+            }
         }
+        onRestoreComplete?.invoke(true)
     }
 
     private fun Player.toSkipAdapter(): SkipPlayerAdapter = object : SkipPlayerAdapter {

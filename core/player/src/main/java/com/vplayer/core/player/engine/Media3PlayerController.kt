@@ -396,10 +396,16 @@ class Media3PlayerController private constructor(
             return
         }
 
+        val needsShufflePrefWait = localTrack.mediaType == MediaType.AUDIO &&
+            source.isManualLibrarySelection() &&
+            !userToggledShuffleBeforeRestore &&
+            !savedShufflePreferenceLoaded &&
+            mediaController?.sessionExtras?.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) != true
+
         if (repo != null) {
             val needsRepoRemap = repo.resolveCurrentTrackId(localTrack.id) != localTrack.id ||
                 localQueue.any { repo.resolveCurrentTrackId(it.id) != it.id }
-            if (source.isManualResumeEligible || needsRepoRemap) {
+            if (source.isManualResumeEligible || needsRepoRemap || needsShufflePrefWait) {
                 controllerScope.launch {
                     val freshTrack = withContext(ioDispatcher) {
                         runCatching { repo.resolveLatestTrack(localTrack) }.getOrDefault(localTrack)
@@ -413,6 +419,18 @@ class Media3PlayerController private constructor(
                         }
                     } else {
                         null
+                    }
+                    if (needsShufflePrefWait) {
+                        val savedShuffle = runCatching {
+                            appPreferencesStore.preferencesFlow.first().isShuffleEnabled
+                        }.getOrDefault(false)
+                        savedShuffleValue = savedShuffle
+                        savedShufflePreferenceLoaded = true
+                        if (!userToggledShuffleBeforeRestore &&
+                            mediaController?.sessionExtras?.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) != true
+                        ) {
+                            _uiState.update { it.copy(isShuffleEnabled = savedShuffle) }
+                        }
                     }
                     if (requestSeq != pendingPlayRequestSeq) return@launch
                     if (freshTrack.id != track.id) {
@@ -440,6 +458,29 @@ class Media3PlayerController private constructor(
                 }
                 return
             }
+        } else if (needsShufflePrefWait) {
+            controllerScope.launch {
+                val savedShuffle = runCatching {
+                    appPreferencesStore.preferencesFlow.first().isShuffleEnabled
+                }.getOrDefault(false)
+                savedShuffleValue = savedShuffle
+                savedShufflePreferenceLoaded = true
+                if (!userToggledShuffleBeforeRestore &&
+                    mediaController?.sessionExtras?.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) != true
+                ) {
+                    _uiState.update { it.copy(isShuffleEnabled = savedShuffle) }
+                }
+                if (requestSeq != pendingPlayRequestSeq) return@launch
+                val startIndex = localQueue.indexOfFirst { it.id == localTrack.id }.coerceAtLeast(0)
+                dispatchPlayTrack(
+                    track = localTrack,
+                    effectiveQueue = localQueue,
+                    startIndex = startIndex,
+                    source = source,
+                    startPositionMs = 0L,
+                )
+            }
+            return
         }
 
         val startIndex = localQueue.indexOfFirst { it.id == localTrack.id }.coerceAtLeast(0)
@@ -452,6 +493,12 @@ class Media3PlayerController private constructor(
         )
     }
 
+    private fun PlaybackSource.isManualLibrarySelection(): Boolean =
+        this == PlaybackSource.LIBRARY ||
+            this == PlaybackSource.SEARCH ||
+            this == PlaybackSource.PLAYLIST ||
+            this == PlaybackSource.UNKNOWN
+
     private fun dispatchPlayTrack(
         track: MediaTrack,
         effectiveQueue: List<MediaTrack>,
@@ -461,6 +508,7 @@ class Media3PlayerController private constructor(
     ) {
         val resumeStartPositionMs = startPositionMs.coerceAtLeast(0L)
         val isDifferentTrack = _uiState.value.currentTrack?.id != track.id
+        val isShuffleOn = _uiState.value.isShuffleEnabled
         if (track.mediaType == MediaType.AUDIO &&
             source != PlaybackSource.SHUFFLE &&
             source != PlaybackSource.RESTORE &&
@@ -469,10 +517,45 @@ class Media3PlayerController private constructor(
             originalQueueSnapshot = ArrayList(effectiveQueue)
             excludedLongTracksById.clear()
         }
+
+        val shouldShuffleRemaining = track.mediaType == MediaType.AUDIO &&
+            isShuffleOn &&
+            source.isManualLibrarySelection()
+
+        val queueToPlay: List<MediaTrack>
+        val startIndexToPlay: Int
+        if (shouldShuffleRemaining) {
+            val remaining = ArrayList<MediaTrack>(effectiveQueue.size)
+            for (i in effectiveQueue.indices) {
+                if (i != startIndex) remaining.add(effectiveQueue[i])
+            }
+            val includeLong = includeLongTracksInShuffle
+            val shuffledUpcoming = UniformShuffle.weightedShuffleTracks(
+                tracks = remaining,
+                includeLongTracks = includeLong,
+                avoidLeadingArtist = track.artist,
+                fallbackToAllIfEmpty = false,
+            )
+            updateExcludedLongTracks(
+                candidatePool = remaining,
+                included = shuffledUpcoming,
+                includeLong = includeLong,
+            )
+            UniformShuffle.logShuffleResult(action = "manualSelectShuffle", tracks = shuffledUpcoming)
+            queueToPlay = ArrayList<MediaTrack>(1 + shuffledUpcoming.size).apply {
+                add(track)
+                addAll(shuffledUpcoming)
+            }
+            startIndexToPlay = 0
+        } else {
+            queueToPlay = effectiveQueue
+            startIndexToPlay = startIndex
+        }
+
         _uiState.update {
             it.copy(
                 currentTrack = track,
-                queue = effectiveQueue,
+                queue = queueToPlay,
                 shuffleOrder = emptyList(),
                 positionMs = resumeStartPositionMs,
                 durationMs = track.durationMs,
@@ -488,20 +571,20 @@ class Media3PlayerController private constructor(
 
         AppErrorLog.info(
             tag = "MediaController.playTrack",
-            message = "Selected trackId=${track.id} startIndex=$startIndex queueSize=${effectiveQueue.size} resumeMs=$resumeStartPositionMs uri=${track.contentUri}",
+            message = "Selected trackId=${track.id} startIndex=$startIndexToPlay queueSize=${queueToPlay.size} resumeMs=$resumeStartPositionMs shuffleOn=$isShuffleOn reshuffledRemaining=$shouldShuffleRemaining source=$source uri=${track.contentUri}",
         )
         controllerScope.launch {
             runCatching {
                 playbackSessionStore.saveSession(
                     track = track,
                     positionMs = resumeStartPositionMs,
-                    queue = effectiveQueue,
+                    queue = queueToPlay,
                     shuffleOrder = emptyList(),
                 )
             }
         }
 
-        withControllerOnMain("playTrack(id=${track.id}, idx=$startIndex, size=${effectiveQueue.size})") { controller ->
+        withControllerOnMain("playTrack(id=${track.id}, idx=$startIndexToPlay, size=${queueToPlay.size})") { controller ->
             // Single source of truth: manual linear queue order, never ExoPlayer's ShuffleOrder.
             if (controller.shuffleModeEnabled) {
                 controller.shuffleModeEnabled = false
@@ -515,12 +598,12 @@ class Media3PlayerController private constructor(
             }
             try {
                 sendRegisterPlaybackSource(controller, track.id, source)
-                val items = effectiveQueue.map { it.toMediaItem() }
+                val items = queueToPlay.map { it.toMediaItem() }
                 AppErrorLog.info(
                     tag = "MediaController.playTrack",
-                    message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndex, posMs=$resumeStartPositionMs, source=$source) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
+                    message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndexToPlay, posMs=$resumeStartPositionMs, source=$source) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
                 )
-                controller.setMediaItems(items, startIndex, resumeStartPositionMs)
+                controller.setMediaItems(items, startIndexToPlay, resumeStartPositionMs)
                 controller.prepare()
                 controller.play()
                 AppErrorLog.info(
@@ -530,15 +613,15 @@ class Media3PlayerController private constructor(
             } catch (t: Throwable) {
                 AppErrorLog.record(
                     tag = "MediaController.playTrack",
-                    message = "setMediaItems failed for queueSize=${effectiveQueue.size} startIndex=$startIndex; retrying windowed queue",
+                    message = "setMediaItems failed for queueSize=${queueToPlay.size} startIndex=$startIndexToPlay; retrying windowed queue",
                     throwable = t,
                 )
                 // Guard against TransactionTooLargeException on very large libraries over Binder.
                 val halfWindow = FALLBACK_QUEUE_WINDOW_SIZE / 2
-                val from = (startIndex - halfWindow).coerceAtLeast(0)
-                val to = (from + FALLBACK_QUEUE_WINDOW_SIZE).coerceAtMost(effectiveQueue.size)
-                val windowed = effectiveQueue.subList(from, to)
-                val adjustedStart = (startIndex - from).coerceIn(0, windowed.lastIndex)
+                val from = (startIndexToPlay - halfWindow).coerceAtLeast(0)
+                val to = (from + FALLBACK_QUEUE_WINDOW_SIZE).coerceAtMost(queueToPlay.size)
+                val windowed = queueToPlay.subList(from, to)
+                val adjustedStart = (startIndexToPlay - from).coerceIn(0, windowed.lastIndex)
                 _uiState.update { it.copy(queue = windowed) }
                 sendRegisterPlaybackSource(controller, track.id, source)
                 controller.setMediaItems(
@@ -576,24 +659,28 @@ class Media3PlayerController private constructor(
                         if (controller.mediaItemCount == 0) {
                             val fallbackTrack = _uiState.value.currentTrack
                             val fallbackQueue = _uiState.value.queue
-                            if (fallbackTrack != null) {
-                                val effectiveQueue = if (fallbackQueue.isEmpty()) listOf(fallbackTrack) else fallbackQueue
-                                val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                            if (fallbackTrack != null && fallbackQueue.size > 1) {
+                                val startIdx = fallbackQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
                                 AppErrorLog.info(
                                     tag = "MediaController.togglePlayPause",
-                                    message = "Restoring ${effectiveQueue.size} items from IDLE state at startIdx=$startIdx posMs=${_uiState.value.positionMs}",
+                                    message = "Restoring ${fallbackQueue.size} items from IDLE state at startIdx=$startIdx posMs=${_uiState.value.positionMs}",
                                 )
                                 restoreControllerQueueAndSeek(
                                     controller = controller,
-                                    queue = effectiveQueue,
+                                    queue = fallbackQueue,
                                     startIndex = startIdx,
                                     startPositionMs = _uiState.value.positionMs.coerceAtLeast(0L),
                                 )
+                                controller.prepare()
                             } else {
-                                AppErrorLog.warn("MediaController.togglePlayPause", "Ignored: STATE_IDLE with empty queue")
+                                AppErrorLog.info(
+                                    tag = "MediaController.togglePlayPause",
+                                    message = "Empty queue on controller (uiQueue=${fallbackQueue.size}); delegating play() to PlaybackService to restore saved session",
+                                )
                             }
+                        } else {
+                            controller.prepare()
                         }
-                        controller.prepare()
                         controller.play()
                     }
                     Player.STATE_ENDED -> {
@@ -700,19 +787,22 @@ class Media3PlayerController private constructor(
         withControllerOnMain("skipToNext") { controller ->
             if (controller.mediaItemCount == 0) {
                 val fallbackTrack = _uiState.value.currentTrack
-                if (fallbackTrack == null) {
-                    AppErrorLog.warn("MediaController.skipToNext", "Ignored: mediaItemCount == 0")
-                    return@withControllerOnMain
+                val fallbackQueue = _uiState.value.queue
+                if (fallbackTrack != null && fallbackQueue.size > 1) {
+                    val startIdx = fallbackQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                    restoreControllerQueueAndSeek(
+                        controller = controller,
+                        queue = fallbackQueue,
+                        startIndex = startIdx,
+                        startPositionMs = 0L,
+                    )
+                    controller.prepare()
+                } else {
+                    AppErrorLog.info(
+                        tag = "MediaController.skipToNext",
+                        message = "Empty queue on controller (uiQueue=${fallbackQueue.size}); delegating COMMAND_SKIP_NEXT to PlaybackService to restore saved session",
+                    )
                 }
-                val effectiveQueue = _uiState.value.queue.ifEmpty { listOf(fallbackTrack) }
-                val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
-                restoreControllerQueueAndSeek(
-                    controller = controller,
-                    queue = effectiveQueue,
-                    startIndex = startIdx,
-                    startPositionMs = 0L,
-                )
-                controller.prepare()
             }
             val command = SessionCommand(PlaybackService.COMMAND_SKIP_NEXT, Bundle.EMPTY)
             if (controller.isSessionCommandAvailable(command)) {
@@ -770,19 +860,22 @@ class Media3PlayerController private constructor(
         withControllerOnMain("skipToPrevious") { controller ->
             if (controller.mediaItemCount == 0) {
                 val fallbackTrack = _uiState.value.currentTrack
-                if (fallbackTrack == null) {
-                    AppErrorLog.warn("MediaController.skipToPrevious", "Ignored: mediaItemCount == 0")
-                    return@withControllerOnMain
+                val fallbackQueue = _uiState.value.queue
+                if (fallbackTrack != null && fallbackQueue.size > 1) {
+                    val startIdx = fallbackQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
+                    restoreControllerQueueAndSeek(
+                        controller = controller,
+                        queue = fallbackQueue,
+                        startIndex = startIdx,
+                        startPositionMs = 0L,
+                    )
+                    controller.prepare()
+                } else {
+                    AppErrorLog.info(
+                        tag = "MediaController.skipToPrevious",
+                        message = "Empty queue on controller (uiQueue=${fallbackQueue.size}); delegating COMMAND_SKIP_PREVIOUS to PlaybackService to restore saved session",
+                    )
                 }
-                val effectiveQueue = _uiState.value.queue.ifEmpty { listOf(fallbackTrack) }
-                val startIdx = effectiveQueue.indexOfFirst { it.id == fallbackTrack.id }.coerceAtLeast(0)
-                restoreControllerQueueAndSeek(
-                    controller = controller,
-                    queue = effectiveQueue,
-                    startIndex = startIdx,
-                    startPositionMs = 0L,
-                )
-                controller.prepare()
             }
             val command = SessionCommand(PlaybackService.COMMAND_SKIP_PREVIOUS, Bundle.EMPTY)
             if (controller.isSessionCommandAvailable(command)) {

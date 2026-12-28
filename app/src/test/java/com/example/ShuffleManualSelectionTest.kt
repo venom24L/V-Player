@@ -1,0 +1,291 @@
+package com.example
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Looper
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.test.core.app.ApplicationProvider
+import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.model.PlaybackSource
+import com.vplayer.core.player.engine.AppPreferencesStore
+import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
+import com.vplayer.core.player.engine.Media3PlayerController
+import com.vplayer.core.player.service.PlaybackService
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ShuffleManualSelectionTest {
+
+    private fun createSilentWavFile(dir: File, name: String): File {
+        val sampleRate = 8000
+        val numSamples = 800
+        val dataSize = numSamples * 2
+        val buffer = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(36 + dataSize)
+        buffer.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buffer.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(16)
+        buffer.putShort(1)
+        buffer.putShort(1)
+        buffer.putInt(sampleRate)
+        buffer.putInt(sampleRate * 2)
+        buffer.putShort(2)
+        buffer.putShort(16)
+        buffer.put("data".toByteArray(Charsets.US_ASCII))
+        buffer.putInt(dataSize)
+        return File(dir, name).apply { writeBytes(buffer.array()) }
+    }
+
+    private fun sampleTracks(app: Application, count: Int = 20): List<MediaTrack> {
+        val wavDir = File(app.cacheDir, "manual_shuffle_wavs").apply { mkdirs() }
+        val sharedWav = createSilentWavFile(wavDir, "silent.wav")
+        val uriString = Uri.fromFile(sharedWav).toString()
+        return (1..count).map { idx ->
+            MediaTrack(
+                id = 1000L + idx,
+                title = "Song $idx",
+                artist = "Artist $idx",
+                album = "Album ${(idx % 4) + 1}",
+                folderName = "Music",
+                folderPath = "/Music",
+                durationMs = 180_000L,
+                sizeBytes = sharedWav.length(),
+                mimeType = "audio/wav",
+                dateAddedSec = 100L + idx,
+                contentUri = uriString,
+                albumArtUri = null,
+            )
+        }
+    }
+
+    private fun mediaIds(session: MediaSession): List<Long> =
+        (0 until session.player.mediaItemCount).map { session.player.getMediaItemAt(it).mediaId.toLong() }
+
+    private fun waitUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && !predicate()) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(15L)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun createBoundSession(
+        app: Application,
+        effectsStore: AudioEffectsPreferencesStore,
+        prefsStore: AppPreferencesStore,
+    ): Triple<org.robolectric.android.controller.ServiceController<PlaybackService>, PlaybackService, Media3PlayerController> {
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val binder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(binder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            binder!!,
+        )
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+        )
+        return Triple(serviceController, service, controller)
+    }
+
+    @Test
+    fun `manual selection from library search and playlist with shuffle ON plays selected and reshuffles rest`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(true)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+
+        val (serviceController, service, controller) = createBoundSession(app, effectsStore, prefsStore)
+        try {
+            val tracks = sampleTracks(app, 20)
+            val allIds = tracks.map { it.id }
+
+            // Wait for saved shuffle=true to load into controller UI state.
+            waitUntil { controller.uiState.value.isShuffleEnabled }
+
+            val sources = listOf(
+                PlaybackSource.LIBRARY to 5,
+                PlaybackSource.SEARCH to 10,
+                PlaybackSource.PLAYLIST to 14,
+            )
+            var previousUpcoming: List<Long>? = null
+            for ((source, pickIndex) in sources) {
+                val chosen = tracks[pickIndex]
+                val naturalRemaining = tracks.filterIndexed { i, _ -> i != pickIndex }.map { it.id }
+                controller.playTrack(chosen, tracks, source = source)
+                waitUntil {
+                    val s = service.sessions.firstOrNull()
+                    s != null &&
+                        s.player.mediaItemCount == tracks.size &&
+                        s.player.currentMediaItem?.mediaId?.toLong() == chosen.id &&
+                        controller.uiState.value.queue.size == tracks.size
+                }
+                val session = service.sessions.first()
+                val actualOrder = mediaIds(session)
+                val uiOrder = controller.uiState.value.queue.map { it.id }
+                val actualUpcoming = actualOrder.drop(1)
+
+                assertEquals("source=$source chosen must play at index 0", 0, session.player.currentMediaItemIndex)
+                assertEquals("source=$source chosen track ID", chosen.id, actualOrder.first())
+                assertEquals("source=$source queue must be a full permutation", allIds.toSet(), actualOrder.toSet())
+                assertEquals("source=$source UI queue must match ExoPlayer queue", actualOrder, uiOrder)
+                assertNotEquals("source=$source remaining tracks must be shuffled, not natural order", naturalRemaining, actualUpcoming)
+                if (previousUpcoming != null) {
+                    assertNotEquals("source=$source selecting another track should reshuffle remaining tracks", previousUpcoming, actualUpcoming)
+                }
+                previousUpcoming = actualUpcoming
+                assertTrue("source=$source shuffle button must stay enabled", controller.uiState.value.isShuffleEnabled)
+                assertTrue("source=$source session shuffle extra must stay enabled", session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false))
+                assertFalse("source=$source ExoPlayer shuffleModeEnabled must stay false", session.player.shuffleModeEnabled)
+            }
+
+            // Selecting an item from inside Queue MUST NOT reshuffle.
+            val session = service.sessions.first()
+            val queueBeforeTap = mediaIds(session)
+            val targetQueueIndex = 7
+            val expectedTrackId = queueBeforeTap[targetQueueIndex]
+            controller.playQueueIndex(targetQueueIndex)
+            waitUntil {
+                session.player.currentMediaItemIndex == targetQueueIndex &&
+                    session.player.currentMediaItem?.mediaId?.toLong() == expectedTrackId
+            }
+            assertEquals("playQueueIndex must NOT reshuffle ExoPlayer queue", queueBeforeTap, mediaIds(session))
+            assertEquals("playQueueIndex must NOT reshuffle UI queue", queueBeforeTap, controller.uiState.value.queue.map { it.id })
+            assertTrue("Shuffle button must remain enabled after playQueueIndex", controller.uiState.value.isShuffleEnabled)
+
+            // Pressing Next must follow the exact shuffled queue order.
+            val expectedNextId = queueBeforeTap[targetQueueIndex + 1]
+            controller.skipToNext()
+            waitUntil { session.player.currentMediaItemIndex == targetQueueIndex + 1 }
+            assertEquals(expectedNextId, session.player.currentMediaItem?.mediaId?.toLong())
+        } finally {
+            controller.release()
+            serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `manual selection with shuffle OFF plays in sequential order`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+
+        val (serviceController, service, controller) = createBoundSession(app, effectsStore, prefsStore)
+        try {
+            val tracks = sampleTracks(app, 12)
+            val expectedIds = tracks.map { it.id }
+            controller.playTrack(tracks[4], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            val session = service.sessions.first()
+            assertEquals("Sequential order preserved when shuffle OFF", expectedIds, mediaIds(session))
+            assertEquals(4, session.player.currentMediaItemIndex)
+            assertFalse(controller.uiState.value.isShuffleEnabled)
+        } finally {
+            controller.release()
+            serviceController.destroy()
+        }
+    }
+
+    @Test
+    fun `after app close and reopen with shuffle ON immediate library tap shuffles remaining tracks`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val tracks = sampleTracks(app, 20)
+
+        // Session 1: enable shuffle, play a track, then simulate closing the app.
+        runBlocking {
+            prefsStore.setShuffleEnabled(true)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+        val (sc1, s1, c1) = createBoundSession(app, effectsStore, prefsStore)
+        try {
+            waitUntil { c1.uiState.value.isShuffleEnabled }
+            c1.playTrack(tracks[2], tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = s1.sessions.firstOrNull()
+                s != null && s.player.mediaItemCount == tracks.size
+            }
+            assertTrue(c1.uiState.value.isShuffleEnabled)
+        } finally {
+            c1.release()
+            sc1.destroy()
+        }
+
+        // Session 2: fresh service + fresh controller (reopened app). Immediately tap a track from LIBRARY!
+        val (sc2, s2, c2) = createBoundSession(app, effectsStore, prefsStore)
+        try {
+            val pickIndex = 9
+            val chosen = tracks[pickIndex]
+            val naturalRemaining = tracks.filterIndexed { i, _ -> i != pickIndex }.map { it.id }
+
+            // Deliberately do NOT wait for init coroutine before tapping!
+            c2.playTrack(chosen, tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = s2.sessions.firstOrNull()
+                s != null &&
+                    s.player.mediaItemCount == tracks.size &&
+                    s.player.currentMediaItem?.mediaId?.toLong() == chosen.id &&
+                    c2.uiState.value.queue.size == tracks.size
+            }
+            val session = s2.sessions.first()
+            val actualOrder = mediaIds(session)
+            val uiOrder = c2.uiState.value.queue.map { it.id }
+            assertEquals("After reopen chosen track plays immediately at index 0", 0, session.player.currentMediaItemIndex)
+            assertEquals(chosen.id, actualOrder.first())
+            assertEquals(tracks.map { it.id }.toSet(), actualOrder.toSet())
+            assertEquals(actualOrder, uiOrder)
+            assertNotEquals("After reopen remaining tracks must be shuffled", naturalRemaining, actualOrder.drop(1))
+            assertTrue("After reopen shuffle button must stay ON", c2.uiState.value.isShuffleEnabled)
+            assertFalse("ExoPlayer shuffleModeEnabled must stay false", session.player.shuffleModeEnabled)
+
+            // Tapping inside Queue after reopen must NOT reshuffle.
+            c2.playQueueIndex(5)
+            waitUntil { session.player.currentMediaItemIndex == 5 }
+            assertEquals(actualOrder, mediaIds(session))
+            assertEquals(actualOrder, c2.uiState.value.queue.map { it.id })
+        } finally {
+            c2.release()
+            sc2.destroy()
+        }
+    }
+}

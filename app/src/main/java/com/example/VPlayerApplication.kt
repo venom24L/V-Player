@@ -13,6 +13,8 @@ import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.video.VideoThumbnailLoader
+import com.vplayer.core.player.service.DefaultVinylArtwork
+import com.vplayer.feature.player.HalftoneArtworkHelper
 import dagger.hilt.android.HiltAndroidApp
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -23,6 +25,9 @@ import java.io.File
  */
 @HiltAndroidApp
 class VPlayerApplication : Application(), SingletonImageLoader.Factory {
+
+    @Volatile
+    private var imageLoader: ImageLoader? = null
 
     override fun onCreate() {
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -43,6 +48,7 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        clearImageCaches()
         @Suppress("DEPRECATION")
         val levelLabel = when (level) {
             ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"
@@ -56,15 +62,21 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
         }
         // Only persist meaningful memory-pressure warnings so UI_HIDDEN doesn't flood the log.
         if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            VideoThumbnailLoader.clearCache()
             AppErrorLog.warn("AppMemory", "onTrimMemory($levelLabel)")
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        VideoThumbnailLoader.clearCache()
+        clearImageCaches()
         AppErrorLog.warn("AppMemory", "onLowMemory() received from Android")
+    }
+
+    private fun clearImageCaches() {
+        runCatching { imageLoader?.memoryCache?.clear() }
+        VideoThumbnailLoader.clearCache()
+        HalftoneArtworkHelper.clearCache()
+        DefaultVinylArtwork.clearCache()
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
@@ -87,5 +99,6 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
             .allowHardware(true)
             .crossfade(false)
             .build()
+            .also { imageLoader = it }
     }
 }
