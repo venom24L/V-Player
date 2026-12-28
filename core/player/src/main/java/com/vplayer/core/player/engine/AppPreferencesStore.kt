@@ -91,6 +91,7 @@ data class AppPreferences(
     val sortDirectionKey: String = DEFAULT_SORT_DIRECTION_KEY,
     val selectedTabKey: String = DEFAULT_SELECTED_TAB_KEY,
     val isShuffleEnabled: Boolean = false,
+    val includeLongTracksInShuffle: Boolean = false,
     val showMiniPlayerTotalDuration: Boolean = false,
     val defaultArtworkUri: String? = null,
     val defaultArtworkVersion: Long = 0L,
@@ -165,6 +166,7 @@ class AppPreferencesStore @Inject constructor(
                 sortDirectionKey = prefs[KEY_SORT_DIRECTION] ?: AppPreferences.DEFAULT_SORT_DIRECTION_KEY,
                 selectedTabKey = prefs[KEY_SELECTED_TAB] ?: AppPreferences.DEFAULT_SELECTED_TAB_KEY,
                 isShuffleEnabled = prefs[KEY_IS_SHUFFLE_ENABLED] ?: false,
+                includeLongTracksInShuffle = prefs[KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE] ?: false,
                 showMiniPlayerTotalDuration = prefs[KEY_MINI_PLAYER_SHOW_TOTAL_DURATION] ?: false,
                 defaultArtworkUri = prefs[KEY_DEFAULT_ARTWORK_URI]?.trim()?.takeIf { it.isNotEmpty() },
                 defaultArtworkVersion = (prefs[KEY_DEFAULT_ARTWORK_VERSION] ?: 0L).coerceAtLeast(0L),
@@ -213,6 +215,12 @@ class AppPreferencesStore @Inject constructor(
     suspend fun setShuffleEnabled(enabled: Boolean): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_IS_SHUFFLE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setIncludeLongTracksInShuffle(enabled: Boolean): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE] = enabled
         }
     }
 
@@ -378,6 +386,7 @@ class AppPreferencesStore @Inject constructor(
         val KEY_SORT_DIRECTION = stringPreferencesKey("library_sort_direction")
         val KEY_SELECTED_TAB = stringPreferencesKey("library_selected_tab")
         val KEY_IS_SHUFFLE_ENABLED = booleanPreferencesKey("playback_shuffle_enabled")
+        val KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE = booleanPreferencesKey("playback_include_long_tracks_in_shuffle")
         val KEY_MINI_PLAYER_SHOW_TOTAL_DURATION = booleanPreferencesKey("mini_player_show_total_duration")
         val KEY_DEFAULT_ARTWORK_URI = stringPreferencesKey("default_artwork_uri")
         val KEY_DEFAULT_ARTWORK_VERSION = longPreferencesKey("default_artwork_version")

@@ -696,7 +696,7 @@ fun LibraryScreen(
     onSelectSort: (TrackSortOption) -> Unit,
     onPlayTrack: (List<MediaTrack>, Int) -> Unit,
     onPlayAll: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(tracks, 0) },
-    onShufflePlay: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(UniformShuffle.shuffleFisherYates(tracks), 0) },
+    onShufflePlay: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(UniformShuffle.weightedShuffleTracks(tracks, fallbackToAllIfEmpty = true), 0) },
     onOpenArtist: (MediaArtist) -> Unit = {},
     onCloseArtist: () -> Unit = {},
     onOpenAlbum: (MediaAlbum) -> Unit = {},

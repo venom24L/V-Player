@@ -1526,6 +1526,12 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun setIncludeLongTracksInShuffle(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferencesStore.setIncludeLongTracksInShuffle(enabled)
+        }
+    }
+
     fun setShowSystemHiddenFiles(enabled: Boolean) {
         viewModelScope.launch {
             appPreferencesStore.setShowSystemHiddenFiles(enabled)

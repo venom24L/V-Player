@@ -128,6 +128,9 @@ class Media3PlayerController private constructor(
     private var userToggledShuffleBeforeRestore: Boolean = false
     private var appliedSavedShuffleToController: Boolean = false
     private var originalQueueSnapshot: List<MediaTrack> = emptyList()
+    @Volatile
+    private var includeLongTracksInShuffle: Boolean = false
+    private val excludedLongTracksById = LinkedHashMap<Long, MediaTrack>()
     private val renamedTracksByOldId = java.util.concurrent.ConcurrentHashMap<Long, MediaTrack>()
 
     private fun resolveRemappedTrack(track: MediaTrack): MediaTrack {
@@ -180,6 +183,14 @@ class Media3PlayerController private constructor(
                 .distinctUntilChanged()
                 .collect { seconds ->
                     _uiState.update { it.copy(seekIntervalSeconds = seconds) }
+                }
+        }
+        controllerScope.launch {
+            appPreferencesStore.preferencesFlow
+                .map { it.includeLongTracksInShuffle }
+                .distinctUntilChanged()
+                .collect { include ->
+                    includeLongTracksInShuffle = include
                 }
         }
     }
@@ -456,6 +467,7 @@ class Media3PlayerController private constructor(
             source != PlaybackSource.QUEUE
         ) {
             originalQueueSnapshot = ArrayList(effectiveQueue)
+            excludedLongTracksById.clear()
         }
         _uiState.update {
             it.copy(
@@ -913,7 +925,14 @@ class Media3PlayerController private constructor(
         if (tracks.isEmpty()) return
         val localTracks = resolveRemappedQueue(tracks)
         originalQueueSnapshot = ArrayList(localTracks)
-        val shuffled = UniformShuffle.shuffleFisherYates(localTracks)
+        excludedLongTracksById.clear()
+        val includeLong = includeLongTracksInShuffle
+        val shuffled = UniformShuffle.weightedShuffleTracks(
+            tracks = localTracks,
+            includeLongTracks = includeLong,
+            fallbackToAllIfEmpty = true,
+        )
+        updateExcludedLongTracks(candidatePool = localTracks, included = shuffled, includeLong = includeLong)
         UniformShuffle.logShuffleResult(action = "shufflePlay", tracks = shuffled)
         userToggledShuffleBeforeRestore = true
         appliedSavedShuffleToController = true
@@ -934,14 +953,9 @@ class Media3PlayerController private constructor(
     override fun enableOrReshuffle() {
         userToggledShuffleBeforeRestore = true
         appliedSavedShuffleToController = true
-        val currentQueue = _uiState.value.queue
-        val sourceQueue = when {
-            currentQueue.isEmpty() -> emptyList()
-            originalQueueSnapshot.size == currentQueue.size &&
-                sameTrackIdSet(originalQueueSnapshot, currentQueue) -> originalQueueSnapshot
-            else -> currentQueue.also { originalQueueSnapshot = ArrayList(it) }
-        }
-        if (sourceQueue.isEmpty()) {
+        val state = _uiState.value
+        val currentQueue = state.queue
+        if (currentQueue.isEmpty()) {
             _uiState.update { it.copy(isShuffleEnabled = true, shuffleOrder = emptyList()) }
             controllerScope.launch(ioDispatcher) {
                 appPreferencesStore.setShuffleEnabled(true)
@@ -954,19 +968,44 @@ class Media3PlayerController private constructor(
             return
         }
 
-        val shuffled = UniformShuffle.shuffleFisherYates(sourceQueue)
-        UniformShuffle.logShuffleResult(action = "reshuffle", tracks = shuffled)
-        val first = shuffled.first()
+        val currentTrack = state.currentTrack
+        val currentIdx = currentTrack
+            ?.let { active -> currentQueue.indexOfFirst { it.id == active.id } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+        val activeTrack = currentQueue[currentIdx]
+        val historyAndCurrent = ArrayList(currentQueue.subList(0, currentIdx + 1))
+        val existingUpcoming = if (currentIdx + 1 < currentQueue.size) {
+            currentQueue.subList(currentIdx + 1, currentQueue.size)
+        } else {
+            emptyList()
+        }
+        if (originalQueueSnapshot.isEmpty()) {
+            originalQueueSnapshot = ArrayList(currentQueue)
+        }
+
+        val candidatePool = mergeWithExcludedLongTracks(historyAndCurrent, existingUpcoming)
+        val includeLong = includeLongTracksInShuffle
+        val newUpcoming = UniformShuffle.weightedShuffleTracks(
+            tracks = candidatePool,
+            includeLongTracks = includeLong,
+            avoidLeadingArtist = activeTrack.artist,
+            fallbackToAllIfEmpty = false,
+        )
+        updateExcludedLongTracks(candidatePool = candidatePool, included = newUpcoming, includeLong = includeLong)
+        UniformShuffle.logShuffleResult(action = "reshuffle", tracks = newUpcoming)
+
+        val newQueue = ArrayList<MediaTrack>(historyAndCurrent.size + newUpcoming.size).apply {
+            addAll(historyAndCurrent)
+            addAll(newUpcoming)
+        }
+
+        // Preserve current track, position, and playing/paused state untouched.
         _uiState.update {
             it.copy(
                 isShuffleEnabled = true,
                 shuffleOrder = emptyList(),
-                queue = shuffled,
-                currentTrack = first,
-                positionMs = 0L,
-                durationMs = first.durationMs,
-                errorMessage = null,
-                errorCode = null,
+                queue = newQueue,
             )
         }
         controllerScope.launch(ioDispatcher) {
@@ -974,41 +1013,26 @@ class Media3PlayerController private constructor(
         }
         controllerScope.launch {
             runCatching {
-                playbackSessionStore.saveSession(
-                    track = first,
-                    positionMs = 0L,
-                    queue = shuffled,
+                playbackSessionStore.updateQueue(
+                    queueTrackIds = newQueue.map { it.id },
+                    activeTrackId = activeTrack.id,
                     shuffleOrder = emptyList(),
                 )
             }
         }
-        withControllerOnMain("enableOrReshuffle(size=${shuffled.size})") { controller ->
-            val wasPlaying = controller.isPlaying || controller.playWhenReady
+        withControllerOnMain("enableOrReshuffle(upcoming=${newUpcoming.size})") { controller ->
             if (controller.shuffleModeEnabled) {
                 controller.shuffleModeEnabled = false
             }
-            sendSetAppShuffleEnabled(controller, true)
-            sendRegisterPlaybackSource(controller, first.id, PlaybackSource.SHUFFLE)
-            try {
-                controller.setMediaItems(shuffled.map { it.toMediaItem() }, 0, 0L)
-                controller.prepare()
-                if (wasPlaying) {
-                    controller.play()
-                }
-            } catch (t: Throwable) {
-                AppErrorLog.record(
-                    tag = "MediaController.reshuffle",
-                    message = "setMediaItems failed for queueSize=${shuffled.size}; retrying windowed queue",
-                    throwable = t,
+            if (controller.mediaItemCount > 0) {
+                val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
+                replaceUpcomingItemsSafely(
+                    controller = controller,
+                    activeIndex = safeCtrlIdx,
+                    newUpcoming = newUpcoming,
                 )
-                val windowed = shuffled.take(FALLBACK_QUEUE_WINDOW_SIZE.coerceAtMost(shuffled.size))
-                _uiState.update { it.copy(queue = windowed) }
-                controller.setMediaItems(windowed.map { it.toMediaItem() }, 0, 0L)
-                controller.prepare()
-                if (wasPlaying) {
-                    controller.play()
-                }
             }
+            sendSetAppShuffleEnabled(controller, true)
             syncFromController()
         }
     }
@@ -1031,33 +1055,55 @@ class Media3PlayerController private constructor(
 
         val state = _uiState.value
         val currentQueue = state.queue
-        val canRestoreOriginal = originalQueueSnapshot.isNotEmpty() &&
-            originalQueueSnapshot.size == currentQueue.size &&
-            sameTrackIdSet(originalQueueSnapshot, currentQueue) &&
-            !sameTrackIdOrder(originalQueueSnapshot, currentQueue)
-        val restoredQueue = if (canRestoreOriginal) ArrayList(originalQueueSnapshot) else currentQueue
-        val activeTrackId = state.currentTrack?.id
-        val restoredStartIndex = if (activeTrackId != null) {
-            restoredQueue.indexOfFirst { it.id == activeTrackId }.coerceAtLeast(0)
-        } else {
-            0
+        if (currentQueue.isEmpty()) {
+            excludedLongTracksById.clear()
+            _uiState.update { it.copy(isShuffleEnabled = false, shuffleOrder = emptyList()) }
+            withControllerOnMain("setShuffleEnabled(false, empty)") { controller ->
+                if (controller.shuffleModeEnabled) controller.shuffleModeEnabled = false
+                sendSetAppShuffleEnabled(controller, false)
+                syncFromController()
+            }
+            return
         }
-        val preservedPosMs = state.positionMs.coerceAtLeast(0L)
+
+        val currentTrack = state.currentTrack
+        val currentIdx = currentTrack
+            ?.let { active -> currentQueue.indexOfFirst { it.id == active.id } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+        val activeTrack = currentQueue[currentIdx]
+        val historyAndCurrent = ArrayList(currentQueue.subList(0, currentIdx + 1))
+        val existingUpcoming = if (currentIdx + 1 < currentQueue.size) {
+            currentQueue.subList(currentIdx + 1, currentQueue.size)
+        } else {
+            emptyList()
+        }
+        val remainingCandidates = mergeWithExcludedLongTracks(historyAndCurrent, existingUpcoming)
+        val restoredUpcoming = orderUpcomingBySnapshot(remainingCandidates, originalQueueSnapshot)
+        excludedLongTracksById.clear()
+        val upcomingChanged = !sameTrackIdOrder(existingUpcoming, restoredUpcoming)
+        val newQueue = if (upcomingChanged) {
+            ArrayList<MediaTrack>(historyAndCurrent.size + restoredUpcoming.size).apply {
+                addAll(historyAndCurrent)
+                addAll(restoredUpcoming)
+            }
+        } else {
+            currentQueue
+        }
+
         _uiState.update {
             it.copy(
                 isShuffleEnabled = false,
                 shuffleOrder = emptyList(),
-                queue = restoredQueue,
+                queue = newQueue,
             )
         }
-        if (canRestoreOriginal && restoredQueue.isNotEmpty()) {
-            val activeTrack = restoredQueue[restoredStartIndex]
+        if (upcomingChanged) {
             controllerScope.launch {
                 runCatching {
-                    playbackSessionStore.saveSession(
-                        track = activeTrack,
-                        positionMs = preservedPosMs,
-                        queue = restoredQueue,
+                    playbackSessionStore.updateQueue(
+                        queueTrackIds = newQueue.map { it.id },
+                        activeTrackId = activeTrack.id,
                         shuffleOrder = emptyList(),
                     )
                 }
@@ -1065,18 +1111,126 @@ class Media3PlayerController private constructor(
         }
         withControllerOnMain("setShuffleEnabled(false)") { controller ->
             if (controller.shuffleModeEnabled) controller.shuffleModeEnabled = false
-            sendSetAppShuffleEnabled(controller, false)
-            if (canRestoreOriginal && restoredQueue.isNotEmpty()) {
-                val wasPlaying = controller.isPlaying || controller.playWhenReady
-                val posMs = controller.currentPosition.coerceAtLeast(preservedPosMs)
-                sendRegisterPlaybackSource(controller, restoredQueue[restoredStartIndex].id, PlaybackSource.QUEUE)
-                runCatching {
-                    controller.setMediaItems(restoredQueue.map { it.toMediaItem() }, restoredStartIndex, posMs)
-                    controller.prepare()
-                    if (wasPlaying) controller.play()
-                }
+            if (upcomingChanged && controller.mediaItemCount > 0) {
+                val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
+                replaceUpcomingItemsSafely(
+                    controller = controller,
+                    activeIndex = safeCtrlIdx,
+                    newUpcoming = restoredUpcoming,
+                )
             }
+            sendSetAppShuffleEnabled(controller, false)
             syncFromController()
+        }
+    }
+
+    private fun mergeWithExcludedLongTracks(
+        historyAndCurrent: List<MediaTrack>,
+        existingUpcoming: List<MediaTrack>,
+    ): List<MediaTrack> {
+        if (excludedLongTracksById.isEmpty()) return ArrayList(existingUpcoming)
+        val seenIds = HashSet<Long>(historyAndCurrent.size + existingUpcoming.size)
+        historyAndCurrent.forEach { seenIds.add(it.id) }
+        existingUpcoming.forEach { seenIds.add(it.id) }
+        val merged = ArrayList<MediaTrack>(existingUpcoming.size + excludedLongTracksById.size)
+        merged.addAll(existingUpcoming)
+        for ((id, track) in excludedLongTracksById) {
+            if (seenIds.add(id)) {
+                merged.add(track)
+            }
+        }
+        return merged
+    }
+
+    private fun updateExcludedLongTracks(
+        candidatePool: List<MediaTrack>,
+        included: List<MediaTrack>,
+        includeLong: Boolean,
+    ) {
+        if (includeLong) {
+            for (t in candidatePool) {
+                excludedLongTracksById.remove(t.id)
+            }
+            return
+        }
+        val includedIds = included.mapTo(HashSet(included.size)) { it.id }
+        for (t in candidatePool) {
+            if (t.id !in includedIds && UniformShuffle.isLongTrack(t.durationMs)) {
+                excludedLongTracksById[t.id] = t
+            } else {
+                excludedLongTracksById.remove(t.id)
+            }
+        }
+    }
+
+    private fun orderUpcomingBySnapshot(
+        upcoming: List<MediaTrack>,
+        snapshot: List<MediaTrack>,
+    ): List<MediaTrack> {
+        if (upcoming.size <= 1 || snapshot.isEmpty()) return ArrayList(upcoming)
+        val indexById = HashMap<Long, Int>(snapshot.size)
+        for (i in snapshot.indices) {
+            indexById.putIfAbsent(snapshot[i].id, i)
+        }
+        return upcoming.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<MediaTrack>>(
+                    { indexById[it.value.id] ?: Int.MAX_VALUE },
+                    { it.index },
+                ),
+            )
+            .map { it.value }
+    }
+
+    private fun findControllerIndexForTrack(controller: MediaController, activeTrackId: Long): Int {
+        val reportedIdx = controller.currentMediaItemIndex
+        val reportedId = controller.currentMediaItem?.mediaId?.toLongOrNull()
+        if (reportedId == activeTrackId && reportedIdx in 0 until controller.mediaItemCount) {
+            return reportedIdx
+        }
+        for (i in 0 until controller.mediaItemCount) {
+            if (controller.getMediaItemAt(i).mediaId.toLongOrNull() == activeTrackId) {
+                return i
+            }
+        }
+        return reportedIdx.coerceIn(0, (controller.mediaItemCount - 1).coerceAtLeast(0))
+    }
+
+    private fun replaceUpcomingItemsSafely(
+        controller: MediaController,
+        activeIndex: Int,
+        newUpcoming: List<MediaTrack>,
+    ) {
+        val replaceFrom = (activeIndex + 1).coerceAtMost(controller.mediaItemCount)
+        val replaceTo = controller.mediaItemCount
+        if (newUpcoming.isEmpty()) {
+            if (replaceFrom < replaceTo) {
+                controller.removeMediaItems(replaceFrom, replaceTo)
+            }
+            return
+        }
+        val mediaItems = newUpcoming.map { it.toMediaItem() }
+        try {
+            controller.replaceMediaItems(replaceFrom, replaceTo, mediaItems)
+        } catch (t: Throwable) {
+            AppErrorLog.record(
+                tag = "MediaController.reshuffle",
+                message = "replaceMediaItems failed for upcoming=${mediaItems.size}; retrying chunked insert",
+                throwable = t,
+            )
+            if (replaceFrom < replaceTo) {
+                controller.removeMediaItems(replaceFrom, replaceTo)
+            }
+            val chunkSize = 100
+            var insertAt = replaceFrom
+            var offset = 0
+            while (offset < mediaItems.size) {
+                val end = (offset + chunkSize).coerceAtMost(mediaItems.size)
+                val chunk = mediaItems.subList(offset, end)
+                controller.addMediaItems(insertAt, chunk)
+                insertAt += chunk.size
+                offset = end
+            }
         }
     }
 
@@ -1714,6 +1868,7 @@ class Media3PlayerController private constructor(
         val state = _uiState.value
         val currentQueue = state.queue
         if (index !in currentQueue.indices) return
+        excludedLongTracksById.remove(currentQueue[index].id)
         val currentIdx = state.currentTrack?.let { active ->
             currentQueue.indexOfFirst { it.id == active.id }
         } ?: -1
@@ -1827,6 +1982,7 @@ class Media3PlayerController private constructor(
 
     override fun removeTracksFromQueue(trackIds: Set<Long>) {
         if (trackIds.isEmpty()) return
+        trackIds.forEach { excludedLongTracksById.remove(it) }
         val state = _uiState.value
         val currentQueue = state.queue
         val currentIdx = state.currentTrack?.let { active ->

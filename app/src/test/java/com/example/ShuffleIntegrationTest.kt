@@ -139,7 +139,7 @@ class ShuffleIntegrationTest {
             val session = service.sessions.first()
             val player = session.player
 
-            // 1. Enable shuffle via Now Playing button path (single Fisher-Yates linear queue)
+            // 1. Enable shuffle while at index 0: keeps current track untouched, shuffles upcoming only
             controller.enableOrReshuffle()
             waitUntil {
                 session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false) &&
@@ -151,7 +151,8 @@ class ShuffleIntegrationTest {
             assertNull("EXTRA_SHUFFLE_ORDER must be null in manual linear mode", session.sessionExtras.getIntArray(PlaybackService.EXTRA_SHUFFLE_ORDER))
             assertEquals("Shuffled queue must be a full permutation", originalIds.toSet(), order1.toSet())
             assertEquals("UI queue must match ExoPlayer queue identically", order1, controller.uiState.value.queue.map { it.id })
-            assertEquals("Should start at index 0 of shuffled list", 0, player.currentMediaItemIndex)
+            assertEquals("Current track index must stay untouched", 0, player.currentMediaItemIndex)
+            assertEquals("Current track ID must stay untouched", originalIds[0], player.currentMediaItem?.mediaId?.toLong())
 
             // 2. Skip next twice and skip previous once linearly through the shuffled queue
             controller.skipToNext()
@@ -166,20 +167,24 @@ class ShuffleIntegrationTest {
             waitUntil { player.currentMediaItemIndex == 1 }
             assertEquals(order1[1], player.currentMediaItem?.mediaId?.toLong())
 
-            // 3. Turning shuffle OFF restores exact original linear queue order while keeping current track active
+            // 3. Turning shuffle OFF keeps history + current track untouched (0..1) and restores upcoming order
             val activeIdBeforeOff = order1[1]
-            val expectedOriginalIndex = originalIds.indexOf(activeIdBeforeOff)
+            val expectedHistoryAndCurrent = order1.subList(0, 2)
+            val expectedRestoredUpcoming = originalIds.filter { it !in expectedHistoryAndCurrent }
+            val expectedAfterOff = expectedHistoryAndCurrent + expectedRestoredUpcoming
             controller.setShuffleEnabled(false)
             waitUntil {
                 !session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, true) &&
-                    mediaIds(session) == originalIds
+                    mediaIds(session) == expectedAfterOff
             }
             assertFalse("ExoPlayer shuffleModeEnabled must stay false", player.shuffleModeEnabled)
             assertFalse("UI shuffle state must be false", controller.uiState.value.isShuffleEnabled)
-            assertEquals(expectedOriginalIndex, player.currentMediaItemIndex)
+            assertEquals(1, player.currentMediaItemIndex)
             assertEquals(activeIdBeforeOff, player.currentMediaItem?.mediaId?.toLong())
+            assertEquals(expectedHistoryAndCurrent, mediaIds(session).subList(0, 2))
+            assertEquals(expectedAfterOff, mediaIds(session))
 
-            // 4. Library shufflePlay uses one Fisher-Yates pass with ExoPlayer shuffle disabled
+            // 4. Library shufflePlay uses one weighted pass with ExoPlayer shuffle disabled
             controller.shufflePlay(tracks)
             waitUntil {
                 session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false) &&
@@ -270,11 +275,14 @@ class ShuffleIntegrationTest {
             waitUntil { player.currentMediaItemIndex == 5 }
             assertEquals(initialOrder, mediaIds(session))
 
-            // Explicit reshuffle produces a full permutation of all tracks
+            // Explicit reshuffle while at index 5 leaves history + current track untouched
+            val activeIdAtEnd = initialOrder[5]
             controller.enableOrReshuffle()
-            waitUntil { player.currentMediaItemIndex == 0 }
+            waitUntil { !player.shuffleModeEnabled && controller.uiState.value.isShuffleEnabled }
             val afterReshuffle = mediaIds(session)
-            assertEquals(originalIds.toSet(), afterReshuffle.toSet())
+            assertEquals(initialOrder, afterReshuffle)
+            assertEquals(5, player.currentMediaItemIndex)
+            assertEquals(activeIdAtEnd, player.currentMediaItem?.mediaId?.toLong())
             assertFalse(player.shuffleModeEnabled)
         } finally {
             controller.release()

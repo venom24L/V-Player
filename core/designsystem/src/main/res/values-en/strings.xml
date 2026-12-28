@@ -708,4 +708,6 @@
     <string name="video_list_now_playing">Playing</string>
     <string name="info_field_resolution">Resolution</string>
     <string name="video_edit_title">Edit video info</string>
+    <string name="settings_shuffle_long_tracks_label">Include long tracks in shuffle</string>
+    <string name="settings_shuffle_long_tracks_subtitle">Include tracks longer than 15 minutes in shuffle queues (excluded by default).</string>
 </resources>

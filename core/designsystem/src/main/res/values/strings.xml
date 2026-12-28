@@ -708,4 +708,6 @@
     <string name="video_list_now_playing">قيد التشغيل</string>
     <string name="info_field_resolution">الأبعاد</string>
     <string name="video_edit_title">تعديل معلومات الفيديو</string>
+    <string name="settings_shuffle_long_tracks_label">تضمين المقاطع الطويلة في العشوائي</string>
+    <string name="settings_shuffle_long_tracks_subtitle">إدخال المقاطع الأطول من 15 دقيقة ضمن قائمة التشغيل العشوائي (مستبعدة افتراضياً).</string>
 </resources>

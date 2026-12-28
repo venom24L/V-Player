@@ -37,7 +37,7 @@ interface PlayerController {
     fun setShuffleEnabled(enabled: Boolean) {}
     fun shufflePlay(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
-        val shuffled = UniformShuffle.shuffleFisherYates(tracks)
+        val shuffled = UniformShuffle.weightedShuffleTracks(tracks, fallbackToAllIfEmpty = true)
         UniformShuffle.logShuffleResult(action = "shufflePlay", tracks = shuffled)
         setShuffleEnabled(true)
         playTrack(track = shuffled.first(), queue = shuffled, source = PlaybackSource.SHUFFLE)

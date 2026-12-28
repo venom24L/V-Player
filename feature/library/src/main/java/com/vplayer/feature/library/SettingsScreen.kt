@@ -269,6 +269,7 @@ fun SettingsRoute(
         onSelectLanguage = viewModel::setLanguage,
         onOpenThemeSettings = onOpenThemeSettings,
         onUpdateSeekInterval = viewModel::setSeekIntervalSeconds,
+        onToggleIncludeLongTracksInShuffle = viewModel::setIncludeLongTracksInShuffle,
         onToggleShortAudio = viewModel::setShowShortAudio,
         onOpenHiddenFiles = onOpenHiddenFiles,
         onOpenRecentlyDeleted = onOpenRecentlyDeleted,
@@ -325,6 +326,7 @@ fun SettingsScreen(
     onSelectLanguage: (AppLanguage) -> Unit,
     onOpenThemeSettings: () -> Unit = {},
     onUpdateSeekInterval: (Int) -> Unit = {},
+    onToggleIncludeLongTracksInShuffle: (Boolean) -> Unit = {},
     onToggleShortAudio: (Boolean) -> Unit = {},
     onOpenHiddenFiles: () -> Unit = {},
     onOpenRecentlyDeleted: () -> Unit = {},
@@ -511,6 +513,7 @@ fun SettingsScreen(
                             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                             listState = playbackListState,
                             onEditSeekInterval = { showSeekIntervalDialog = true },
+                            onToggleIncludeLongTracksInShuffle = onToggleIncludeLongTracksInShuffle,
                             onRequestNotificationPermission = onRequestNotificationPermission,
                             onRequestBatteryOptimization = onRequestBatteryOptimization,
                             onOpenBatterySettings = onOpenBatterySettings,
@@ -1587,6 +1590,7 @@ private fun SettingsPlaybackPage(
     isIgnoringBatteryOptimizations: Boolean,
     listState: LazyListState = rememberLazyListState(),
     onEditSeekInterval: () -> Unit,
+    onToggleIncludeLongTracksInShuffle: (Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -1616,6 +1620,22 @@ private fun SettingsPlaybackPage(
                     ),
                     onClick = onEditSeekInterval,
                     testTag = "settings_seek_interval_row",
+                )
+            }
+        }
+
+        item(key = "shuffle_long_tracks") {
+            SettingsGroupCard(
+                title = stringResource(DsR.string.settings_shuffle_long_tracks_label),
+                subtitle = stringResource(DsR.string.settings_shuffle_long_tracks_subtitle),
+                iconPainter = painterResource(VPlayerUiIcons.Timer),
+                testTag = "settings_group_shuffle_long_tracks",
+            ) {
+                SettingsSwitchRow(
+                    label = stringResource(DsR.string.settings_shuffle_long_tracks_label),
+                    checked = appPreferences.includeLongTracksInShuffle,
+                    onCheckedChange = onToggleIncludeLongTracksInShuffle,
+                    testTag = "settings_long_tracks_shuffle_toggle",
                 )
             }
         }
