@@ -90,8 +90,22 @@ object VideoResumePolicy {
 }
 
 /**
+ * Persisted override for a video renamed inside V-Player so MediaStore re-scanning a stale
+ * embedded `TITLE` tag cannot revert the user's new name while `DISPLAY_NAME` still matches.
+ */
+data class VideoTitleOverride(
+    val videoId: Long,
+    val contentUri: String,
+    val displayName: String,
+    val title: String,
+    val originalDateAddedSec: Long,
+    val updatedAtMs: Long,
+)
+
+/**
  * Isolated SharedPreferences-backed store for video resume positions, standalone watch time,
- * app-only hidden videos, and trashed video metadata mirrors (paired with MediaStore Trash).
+ * app-only hidden videos, trashed video metadata mirrors (paired with MediaStore Trash),
+ * persisted rename overrides, and original `dateAddedSec` timestamps.
  * Synchronous-safe (`apply()`) so lifecycle exits persist reliably without touching audio Room DB.
  */
 class VideoPlaybackStore(
@@ -110,6 +124,12 @@ class VideoPlaybackStore(
 
     private val _trashedVideos = MutableStateFlow(loadTrashedVideos())
     val trashedVideos: StateFlow<List<TrashedVideoItem>> = _trashedVideos.asStateFlow()
+
+    private val _titleOverrides = MutableStateFlow(loadTitleOverrides())
+    val titleOverrides: StateFlow<Map<String, VideoTitleOverride>> = _titleOverrides.asStateFlow()
+
+    private val _originalDateAdded = MutableStateFlow(loadOriginalDateAdded())
+    val originalDateAdded: StateFlow<Map<String, Long>> = _originalDateAdded.asStateFlow()
 
     fun getPositionMs(key: String, durationMs: Long = 0L): Long {
         val raw = _positions.value[key] ?: prefs.getLong(posKey(key), 0L)
@@ -234,6 +254,191 @@ class VideoPlaybackStore(
         }
     }
 
+    /**
+     * Records a user-initiated video rename/metadata edit so:
+     * 1. Original `dateAddedSec` is permanently preserved (never bumped by edit or MediaStore `_ID` change).
+     * 2. Resume position and hidden entries migrate to the new key if MediaStore changed `_ID`.
+     * 3. Future syncs/restarts keep the new title even if MediaProvider re-extracts a stale `TITLE` tag.
+     */
+    fun recordVideoMetadataEdit(
+        oldVideo: VideoItem,
+        updatedVideo: VideoItem,
+        nowMs: Long = System.currentTimeMillis(),
+    ): VideoItem {
+        val oldKey = oldVideo.stableKey
+        val newKey = updatedVideo.stableKey
+
+        val existingOriginal = listOfNotNull(
+            _originalDateAdded.value[oldKey],
+            _originalDateAdded.value[newKey],
+            _titleOverrides.value[oldKey]?.originalDateAddedSec,
+            _titleOverrides.value[newKey]?.originalDateAddedSec,
+            oldVideo.dateAddedSec,
+            updatedVideo.dateAddedSec,
+        ).filter { it > 0L }.minOrNull() ?: 0L
+
+        val finalVideo = updatedVideo.copy(
+            dateAddedSec = if (existingOriginal > 0L) existingOriginal else updatedVideo.dateAddedSec,
+        )
+
+        updateRenamedVideoReferences(oldKey, finalVideo)
+
+        if (existingOriginal > 0L) {
+            val nextDates = LinkedHashMap(_originalDateAdded.value)
+            if (oldKey != newKey) nextDates.remove(oldKey)
+            nextDates[newKey] = existingOriginal
+            _originalDateAdded.value = nextDates
+            persistOriginalDateAdded(nextDates)
+        }
+
+        val cleanTitle = finalVideo.title.trim()
+        if (cleanTitle.isNotEmpty()) {
+            val nextOverrides = LinkedHashMap(_titleOverrides.value)
+            if (oldKey != newKey) nextOverrides.remove(oldKey)
+            nextOverrides[newKey] = VideoTitleOverride(
+                videoId = finalVideo.id,
+                contentUri = finalVideo.contentUri,
+                displayName = finalVideo.displayName,
+                title = cleanTitle,
+                originalDateAddedSec = existingOriginal,
+                updatedAtMs = nowMs,
+            )
+            _titleOverrides.value = nextOverrides
+            persistTitleOverrides(nextOverrides)
+        }
+
+        return finalVideo
+    }
+
+    /** Returns the persisted earliest positive `dateAddedSec` for a video, or `0L` if none is stored. */
+    fun getOriginalDateAddedSec(key: String, videoId: Long = 0L): Long {
+        val map = _originalDateAdded.value
+        val byKey = map[key]?.takeIf { it > 0L }
+        if (byKey != null) return byKey
+        val ovByKey = _titleOverrides.value[key]?.originalDateAddedSec?.takeIf { it > 0L }
+        if (ovByKey != null) return ovByKey
+        if (videoId > 0L) {
+            val ovById = _titleOverrides.value.values.firstOrNull { it.videoId == videoId && it.originalDateAddedSec > 0L }
+            if (ovById != null) return ovById.originalDateAddedSec
+        }
+        return 0L
+    }
+
+    /**
+     * Applies persisted rename overrides and original `dateAddedSec` to a scanned MediaStore video.
+     * - Drops a rename override ONLY when MediaStore's `DISPLAY_NAME` changed externally to a
+     *   different filename (so external renames from Files/Gallery still win cleanly).
+     * - Never lets a stale embedded MediaStore `TITLE` revert a name renamed in V-Player.
+     * - Always preserves the earliest positive `dateAddedSec` so edited videos never jump to top.
+     */
+    fun reconcileScannedVideo(scanned: VideoItem): VideoItem {
+        val key = scanned.stableKey
+        val existingOverride = _titleOverrides.value[key]
+            ?: _titleOverrides.value.values.firstOrNull { it.videoId > 0L && it.videoId == scanned.id }
+
+        val effectiveOverride = if (existingOverride != null) {
+            val displayMatches = existingOverride.displayName.isBlank() ||
+                scanned.displayName.isBlank() ||
+                scanned.displayName.equals(existingOverride.displayName, ignoreCase = true)
+            if (displayMatches) {
+                existingOverride
+            } else {
+                // External rename changed DISPLAY_NAME -> drop stale title override.
+                null
+            }
+        } else {
+            null
+        }
+
+        val resolvedDateAdded = listOfNotNull(
+            _originalDateAdded.value[key],
+            effectiveOverride?.originalDateAddedSec,
+            existingOverride?.originalDateAddedSec,
+            scanned.dateAddedSec,
+        ).filter { it > 0L }.minOrNull() ?: scanned.dateAddedSec
+
+        return scanned.copy(
+            title = effectiveOverride?.title?.takeIf { it.isNotBlank() } ?: scanned.title,
+            dateAddedSec = resolvedDateAdded,
+        )
+    }
+
+    /**
+     * Reconciles a batch of scanned videos, persisting newly observed positive `dateAddedSec`
+     * values and pruning any rename overrides invalidated by external `DISPLAY_NAME` changes.
+     */
+    fun reconcileScannedVideos(scannedList: List<VideoItem>): List<VideoItem> {
+        if (scannedList.isEmpty()) return scannedList
+
+        val nextDates = LinkedHashMap(_originalDateAdded.value)
+        var datesChanged = false
+        val nextOverrides = LinkedHashMap(_titleOverrides.value)
+        var overridesChanged = false
+
+        val reconciled = scannedList.map { scanned ->
+            val key = scanned.stableKey
+            val overrideEntry = nextOverrides.entries.firstOrNull { (k, ov) ->
+                k == key || (scanned.id > 0L && ov.videoId == scanned.id)
+            }
+            val ov = overrideEntry?.value
+            val keepOverride = if (ov != null) {
+                val displayMatches = ov.displayName.isBlank() ||
+                    scanned.displayName.isBlank() ||
+                    scanned.displayName.equals(ov.displayName, ignoreCase = true)
+                if (!displayMatches) {
+                    nextOverrides.remove(overrideEntry.key)
+                    overridesChanged = true
+                }
+                displayMatches
+            } else {
+                false
+            }
+
+            val resolvedDateAdded = listOfNotNull(
+                nextDates[key],
+                ov?.originalDateAddedSec,
+                scanned.dateAddedSec,
+            ).filter { it > 0L }.minOrNull() ?: scanned.dateAddedSec
+
+            if (resolvedDateAdded > 0L && nextDates[key] != resolvedDateAdded) {
+                nextDates[key] = resolvedDateAdded
+                datesChanged = true
+            }
+
+            if (keepOverride && ov != null) {
+                val migratedKey = key
+                if (overrideEntry.key != migratedKey) {
+                    nextOverrides.remove(overrideEntry.key)
+                    nextOverrides[migratedKey] = ov.copy(
+                        videoId = scanned.id,
+                        contentUri = scanned.contentUri,
+                        originalDateAddedSec = resolvedDateAdded,
+                    )
+                    overridesChanged = true
+                } else if (ov.originalDateAddedSec != resolvedDateAdded && resolvedDateAdded > 0L) {
+                    nextOverrides[migratedKey] = ov.copy(originalDateAddedSec = resolvedDateAdded)
+                    overridesChanged = true
+                }
+            }
+
+            scanned.copy(
+                title = if (keepOverride && ov != null && ov.title.isNotBlank()) ov.title else scanned.title,
+                dateAddedSec = resolvedDateAdded,
+            )
+        }
+
+        if (datesChanged) {
+            _originalDateAdded.value = nextDates
+            persistOriginalDateAdded(nextDates)
+        }
+        if (overridesChanged) {
+            _titleOverrides.value = nextOverrides
+            persistTitleOverrides(nextOverrides)
+        }
+
+        return reconciled
+    }
+
     private fun loadAllPositions(): Map<String, Long> {
         val result = LinkedHashMap<String, Long>()
         prefs.all.forEach { (k, v) ->
@@ -242,6 +447,79 @@ class VideoPlaybackStore(
             }
         }
         return result
+    }
+
+    private fun loadOriginalDateAdded(): Map<String, Long> {
+        val raw = prefs.getString(KEY_ORIGINAL_DATE_ADDED, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = LinkedHashMap<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optLong(key, 0L)
+                if (key.isNotBlank() && value > 0L) {
+                    result[key] = value
+                }
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun persistOriginalDateAdded(map: Map<String, Long>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            if (k.isNotBlank() && v > 0L) {
+                obj.put(k, v)
+            }
+        }
+        prefs.edit().putString(KEY_ORIGINAL_DATE_ADDED, obj.toString()).apply()
+    }
+
+    private fun loadTitleOverrides(): Map<String, VideoTitleOverride> {
+        val raw = prefs.getString(KEY_TITLE_OVERRIDES, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = LinkedHashMap<String, VideoTitleOverride>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = obj.optJSONObject(key) ?: continue
+                val title = item.optString("title", "").trim()
+                if (key.isBlank() || title.isEmpty()) continue
+                result[key] = VideoTitleOverride(
+                    videoId = item.optLong("videoId", 0L),
+                    contentUri = item.optString("contentUri", key),
+                    displayName = item.optString("displayName", ""),
+                    title = title,
+                    originalDateAddedSec = item.optLong("originalDateAddedSec", 0L),
+                    updatedAtMs = item.optLong("updatedAtMs", 0L),
+                )
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun persistTitleOverrides(map: Map<String, VideoTitleOverride>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            if (k.isNotBlank() && v.title.isNotBlank()) {
+                obj.put(
+                    k,
+                    JSONObject().apply {
+                        put("videoId", v.videoId)
+                        put("contentUri", v.contentUri)
+                        put("displayName", v.displayName)
+                        put("title", v.title)
+                        put("originalDateAddedSec", v.originalDateAddedSec)
+                        put("updatedAtMs", v.updatedAtMs)
+                    },
+                )
+            }
+        }
+        prefs.edit().putString(KEY_TITLE_OVERRIDES, obj.toString()).apply()
     }
 
     private fun loadHiddenVideos(): List<VideoItem> {
@@ -343,6 +621,8 @@ class VideoPlaybackStore(
         private const val KEY_TOTAL_WATCH_TIME_MS = "total_video_watch_time_ms"
         private const val KEY_HIDDEN_VIDEOS = "hidden_videos_json"
         private const val KEY_TRASHED_VIDEOS = "trashed_videos_json"
+        private const val KEY_ORIGINAL_DATE_ADDED = "original_date_added_json"
+        private const val KEY_TITLE_OVERRIDES = "title_overrides_json"
 
         private fun posKey(key: String): String = "$POS_PREFIX$key"
 

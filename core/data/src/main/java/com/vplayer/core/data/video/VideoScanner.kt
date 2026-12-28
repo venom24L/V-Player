@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.database.Cursor
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -12,8 +13,11 @@ import android.provider.OpenableColumns
 import com.vplayer.core.data.local.mediastore.MediaPermissionHelper
 import com.vplayer.core.data.logging.AppErrorLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.coroutines.resume
 
 sealed interface VideoScanResult {
     data class Success(
@@ -42,11 +46,44 @@ data class VideoIncrementalMergeResult(
  */
 object VideoScanner {
 
-    suspend fun scanVideos(context: Context): VideoScanResult =
+    /** Testable hook around [MediaScannerConnection.scanFile]. */
+    @androidx.annotation.VisibleForTesting
+    var mediaScannerInvoker: (
+        context: Context,
+        paths: Array<String>,
+        mimeTypes: Array<String>?,
+        callback: (path: String?, uri: Uri?) -> Unit,
+    ) -> Unit = { ctx, paths, mimeTypes, callback ->
+        MediaScannerConnection.scanFile(ctx, paths, mimeTypes) { path, uri ->
+            callback(path, uri)
+        }
+    }
+
+    /**
+     * Resolves a video's user-facing title.
+     * Prefers `DISPLAY_NAME` (without extension) over `MediaStore.Video.Media.TITLE` because
+     * Android MediaProvider frequently restores an old embedded MP4 container `TITLE` tag after
+     * a rename while `DISPLAY_NAME` carries the new filename read by other apps.
+     */
+    fun resolveDisplayTitle(
+        rawTitle: String?,
+        rawDisplayName: String?,
+        fallback: String = "Video",
+    ): String {
+        val displayStem = rawDisplayName.orEmpty().trim().substringBeforeLast('.', rawDisplayName.orEmpty().trim()).trim()
+        val titleTrimmed = rawTitle.orEmpty().trim()
+        return displayStem.ifBlank { titleTrimmed }.ifBlank { fallback }
+    }
+
+    suspend fun scanVideos(
+        context: Context,
+        store: VideoPlaybackStore? = null,
+    ): VideoScanResult =
         syncVideosIncremental(
             context = context,
             existingVideos = emptyList(),
             lastGeneration = 0L,
+            store = store,
         )
 
     /**
@@ -56,17 +93,21 @@ object VideoScanner {
      *   2. Queries full metadata ONLY for rows where `GENERATION_MODIFIED > lastGeneration`
      *      (plus any newly visible IDs missing from [existingVideos]).
      *   3. Merges changes into [existingVideos] without re-reading unchanged videos.
+     * - Reconciles persisted rename overrides and original `dateAddedSec` timestamps from [store]
+     *   so sync never reverts a renamed video title or bumps an edited video to the top.
      * - Falls back cleanly to a guarded full query on API < 30 or first scan.
      */
     suspend fun syncVideosIncremental(
         context: Context,
         existingVideos: List<VideoItem>,
         lastGeneration: Long,
+        store: VideoPlaybackStore? = null,
     ): VideoScanResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext ?: context
         if (!MediaPermissionHelper.hasVideoReadPermission(appContext)) {
             return@withContext VideoScanResult.PermissionDenied
         }
+        val playbackStore = store ?: runCatching { VideoPlaybackStore.getInstance(appContext) }.getOrNull()
         try {
             val resolver = appContext.contentResolver
             val collection = resolveVideoCollectionUri()
@@ -91,18 +132,23 @@ object VideoScanner {
                 } else {
                     emptyList()
                 }
+                val rawChangedOrAdded = changedByGen + extraMissing
+                val reconciledChanged = playbackStore?.reconcileScannedVideos(rawChangedOrAdded) ?: rawChangedOrAdded
                 val merge = mergeIncrementalVideos(
                     existing = existingVideos,
-                    changedOrAdded = changedByGen + extraMissing,
+                    changedOrAdded = reconciledChanged,
                     presentIds = presentIds,
+                )
+                val finalVideos = sortNewestFirst(
+                    playbackStore?.reconcileScannedVideos(merge.mergedVideos) ?: merge.mergedVideos,
                 )
                 val maxGen = maxOf(
                     lastGeneration,
                     currentMediaStoreGeneration(appContext),
-                    merge.mergedVideos.maxOfOrNull { it.generationModified } ?: 0L,
+                    finalVideos.maxOfOrNull { it.generationModified } ?: 0L,
                 )
                 VideoScanResult.Success(
-                    videos = merge.mergedVideos,
+                    videos = finalVideos,
                     newGeneration = maxGen,
                     addedCount = merge.addedCount,
                     updatedCount = merge.updatedCount,
@@ -110,7 +156,10 @@ object VideoScanner {
                     usedIncremental = true,
                 )
             } else {
-                val full = queryVideos(resolver, collection)
+                val fullRaw = queryVideos(resolver, collection)
+                val full = sortNewestFirst(
+                    playbackStore?.reconcileScannedVideos(fullRaw) ?: fullRaw,
+                )
                 val maxGen = maxOf(
                     currentMediaStoreGeneration(appContext),
                     full.maxOfOrNull { it.generationModified } ?: 0L,
@@ -157,7 +206,10 @@ object VideoScanner {
             } else {
                 val updated = changedById[oldItem.id]
                 if (updated != null) {
-                    mergedMap[oldItem.id] = updated
+                    val preservedDateAdded = listOf(oldItem.dateAddedSec, updated.dateAddedSec)
+                        .filter { it > 0L }
+                        .minOrNull() ?: updated.dateAddedSec
+                    mergedMap[oldItem.id] = updated.copy(dateAddedSec = preservedDateAdded)
                     updatedCount++
                 } else {
                     mergedMap[oldItem.id] = oldItem
@@ -269,7 +321,7 @@ object VideoScanner {
             }
         }.toTypedArray()
 
-        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC, ${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC, ${MediaStore.Video.Media._ID} DESC"
         val items = ArrayList<VideoItem>()
 
         val cursor = safeQuery(contentResolver, collection, projection, selection, selectionArgs, sortOrder)
@@ -317,9 +369,7 @@ object VideoScanner {
                     val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
                     val rawDisplayName = safeString(c, displayNameCol)
                     val rawTitle = safeString(c, titleCol)
-                    val resolvedTitle = rawTitle.ifBlank {
-                        rawDisplayName.substringBeforeLast('.', rawDisplayName)
-                    }.ifBlank { "Video" }
+                    val resolvedTitle = resolveDisplayTitle(rawTitle, rawDisplayName, fallback = "Video")
                     val durationMs = if (durationCol >= 0 && !c.isNull(durationCol)) {
                         c.getLong(durationCol).coerceAtLeast(0L)
                     } else {
@@ -423,7 +473,6 @@ object VideoScanner {
     fun sortNewestFirst(videos: List<VideoItem>): List<VideoItem> =
         videos.sortedWith(
             compareByDescending<VideoItem> { it.dateAddedSec }
-                .thenByDescending { it.dateModifiedSec }
                 .thenByDescending { it.id },
         )
 
@@ -455,6 +504,7 @@ object VideoScanner {
         context: Context,
         uri: Uri,
         fallbackTitle: String,
+        store: VideoPlaybackStore? = null,
     ): VideoItem = withContext(Dispatchers.IO) {
         var title: String? = null
         var displayName: String? = null
@@ -557,9 +607,8 @@ object VideoScanner {
         }
 
         val cleanDisplayName = displayName?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: fallbackTitle
-        val cleanTitle = title?.takeIf { it.isNotBlank() }
-            ?: cleanDisplayName.substringBeforeLast('.', cleanDisplayName).ifBlank { fallbackTitle }
-        VideoItem(
+        val cleanTitle = resolveDisplayTitle(title, cleanDisplayName, fallback = fallbackTitle)
+        val rawItem = VideoItem(
             id = runCatching { ContentUris.parseId(uri) }.getOrDefault(uri.toString().hashCode().toLong()),
             title = cleanTitle,
             displayName = cleanDisplayName,
@@ -574,6 +623,8 @@ object VideoScanner {
             width = width,
             height = height,
         )
+        val playbackStore = store ?: runCatching { VideoPlaybackStore.getInstance(context) }.getOrNull()
+        playbackStore?.reconcileScannedVideo(rawItem) ?: rawItem
     }
 
     /**
@@ -640,9 +691,7 @@ object VideoScanner {
                         if (id <= 0L) return@runCatching
                         val rawDisplayName = safeString(c, displayNameCol)
                         val rawTitle = safeString(c, titleCol)
-                        val title = rawTitle.ifBlank {
-                            rawDisplayName.substringBeforeLast('.', rawDisplayName)
-                        }.ifBlank { "Video" }
+                        val title = resolveDisplayTitle(rawTitle, rawDisplayName, fallback = "Video")
                         val rel = safeString(c, relPathCol).trim('/')
                         val bucket = safeString(c, bucketCol).trim()
                         val folderName = bucket.ifBlank { rel.substringAfterLast('/', rel).ifBlank { "Root" } }
@@ -698,13 +747,17 @@ object VideoScanner {
     }
 
     /**
-     * Safely updates what can be modified on an MP4 video file via MediaStore (`TITLE` and
-     * collision-free `DISPLAY_NAME` preserving `.mp4`) without re-encoding or duplicating the file.
+     * Safely updates what can be modified on a video file via MediaStore (`TITLE` and
+     * collision-free `DISPLAY_NAME` preserving extension), triggers `MediaScannerConnection.scanFile`,
+     * re-queries MediaStore to capture any new post-rename URI/`_ID`, preserves the original
+     * `dateAddedSec`, and persists the rename override in [VideoPlaybackStore] so sync/restarts
+     * never revert to an old embedded `TITLE` or jump the video to the top of the list.
      */
     suspend fun updateVideoMetadata(
         context: Context,
         video: VideoItem,
         newTitle: String,
+        store: VideoPlaybackStore? = null,
     ): VideoMetadataEditResult = withContext(Dispatchers.IO) {
         val cleanTitle = newTitle.trim()
         if (cleanTitle.isEmpty()) {
@@ -719,28 +772,75 @@ object VideoScanner {
             .extractExtension(video.displayName, video.mimeType)
             .ifBlank { if (video.isMp4) "mp4" else "" }
         val newDisplayName = if (ext.isNotEmpty()) "$sanitizedBase.$ext" else sanitizedBase
+        val appContext = context.applicationContext ?: context
+        val playbackStore = store ?: runCatching { VideoPlaybackStore.getInstance(appContext) }.getOrNull()
+        val preservedDateAddedSec = listOfNotNull(
+            playbackStore?.getOriginalDateAddedSec(video.stableKey, video.id),
+            video.dateAddedSec,
+        ).filter { it > 0L }.minOrNull() ?: video.dateAddedSec
 
         try {
+            val pathBeforeUpdate = queryVideoFilePath(appContext.contentResolver, uri)
             val values = android.content.ContentValues().apply {
                 put(MediaStore.Video.Media.TITLE, cleanTitle)
                 put(MediaStore.Video.Media.DISPLAY_NAME, newDisplayName)
             }
-            val updatedRows = context.contentResolver.update(uri, values, null, null)
+            val updatedRows = appContext.contentResolver.update(uri, values, null, null)
             if (updatedRows <= 0) {
                 return@withContext VideoMetadataEditResult.Failure("MediaStore update returned 0 rows")
             }
-            val updatedVideo = video.copy(
-                title = cleanTitle,
-                displayName = newDisplayName,
-                dateModifiedSec = System.currentTimeMillis() / 1_000L,
+
+            // Ask MediaScanner to re-index the renamed file immediately so MediaStore stays in sync.
+            val pathAfterUpdate = queryVideoFilePath(appContext.contentResolver, uri)
+                ?: pathBeforeUpdate?.let { oldPath ->
+                    File(oldPath).parentFile?.let { File(it, newDisplayName).absolutePath }
+                }
+            val scannedUri = if (!pathAfterUpdate.isNullOrBlank()) {
+                val paths = listOfNotNull(pathAfterUpdate, pathBeforeUpdate?.takeIf { it != pathAfterUpdate })
+                    .distinct()
+                    .toTypedArray()
+                awaitMediaScan(
+                    context = appContext,
+                    paths = paths,
+                    mimeType = video.mimeType.takeIf { it.startsWith("video/") },
+                    preferredPath = pathAfterUpdate,
+                )
+            } else {
+                null
+            }
+
+            // Re-query the updated row to capture any refreshed DISPLAY_NAME / _ID / generationModified.
+            val refreshedRow = requeryPostRenameVideo(
+                contentResolver = appContext.contentResolver,
+                scannedUri = scannedUri,
+                originalUri = uri,
+                folderPath = video.folderPath,
+                expectedDisplayName = newDisplayName,
             )
-            VideoMetadataEditResult.Success(updatedVideo)
+
+            val effectiveDisplayName = refreshedRow?.displayName?.takeIf { it.isNotBlank() } ?: newDisplayName
+            val rawUpdatedVideo = (refreshedRow ?: video).copy(
+                title = cleanTitle,
+                displayName = effectiveDisplayName,
+                dateAddedSec = if (preservedDateAddedSec > 0L) {
+                    preservedDateAddedSec
+                } else {
+                    refreshedRow?.dateAddedSec ?: video.dateAddedSec
+                },
+                dateModifiedSec = refreshedRow?.dateModifiedSec?.takeIf { it > 0L }
+                    ?: (System.currentTimeMillis() / 1_000L),
+            )
+            val persistedVideo = playbackStore?.recordVideoMetadataEdit(
+                oldVideo = video,
+                updatedVideo = rawUpdatedVideo,
+            ) ?: rawUpdatedVideo
+            VideoMetadataEditResult.Success(persistedVideo)
         } catch (se: SecurityException) {
             val intentSender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && se is android.app.RecoverableSecurityException) {
                 se.userAction.actionIntent.intentSender
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 runCatching {
-                    MediaStore.createWriteRequest(context.contentResolver, listOf(uri)).intentSender
+                    MediaStore.createWriteRequest(appContext.contentResolver, listOf(uri)).intentSender
                 }.getOrNull()
             } else {
                 null
@@ -750,6 +850,85 @@ object VideoScanner {
             AppErrorLog.record("VideoScanner", "updateVideoMetadata failed for uri=$uri", t)
             VideoMetadataEditResult.Failure(t.localizedMessage ?: "Failed updating MP4 metadata")
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryVideoFilePath(contentResolver: ContentResolver, uri: Uri): String? =
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Video.Media.DATA),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                val idx = c.getColumnIndex(MediaStore.Video.Media.DATA)
+                if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) {
+                    c.getString(idx)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+
+    private suspend fun awaitMediaScan(
+        context: Context,
+        paths: Array<String>,
+        mimeType: String?,
+        preferredPath: String,
+        timeoutMs: Long = 2_000L,
+    ): Uri? = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { cont ->
+            val remaining = java.util.concurrent.atomic.AtomicInteger(paths.size)
+            var matchedUri: Uri? = null
+            val mimeTypes = mimeType?.let { type -> Array(paths.size) { type } }
+            runCatching {
+                mediaScannerInvoker(context, paths, mimeTypes) { path, uri ->
+                    if (uri != null && (path == null || path == preferredPath || matchedUri == null)) {
+                        matchedUri = uri
+                    }
+                    if (remaining.decrementAndGet() <= 0 && cont.isActive) {
+                        cont.resume(matchedUri)
+                    }
+                }
+            }.onFailure {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+    private fun requeryPostRenameVideo(
+        contentResolver: ContentResolver,
+        scannedUri: Uri?,
+        originalUri: Uri,
+        folderPath: String,
+        expectedDisplayName: String,
+    ): VideoItem? {
+        val collection = resolveVideoCollectionUri()
+        val candidateIds = buildList {
+            scannedUri?.let { runCatching { ContentUris.parseId(it) }.getOrNull()?.let(::add) }
+            runCatching { ContentUris.parseId(originalUri) }.getOrNull()?.let(::add)
+        }.filter { it > 0L }.distinct()
+        for (id in candidateIds) {
+            val found = queryVideos(
+                contentResolver = contentResolver,
+                collection = collection,
+                selection = "${MediaStore.Video.Media._ID} = ?",
+                selectionArgs = arrayOf(id.toString()),
+            ).firstOrNull { it.id == id }
+            if (found != null) return found
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && folderPath.isNotBlank() && expectedDisplayName.isNotBlank()) {
+            val relPath = if (folderPath.endsWith("/")) folderPath else "$folderPath/"
+            val byName = queryVideos(
+                contentResolver = contentResolver,
+                collection = collection,
+                selection = "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND ${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+                selectionArgs = arrayOf(relPath, expectedDisplayName),
+            ).firstOrNull { it.displayName.equals(expectedDisplayName, ignoreCase = true) }
+            if (byName != null) return byName
+        }
+        return null
     }
 }
 

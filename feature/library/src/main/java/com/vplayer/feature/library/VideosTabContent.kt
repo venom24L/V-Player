@@ -202,19 +202,26 @@ internal fun VideosTabContent(
         if (clean.isEmpty()) return
         isSavingMp4 = true
         scope.launch {
-            val result = VideoScanner.updateVideoMetadata(context, video, clean)
+            val result = VideoScanner.updateVideoMetadata(context, video, clean, store = videoStore)
             isSavingMp4 = false
             when (result) {
                 is VideoMetadataEditResult.Success -> {
-                    val updated = result.updatedVideo
-                    videoStore.updateRenamedVideoReferences(video.stableKey, updated)
-                    val nextList = VideoLibraryCache.videos.value.map { existing ->
-                        if (existing.stableKey == video.stableKey) updated else existing
-                    }
-                    VideoLibraryCache.update(nextList, VideoLibraryCache.lastGeneration)
+                    val updated = videoStore.recordVideoMetadataEdit(video, result.updatedVideo)
+                    val nextList = VideoScanner.sortNewestFirst(
+                        VideoLibraryCache.videos.value.map { existing ->
+                            if (existing.stableKey == video.stableKey || (video.id > 0L && existing.id == video.id)) {
+                                updated
+                            } else {
+                                existing
+                            }
+                        },
+                    )
+                    VideoLibraryCache.update(
+                        videos = nextList,
+                        newGeneration = maxOf(VideoLibraryCache.lastGeneration, updated.generationModified),
+                    )
                     editingMp4Video = null
                     pendingMp4EditRetry = null
-                    refreshToken++
                     snackbarHostState.showSnackbar(context.getString(DsR.string.mp4_edit_saved))
                 }
                 is VideoMetadataEditResult.PermissionRequired -> {
@@ -318,6 +325,7 @@ internal fun VideosTabContent(
                 context = context,
                 existingVideos = if (useExisting) VideoLibraryCache.videos.value else emptyList(),
                 lastGeneration = if (useExisting) VideoLibraryCache.lastGeneration else 0L,
+                store = videoStore,
             )
         ) {
             is VideoScanResult.Success -> {
@@ -643,7 +651,7 @@ internal fun VideosTabContent(
                                 editingMp4Video = video
                                 editingMp4Title = video.title
                             },
-                            bottomPadding = if (selectionMode) 88.dp else 12.dp,
+                            bottomPadding = if (selectionMode) 88.dp else 20.dp,
                         )
                     }
 
@@ -656,7 +664,7 @@ internal fun VideosTabContent(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 8.dp,
-                                bottom = if (selectionMode) 88.dp else 12.dp,
+                                bottom = if (selectionMode) 88.dp else 20.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -678,7 +686,7 @@ internal fun VideosTabContent(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 8.dp,
-                                bottom = if (selectionMode) 88.dp else 12.dp,
+                                bottom = if (selectionMode) 88.dp else 20.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {

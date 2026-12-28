@@ -429,11 +429,23 @@ interface TrackDao {
             val oldPlaylistRefs = getPlaylistRefsByTrackIdInternal(trackId)
             val existingTargetTrack = existingTargetTrackInitial
 
+            val donorTracksForDate = donorTrackIds
+                .filter { it > 0L && it != trackId && it != targetId }
+                .distinct()
+                .mapNotNull { getTrackById(it) }
+            val preservedDateAdded = (
+                listOfNotNull(existingTrack.dateAdded, existingTargetTrack?.dateAdded) +
+                    donorTracksForDate.map { it.dateAdded }
+                )
+                .filter { it > 0L }
+                .minOrNull() ?: existingTrack.dateAdded
+
             val migratedTrack = existingTrack.copy(
                 id = targetId,
                 title = newTitle,
                 fileName = newFileName,
                 size = newSizeBytes,
+                dateAdded = preservedDateAdded,
                 dateModified = newDateModifiedSec,
                 uri = newUri,
                 albumArtUri = newAlbumArtUri,
@@ -465,6 +477,9 @@ interface TrackDao {
                     dateModified = migratedTrack.dateModified,
                     fileName = migratedTrack.fileName,
                 )
+                if (preservedDateAdded > 0L) {
+                    updateTrackDateAddedIfEarlier(targetId, preservedDateAdded)
+                }
                 if (migratedTrack.lastPlayedPosition > 0L) {
                     updateLastPlayedPosition(targetId, migratedTrack.lastPlayedPosition)
                 }
@@ -473,6 +488,17 @@ interface TrackDao {
                 }
                 if (migratedTrack.isHidden) {
                     setHidden(targetId, true)
+                }
+                if (migratedTrack.playCount > (existingTargetTrack?.playCount ?: 0) ||
+                    migratedTrack.lastPlayedAtMs > (existingTargetTrack?.lastPlayedAtMs ?: 0L) ||
+                    migratedTrack.skipCount > (existingTargetTrack?.skipCount ?: 0)
+                ) {
+                    updateMergedPlaybackStats(
+                        trackId = targetId,
+                        playCount = migratedTrack.playCount,
+                        lastPlayedAtMs = migratedTrack.lastPlayedAtMs,
+                        skipCount = migratedTrack.skipCount,
+                    )
                 }
             }
 
@@ -751,7 +777,11 @@ interface TrackDao {
             ?: 0L
         val mergedLastPlayedAt = allRows.maxOf { it.lastPlayedAtMs }
         val mergedSkipCount = allRows.maxOf { it.skipCount }
+        val earliestPositiveDateAdded = allRows.map { it.dateAdded }.filter { it > 0L }.minOrNull() ?: 0L
 
+        if (earliestPositiveDateAdded > 0L && (keeper.dateAdded <= 0L || earliestPositiveDateAdded < keeper.dateAdded)) {
+            updateTrackDateAddedIfEarlier(keeperId, earliestPositiveDateAdded)
+        }
         if (mergedFavorite && !keeper.isFavorite) setFavorite(keeperId, true)
         if (mergedHidden && !keeper.isHidden) setHidden(keeperId, true)
         if (mergedLastPos > 0L && keeper.lastPlayedPosition == 0L) {
@@ -1071,7 +1101,7 @@ interface TrackDao {
             duration = :duration,
             size = :size,
             mimeType = :mimeType,
-            dateAdded = :dateAdded,
+            dateAdded = CASE WHEN dateAdded > 0 THEN dateAdded ELSE :dateAdded END,
             dateModified = :dateModified,
             uri = :uri,
             albumArtUri = :albumArtUri,
@@ -1095,6 +1125,17 @@ interface TrackDao {
         dateModified: Long = 0L,
         fileName: String = "",
     )
+
+    @Query(
+        """
+        UPDATE tracks
+        SET dateAdded = :originalDateAdded
+        WHERE id = :trackId
+          AND :originalDateAdded > 0
+          AND (dateAdded <= 0 OR :originalDateAdded < dateAdded)
+        """,
+    )
+    suspend fun updateTrackDateAddedIfEarlier(trackId: Long, originalDateAdded: Long)
 
     @Query("SELECT id FROM tracks WHERE mediaType = :mediaType AND source = :source AND isTrashed = 0")
     suspend fun getTrackIdsByTypeAndSource(mediaType: String, source: String): List<Long>

@@ -62,7 +62,7 @@ object IncrementalLibrarySync {
         if (existing.dateModified != candidate.dateModified) return true
         if (existing.size != candidate.size) return true
         if (existing.duration != candidate.duration) return true
-        if (existing.dateAdded != candidate.dateAdded) return true
+        if (existing.dateAdded <= 0L && candidate.dateAdded > 0L) return true
         if (existing.uri != candidate.contentUri) return true
         if (existing.folderPath != candidate.folderPath) return true
         if (existing.mimeType != candidate.mimeType) return true

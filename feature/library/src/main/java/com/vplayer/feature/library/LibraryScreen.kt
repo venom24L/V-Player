@@ -938,21 +938,37 @@ fun LibraryScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            LiveMiniPlayerHost(
-                fallbackState = playerState,
-                livePlayerStateFlow = livePlayerStateFlow,
-                showTotalDuration = showMiniPlayerTotalDuration,
-                onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipNext = onSkipNext,
-                onOpenFullPlayer = onOpenFullPlayer,
-            )
+            if (currentTab != LibraryTab.VIDEOS) {
+                LiveMiniPlayerHost(
+                    fallbackState = playerState,
+                    livePlayerStateFlow = livePlayerStateFlow,
+                    showTotalDuration = showMiniPlayerTotalDuration,
+                    onToggleTimeDisplay = onToggleMiniPlayerTimeDisplay,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext,
+                    onOpenFullPlayer = onOpenFullPlayer,
+                )
+            }
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
             NothingDotGridBackground(modifier = Modifier.fillMaxSize())
 
-            val bodyBottomModifier = if (playerState.currentTrack == null) {
+            val hasActiveTrackFlow = remember(livePlayerStateFlow) {
+                livePlayerStateFlow
+                    ?.map { it.currentTrack != null }
+                    ?.distinctUntilChanged()
+            }
+            val liveHasActiveTrack = if (hasActiveTrackFlow != null) {
+                val collected by hasActiveTrackFlow.collectAsStateWithLifecycle(
+                    initialValue = livePlayerStateFlow?.value?.currentTrack != null,
+                )
+                collected
+            } else {
+                playerState.currentTrack != null
+            }
+
+            val bodyBottomModifier = if (currentTab == LibraryTab.VIDEOS || !liveHasActiveTrack) {
                 Modifier.windowInsetsPadding(WindowInsets.navigationBars)
             } else {
                 Modifier.padding(bottom = innerPadding.calculateBottomPadding())

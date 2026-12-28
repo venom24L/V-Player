@@ -299,17 +299,27 @@ fun VideoPlayerRoute(
         if (clean.isEmpty()) return
         isSavingEdit = true
         scope.launch {
-            val result = VideoScanner.updateVideoMetadata(context, targetVideo, clean)
+            val result = VideoScanner.updateVideoMetadata(context, targetVideo, clean, store = videoStore)
             isSavingEdit = false
             when (result) {
                 is VideoMetadataEditResult.Success -> {
-                    val updated = result.updatedVideo
-                    videoStore.updateRenamedVideoReferences(targetVideo.stableKey, updated)
-                    val nextList = VideoLibraryCache.videos.value.map { existing ->
-                        if (existing.stableKey == targetVideo.stableKey) updated else existing
-                    }
+                    val updated = videoStore.recordVideoMetadataEdit(targetVideo, result.updatedVideo)
+                    val nextList = VideoScanner.sortNewestFirst(
+                        VideoLibraryCache.videos.value.map { existing ->
+                            if (existing.stableKey == targetVideo.stableKey ||
+                                (targetVideo.id > 0L && existing.id == targetVideo.id)
+                            ) {
+                                updated
+                            } else {
+                                existing
+                            }
+                        },
+                    )
                     if (nextList.isNotEmpty()) {
-                        VideoLibraryCache.update(nextList, VideoLibraryCache.lastGeneration)
+                        VideoLibraryCache.update(
+                            videos = nextList,
+                            newGeneration = maxOf(VideoLibraryCache.lastGeneration, updated.generationModified),
+                        )
                     }
                     currentVideoMeta = updated
                     videoTitle = updated.title
@@ -495,7 +505,7 @@ fun VideoPlayerRoute(
         isBuffering = true
         playbackError = null
         try {
-            val meta = VideoScanner.resolveVideoMeta(context, currentVideoUri, defaultTitle)
+            val meta = VideoScanner.resolveVideoMeta(context, currentVideoUri, defaultTitle, store = videoStore)
             currentVideoMeta = meta
             videoTitle = meta.title
             if (meta.durationMs > 0L) {
