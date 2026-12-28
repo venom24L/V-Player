@@ -503,4 +503,226 @@ class SequentialModeSwitchTest {
             runBlocking { sessionStore.clear() }
         }
     }
+
+    @Test
+    fun `enabling shuffle from deep in sequential queue shuffles entire library above and below without interruption`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            prefsStore.setIncludeLongTracksInShuffle(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.clear()
+        }
+
+        val (serviceController, service, controller) = createBoundSession(app, effectsStore, prefsStore, sessionStore)
+        try {
+            val libraryTracks = buildLibraryTracks(app) // 12 tracks; id 111 (index 10) is > 15m
+            val eligibleIds = libraryTracks.filter { it.id != 111L }.map { it.id }.toSet()
+
+            // Pick a song deep near the bottom (index 9 of 12, only 2 tracks below, 9 tracks above).
+            val deepIndex = 9
+            val deepTrack = libraryTracks[deepIndex]
+            controller.playTrack(deepTrack, libraryTracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null &&
+                    s.player.mediaItemCount == libraryTracks.size &&
+                    s.player.currentMediaItemIndex == deepIndex &&
+                    s.player.playbackState == Player.STATE_READY
+            }
+            val session = service.sessions.first()
+            val player = session.player
+            controller.seekTo(8_000L)
+            waitUntil { player.currentPosition >= 7_500L && player.playWhenReady }
+
+            var seekDiscontinuities = 0
+            var transitions = 0
+            var idleStates = 0
+            val listener = object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                        reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                    ) {
+                        seekDiscontinuities++
+                    }
+                }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    transitions++
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_IDLE) {
+                        idleStates++
+                    }
+                }
+            }
+            player.addListener(listener)
+
+            // Switch from Sequential -> Shuffle while positioned deep in the queue.
+            controller.enableOrReshuffle()
+            waitUntil {
+                session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false) &&
+                    controller.uiState.value.isShuffleEnabled &&
+                    player.currentMediaItemIndex == 0 &&
+                    player.mediaItemCount == eligibleIds.size
+            }
+            player.removeListener(listener)
+
+            val afterIds = mediaIds(session)
+            assertEquals("Zero seek discontinuities allowed", 0, seekDiscontinuities)
+            assertEquals("Active track must not transition/reload", 0, transitions)
+            assertEquals("Player must not enter STATE_IDLE", 0, idleStates)
+            assertTrue("Must keep playing", player.playWhenReady)
+            assertTrue("Position must be preserved", player.currentPosition >= 7_500L)
+            assertEquals(deepTrack.id, afterIds.first())
+            assertEquals(0, player.currentMediaItemIndex)
+            assertEquals("Entire library (minus >15m track) must be in shuffled queue", eligibleIds, afterIds.toSet())
+            assertEquals("UI queue must match ExoPlayer queue", afterIds, controller.uiState.value.queue.map { it.id })
+            val tracksAbove = libraryTracks.subList(0, deepIndex).map { it.id }
+            assertTrue(
+                "All tracks above the picked song must appear in upcoming shuffle queue",
+                tracksAbove.all { it in afterIds.drop(1) },
+            )
+            assertFalse("Excluded >15m track must be omitted when option is off", 111L in afterIds)
+
+            // Also verify turning shuffle OFF restores the excluded >15m track into the full sequential queue.
+            controller.setShuffleEnabled(false)
+            waitUntil {
+                !controller.uiState.value.isShuffleEnabled &&
+                    mediaIds(session).size == libraryTracks.size
+            }
+            assertTrue("Excluded >15m track must be restored on Sequential", 111L in mediaIds(session))
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+            runBlocking { sessionStore.clear() }
+        }
+    }
+
+    @Test
+    fun `notification COMMAND_TOGGLE_SHUFFLE from last track in sequential queue shuffles all earlier tracks without interruption`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            prefsStore.setIncludeLongTracksInShuffle(true)
+            effectsStore.savePlaybackSpeed(1.0f)
+            sessionStore.clear()
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val binder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(binder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            binder!!,
+        )
+
+        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+        val mcFuture = MediaController.Builder(app, token).buildAsync()
+        waitUntil { mcFuture.isDone }
+        val mc = mcFuture.get()
+        val libraryTracks = buildLibraryTracks(app)
+        val allIds = libraryTracks.map { it.id }.toSet()
+
+        try {
+            val controller = Media3PlayerController(
+                context = app,
+                preferencesStore = effectsStore,
+                appPreferencesStore = prefsStore,
+                ioDispatcher = Dispatchers.IO,
+                playbackSessionStore = sessionStore,
+            )
+            try {
+                // Start on the VERY LAST track in Sequential mode (0 tracks below, 11 tracks above).
+                val lastTrack = libraryTracks.last()
+                controller.playTrack(lastTrack, libraryTracks, source = PlaybackSource.LIBRARY)
+                waitUntil {
+                    val s = service.sessions.firstOrNull()
+                    s != null &&
+                        s.player.mediaItemCount == libraryTracks.size &&
+                        s.player.currentMediaItemIndex == libraryTracks.lastIndex &&
+                        s.player.playbackState == Player.STATE_READY
+                }
+                val session = service.sessions.first()
+                val player = session.player
+                controller.seekTo(6_000L)
+                waitUntil { player.currentPosition >= 5_500L && player.playWhenReady }
+
+                var seekDiscontinuities = 0
+                var transitions = 0
+                var idleStates = 0
+                val listener = object : Player.Listener {
+                    override fun onPositionDiscontinuity(
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
+                        reason: Int,
+                    ) {
+                        if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                            reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                        ) {
+                            seekDiscontinuities++
+                        }
+                    }
+
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        transitions++
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_IDLE) {
+                            idleStates++
+                        }
+                    }
+                }
+                player.addListener(listener)
+
+                val onFuture = mc.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY), Bundle.EMPTY)
+                waitUntil {
+                    onFuture.isDone &&
+                        session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false) &&
+                        player.currentMediaItemIndex == 0 &&
+                        player.mediaItemCount == libraryTracks.size
+                }
+                player.removeListener(listener)
+
+                val afterIds = mediaIds(session)
+                assertEquals(0, seekDiscontinuities)
+                assertEquals(0, transitions)
+                assertEquals(0, idleStates)
+                assertTrue(player.playWhenReady)
+                assertTrue(player.currentPosition >= 5_500L)
+                assertEquals(lastTrack.id, afterIds.first())
+                assertEquals(0, player.currentMediaItemIndex)
+                assertEquals("All 12 tracks must be shuffled around the last track", allIds, afterIds.toSet())
+                assertEquals("All 11 earlier tracks must follow in shuffled upcoming order", 11, afterIds.drop(1).size)
+                assertNotEquals(libraryTracks.dropLast(1).map { it.id }, afterIds.drop(1))
+            } finally {
+                controller.release()
+            }
+        } finally {
+            mc.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+            runBlocking { sessionStore.clear() }
+        }
+    }
 }

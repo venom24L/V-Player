@@ -766,12 +766,6 @@ object VideoScanner {
         val uri = runCatching { Uri.parse(video.contentUri) }.getOrNull()
             ?: return@withContext VideoMetadataEditResult.Failure("Invalid video URI")
 
-        val sanitizedBase = com.vplayer.core.data.local.mediastore.AudioFileNameUtils
-            .sanitizeFileBaseName(cleanTitle, fallback = "video")
-        val ext = com.vplayer.core.data.local.mediastore.AudioFileNameUtils
-            .extractExtension(video.displayName, video.mimeType)
-            .ifBlank { if (video.isMp4) "mp4" else "" }
-        val newDisplayName = if (ext.isNotEmpty()) "$sanitizedBase.$ext" else sanitizedBase
         val appContext = context.applicationContext ?: context
         val playbackStore = store ?: runCatching { VideoPlaybackStore.getInstance(appContext) }.getOrNull()
         val preservedDateAddedSec = listOfNotNull(
@@ -780,28 +774,74 @@ object VideoScanner {
         ).filter { it > 0L }.minOrNull() ?: video.dateAddedSec
 
         try {
+            val existingSiblings = queryVideoFolderSiblingNames(
+                contentResolver = appContext.contentResolver,
+                video = video,
+            )
+            val newDisplayName = com.vplayer.core.data.local.mediastore.AudioFileNameUtils.resolveUniqueFileName(
+                desiredTitle = cleanTitle,
+                currentFileName = video.displayName.ifBlank {
+                    if (video.isMp4) "video.mp4" else "video"
+                },
+                mimeType = video.mimeType,
+                existingSiblingNames = existingSiblings,
+            )
+            val shouldRename = !newDisplayName.equals(video.displayName, ignoreCase = false)
+            val originalTimestamps = queryVideoTimestamps(appContext.contentResolver, uri)
+            val targetDateAddedSec = preservedDateAddedSec.takeIf { it > 0L }
+                ?: originalTimestamps.first.takeIf { it > 0L }
+                ?: 0L
+            val targetDateModifiedSec = originalTimestamps.second.takeIf { it > 0L }
+                ?: video.dateModifiedSec.takeIf { it > 0L }
+                ?: 0L
+
             val pathBeforeUpdate = queryVideoFilePath(appContext.contentResolver, uri)
-            val values = android.content.ContentValues().apply {
+            val primaryValues = android.content.ContentValues().apply {
                 put(MediaStore.Video.Media.TITLE, cleanTitle)
-                put(MediaStore.Video.Media.DISPLAY_NAME, newDisplayName)
+                if (shouldRename) {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, newDisplayName)
+                }
+                if (targetDateAddedSec > 0L) {
+                    put(MediaStore.Video.Media.DATE_ADDED, targetDateAddedSec)
+                }
+                if (targetDateModifiedSec > 0L) {
+                    put(MediaStore.Video.Media.DATE_MODIFIED, targetDateModifiedSec)
+                }
             }
-            val updatedRows = appContext.contentResolver.update(uri, values, null, null)
+            var updatedRows = try {
+                appContext.contentResolver.update(uri, primaryValues, null, null)
+            } catch (se: SecurityException) {
+                throw se
+            } catch (_: Throwable) {
+                0
+            }
+            if (updatedRows <= 0 && (targetDateAddedSec > 0L || targetDateModifiedSec > 0L)) {
+                // Some OEM MediaProviders reject explicit DATE_ADDED / DATE_MODIFIED writes.
+                val fallbackValues = android.content.ContentValues().apply {
+                    put(MediaStore.Video.Media.TITLE, cleanTitle)
+                    if (shouldRename) {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, newDisplayName)
+                    }
+                }
+                updatedRows = appContext.contentResolver.update(uri, fallbackValues, null, null)
+            }
             if (updatedRows <= 0) {
                 return@withContext VideoMetadataEditResult.Failure("MediaStore update returned 0 rows")
             }
 
-            // Ask MediaScanner to re-index the renamed file immediately so MediaStore stays in sync.
-            val pathAfterUpdate = queryVideoFilePath(appContext.contentResolver, uri)
-                ?: pathBeforeUpdate?.let { oldPath ->
-                    File(oldPath).parentFile?.let { File(it, newDisplayName).absolutePath }
-                }
+            // Only scan the NEW destination path (never the old deleted path) to avoid phantom/duplicate rows.
+            val pathAfterUpdate = if (shouldRename) {
+                queryVideoFilePath(appContext.contentResolver, uri)
+                    ?: pathBeforeUpdate?.let { oldPath ->
+                        File(oldPath).parentFile?.let { File(it, newDisplayName).absolutePath }
+                    }
+            } else {
+                null
+            }
             val scannedUri = if (!pathAfterUpdate.isNullOrBlank()) {
-                val paths = listOfNotNull(pathAfterUpdate, pathBeforeUpdate?.takeIf { it != pathAfterUpdate })
-                    .distinct()
-                    .toTypedArray()
                 awaitMediaScan(
                     context = appContext,
-                    paths = paths,
+                    paths = arrayOf(pathAfterUpdate),
                     mimeType = video.mimeType.takeIf { it.startsWith("video/") },
                     preferredPath = pathAfterUpdate,
                 )
@@ -828,6 +868,7 @@ object VideoScanner {
                     refreshedRow?.dateAddedSec ?: video.dateAddedSec
                 },
                 dateModifiedSec = refreshedRow?.dateModifiedSec?.takeIf { it > 0L }
+                    ?: targetDateModifiedSec.takeIf { it > 0L }
                     ?: (System.currentTimeMillis() / 1_000L),
             )
             val persistedVideo = playbackStore?.recordVideoMetadataEdit(
@@ -850,6 +891,85 @@ object VideoScanner {
             AppErrorLog.record("VideoScanner", "updateVideoMetadata failed for uri=$uri", t)
             VideoMetadataEditResult.Failure(t.localizedMessage ?: "Failed updating MP4 metadata")
         }
+    }
+
+    private fun queryVideoTimestamps(contentResolver: ContentResolver, uri: Uri): Pair<Long, Long> =
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Video.Media.DATE_ADDED, MediaStore.Video.Media.DATE_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (!c.moveToFirst()) return@use 0L to 0L
+                val addedIdx = c.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                val modIdx = c.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                val added = if (addedIdx >= 0 && !c.isNull(addedIdx)) c.getLong(addedIdx) else 0L
+                val mod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
+                added to mod
+            } ?: (0L to 0L)
+        }.getOrDefault(0L to 0L)
+
+    private fun queryVideoFolderSiblingNames(
+        contentResolver: ContentResolver,
+        video: VideoItem,
+    ): Set<String> {
+        val siblings = HashSet<String>()
+        val folder = video.folderPath.trim().trimEnd('/')
+        if (folder.isEmpty()) return siblings
+        val collection = resolveVideoCollectionUri()
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.RELATIVE_PATH)
+        } else {
+            @Suppress("DEPRECATION")
+            arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DATA)
+        }
+        val relWithSlash = "$folder/"
+        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "(${MediaStore.Video.Media.RELATIVE_PATH} = ? OR ${MediaStore.Video.Media.RELATIVE_PATH} = ?) AND ${MediaStore.Video.Media._ID} != ?"
+        } else {
+            @Suppress("DEPRECATION")
+            "${MediaStore.Video.Media.DATA} LIKE ? AND ${MediaStore.Video.Media._ID} != ?"
+        }
+        val args = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(relWithSlash, folder, video.id.toString())
+        } else {
+            arrayOf("$folder/%", video.id.toString())
+        }
+        runCatching {
+            contentResolver.query(collection, projection, selection, args, null)?.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.Video.Media._ID)
+                val nameIdx = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+                val dataIdx = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    @Suppress("DEPRECATION")
+                    c.getColumnIndex(MediaStore.Video.Media.DATA)
+                } else {
+                    -1
+                }
+                while (c.moveToNext()) {
+                    if (idIdx >= 0 && !c.isNull(idIdx) && c.getLong(idIdx) == video.id) continue
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && relIdx >= 0 && !c.isNull(relIdx)) {
+                        val rowFolder = c.getString(relIdx).orEmpty().trim().trimEnd('/')
+                        if (rowFolder.isNotEmpty() && !rowFolder.equals(folder, ignoreCase = true)) continue
+                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && dataIdx >= 0 && !c.isNull(dataIdx)) {
+                        val parent = c.getString(dataIdx).orEmpty().substringBeforeLast('/', "").trimEnd('/')
+                        if (parent.isNotEmpty() && parent != folder) continue
+                    }
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) {
+                        val name = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: continue
+                        if (video.displayName.isNotBlank() && name.equals(video.displayName, ignoreCase = true)) continue
+                        siblings.add(name)
+                    }
+                }
+            }
+        }
+        return siblings
     }
 
     @Suppress("DEPRECATION")

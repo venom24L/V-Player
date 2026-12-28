@@ -1222,13 +1222,27 @@ class PlaybackService : MediaSessionService() {
             return
         }
 
+        // When transitioning from Sequential -> Shuffle, items before currentIdx are just sorted
+        // library entries above the picked song, not listening history — pool the entire queue.
+        // When reshuffling while already in Shuffle, keep played history + current item untouched.
+        val shuffleWholeQueue = !appShuffleEnabled
         val currentIdx = exo.currentMediaItemIndex.coerceIn(0, count - 1)
         val currentItems = snapshotMediaItems(exo)
         val activeItem = currentItems[currentIdx]
         val activeMediaId = activeItem.mediaId
         val activeArtist = activeItem.mediaMetadata.artist?.toString()
-        val historyAndCurrent = currentItems.subList(0, currentIdx + 1)
-        val existingUpcoming = if (currentIdx + 1 < currentItems.size) {
+        val historyAndCurrent = if (shuffleWholeQueue) {
+            listOf(activeItem)
+        } else {
+            currentItems.subList(0, currentIdx + 1)
+        }
+        val existingUpcoming = if (shuffleWholeQueue) {
+            ArrayList<MediaItem>((currentItems.size - 1).coerceAtLeast(0)).apply {
+                for (i in currentItems.indices) {
+                    if (i != currentIdx) add(currentItems[i])
+                }
+            }
+        } else if (currentIdx + 1 < currentItems.size) {
             currentItems.subList(currentIdx + 1, currentItems.size)
         } else {
             emptyList()
@@ -1278,7 +1292,16 @@ class PlaybackService : MediaSessionService() {
                     activeExo.shuffleModeEnabled = false
                 }
                 appShuffleEnabled = true
-                replaceUpcomingItemsInPlace(activeExo, safeIdx, newUpcoming)
+                if (shuffleWholeQueue) {
+                    replaceItemsAroundActiveInPlace(
+                        exo = activeExo,
+                        activeIndex = safeIdx,
+                        beforeItems = emptyList(),
+                        afterItems = newUpcoming,
+                    )
+                } else {
+                    replaceUpcomingItemsInPlace(activeExo, safeIdx, newUpcoming)
+                }
                 lastQueueSignature = snapshotMediaIds(activeExo)
                 publishShuffleStateToSession(true)
                 prefetchAdjacentNotificationArtwork(activeExo)
@@ -1510,6 +1533,8 @@ class PlaybackService : MediaSessionService() {
             if (replaceFrom < replaceTo) {
                 exo.removeMediaItems(replaceFrom, replaceTo)
             }
+        } else if (replaceFrom >= replaceTo) {
+            exo.addMediaItems(replaceFrom, newUpcoming)
         } else {
             exo.replaceMediaItems(replaceFrom, replaceTo, newUpcoming)
         }

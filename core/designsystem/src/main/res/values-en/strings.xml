@@ -616,7 +616,7 @@
     <string name="font_option_pacifico">Pacifico</string>
     <string name="edit_info_direct_file_hint">Title and cover are saved directly inside the file tags without renaming the file.</string>
     <string name="edit_info_rename_file_label">Also rename file</string>
-    <string name="edit_info_rename_file_warning">Warning: Renaming the file may make it appear as a new file in other apps.</string>
+    <string name="edit_info_rename_file_warning">Renames in place while keeping the same ID and original dates (apps tracking by file path may show the new name).</string>
     <string name="edit_info_file_updated">File updated successfully</string>
     <string name="edit_info_file_permission_denied">Write permission cancelled; original file was left untouched</string>
     <string name="edit_info_file_failed">Could not update file; original file was left untouched</string>

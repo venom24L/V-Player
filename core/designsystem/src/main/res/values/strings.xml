@@ -616,7 +616,7 @@
     <string name="font_option_pacifico">Pacifico</string>
     <string name="edit_info_direct_file_hint">يُحفظ العنوان والغلاف في وسوم الملف مباشرة دون تغيير اسم الملف.</string>
     <string name="edit_info_rename_file_label">تغيير اسم الملف أيضاً</string>
-    <string name="edit_info_rename_file_warning">تنبيه: تغيير اسم الملف قد يجعله يظهر كملف جديد في التطبيقات الأخرى.</string>
+    <string name="edit_info_rename_file_warning">يُعيد تسمية الملف في مكانه مع الحفاظ على معرّفه وتواريخه الأصلية (التطبيقات التي تعتمد على المسار فقط قد ترى الاسم الجديد).</string>
     <string name="edit_info_file_updated">تم تحديث الملف الأصلي بنجاح</string>
     <string name="edit_info_file_permission_denied">تم إلغاء إذن التعديل؛ بقي الملف الأصلي كما هو</string>
     <string name="edit_info_file_failed">تعذر تعديل الملف؛ بقي الملف الأصلي كما هو</string>

@@ -1079,8 +1079,22 @@ class Media3PlayerController private constructor(
             ?.takeIf { it >= 0 }
             ?: 0
         val activeTrack = currentQueue[currentIdx]
-        val historyAndCurrent = ArrayList(currentQueue.subList(0, currentIdx + 1))
-        val existingUpcoming = if (currentIdx + 1 < currentQueue.size) {
+        // When transitioning from Sequential -> Shuffle, tracks before currentIdx are just sorted
+        // library entries above the picked song, not listening history — pool the entire queue.
+        // When reshuffling while already in Shuffle, keep played history + current track untouched.
+        val shuffleWholeQueue = !state.isShuffleEnabled
+        val historyAndCurrent = if (shuffleWholeQueue) {
+            listOf(activeTrack)
+        } else {
+            ArrayList(currentQueue.subList(0, currentIdx + 1))
+        }
+        val existingUpcoming = if (shuffleWholeQueue) {
+            ArrayList<MediaTrack>((currentQueue.size - 1).coerceAtLeast(0)).apply {
+                for (i in currentQueue.indices) {
+                    if (i != currentIdx) add(currentQueue[i])
+                }
+            }
+        } else if (currentIdx + 1 < currentQueue.size) {
             currentQueue.subList(currentIdx + 1, currentQueue.size)
         } else {
             emptyList()
@@ -1133,11 +1147,20 @@ class Media3PlayerController private constructor(
                 }
                 if (controller.mediaItemCount > 0) {
                     val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
-                    replaceUpcomingItemsSafely(
-                        controller = controller,
-                        activeIndex = safeCtrlIdx,
-                        newUpcoming = newUpcoming,
-                    )
+                    if (shuffleWholeQueue) {
+                        applySequentialOrderSafely(
+                            controller = controller,
+                            activeIndex = safeCtrlIdx,
+                            beforeTracks = emptyList(),
+                            afterTracks = newUpcoming,
+                        )
+                    } else {
+                        replaceUpcomingItemsSafely(
+                            controller = controller,
+                            activeIndex = safeCtrlIdx,
+                            newUpcoming = newUpcoming,
+                        )
+                    }
                 }
                 sendSetAppShuffleEnabled(controller, true)
             } finally {
@@ -1411,7 +1434,11 @@ class Media3PlayerController private constructor(
         }
         val mediaItems = newUpcoming.map { it.toMediaItem() }
         try {
-            controller.replaceMediaItems(replaceFrom, replaceTo, mediaItems)
+            if (replaceFrom >= replaceTo) {
+                controller.addMediaItems(replaceFrom, mediaItems)
+            } else {
+                controller.replaceMediaItems(replaceFrom, replaceTo, mediaItems)
+            }
         } catch (t: Throwable) {
             AppErrorLog.record(
                 tag = "MediaController.reshuffle",

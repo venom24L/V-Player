@@ -2689,6 +2689,183 @@ class ApplyTitleToFileTest {
             assertTrue("Expected added=0 on every sync, logs=$syncLines", syncLines.all { it.contains("added=0") })
         }
 
+    @Test
+    fun `rename-only with byte-identical file skips write descriptor and preserves DATE_ADDED and DATE_MODIFIED`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 7701L
+            val originalBytes = "UNCHANGED_AUDIO_CONTENT".toByteArray()
+            val backingFile = createTempAudioFile("old_song.mp3", originalBytes)
+            var writeFdOpened = false
+            val updateSnapshots = mutableListOf<ContentValues>()
+            var currentName = "old_song.mp3"
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    if (uri.lastPathSegment == trackId.toString()) {
+                        return MatrixCursor(
+                            arrayOf(
+                                MediaStore.Audio.Media.DISPLAY_NAME,
+                                MediaStore.Audio.Media.SIZE,
+                                MediaStore.Audio.Media.DATE_ADDED,
+                                MediaStore.Audio.Media.DATE_MODIFIED,
+                                MediaStore.Audio.Media.RELATIVE_PATH,
+                            ),
+                        ).apply {
+                            addRow(arrayOf<Any>(currentName, backingFile.length(), 1_600_000_000L, 1_600_000_500L, "Music/"))
+                        }
+                    }
+                    return MatrixCursor(arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME))
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (mode.contains("w")) writeFdOpened = true
+                    return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    if (values != null) {
+                        updateSnapshots += ContentValues(values)
+                        values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)?.let { currentName = it }
+                    }
+                    return 1
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mpeg"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val noOpTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult =
+                    TagEditResult.Success(newTitle)
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, noOpTagEditor, Dispatchers.Unconfined)
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "New Title",
+                    originalTitle = "New Title",
+                    fileName = "old_song.mp3",
+                    sizeBytes = originalBytes.size.toLong(),
+                ),
+                requestedTitle = "New Title",
+                renameFile = true,
+            )
+
+            assertTrue("Expected Success but got $result", result is AudioFileUpdateResult.Success)
+            val success = result as AudioFileUpdateResult.Success
+            assertEquals("New Title.mp3", success.newFileName)
+            assertEquals(trackId, success.newTrackId)
+            assertFalse("Must NOT open write FD when audio bytes are identical", writeFdOpened)
+            assertEquals(1, updateSnapshots.size)
+            val committed = updateSnapshots.single()
+            assertEquals("New Title.mp3", committed.getAsString(MediaStore.Audio.Media.DISPLAY_NAME))
+            assertEquals("New Title", committed.getAsString(MediaStore.Audio.Media.TITLE))
+            assertEquals(1_600_000_000L, committed.getAsLong(MediaStore.Audio.Media.DATE_ADDED))
+            assertEquals(1_600_000_500L, committed.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED))
+        }
+
+    @Test
+    fun `tag edit with rename uses IS_PENDING isolation preserves dates and clears pending atomically`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val trackId = 7702L
+            val originalBytes = "OLD_AUDIO".toByteArray()
+            val updatedBytes = "NEW_TAGGED_AUDIO_BYTES".toByteArray()
+            val backingFile = createTempAudioFile("before.mp3", originalBytes)
+            val events = mutableListOf<String>()
+            var currentName = "before.mp3"
+            var isPending = 0
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    if (uri.lastPathSegment == trackId.toString()) {
+                        return MatrixCursor(
+                            arrayOf(
+                                MediaStore.Audio.Media.DISPLAY_NAME,
+                                MediaStore.Audio.Media.SIZE,
+                                MediaStore.Audio.Media.DATE_ADDED,
+                                MediaStore.Audio.Media.DATE_MODIFIED,
+                                MediaStore.Audio.Media.RELATIVE_PATH,
+                            ),
+                        ).apply {
+                            addRow(arrayOf<Any>(currentName, backingFile.length(), 1_650_000_000L, 1_650_000_999L, "Music/"))
+                        }
+                    }
+                    return MatrixCursor(arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME))
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (mode.contains("w")) {
+                        events += "write(pending=$isPending)"
+                        return ParcelFileDescriptor.open(
+                            backingFile,
+                            ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE,
+                        )
+                    }
+                    return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    if (values == null) return 0
+                    val pendingVal = values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)
+                    val nameVal = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val addedVal = values.getAsLong(MediaStore.Audio.Media.DATE_ADDED)
+                    val modVal = values.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)
+                    if (pendingVal != null) isPending = pendingVal
+                    if (nameVal != null) currentName = nameVal
+                    events += "update(pending=$pendingVal,name=$nameVal,added=$addedVal,mod=$modVal)"
+                    return 1
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun getType(uri: Uri): String = "audio/mpeg"
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val modifyingTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, modifyingTagEditor, Dispatchers.Unconfined)
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "before",
+                    originalTitle = "before",
+                    fileName = "before.mp3",
+                    sizeBytes = originalBytes.size.toLong(),
+                ),
+                requestedTitle = "after",
+                renameFile = true,
+            )
+
+            assertTrue("Expected Success but got $result", result is AudioFileUpdateResult.Success)
+            assertEquals(0, isPending)
+            assertEquals(
+                listOf(
+                    "update(pending=1,name=null,added=null,mod=null)",
+                    "write(pending=1)",
+                    "update(pending=0,name=after.mp3,added=1650000000,mod=1650000999)",
+                ),
+                events,
+            )
+            assertArrayEquals(updatedBytes, backingFile.readBytes())
+        }
+
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {
         val info = ProviderInfo().apply {
             authority = MediaStore.AUTHORITY
