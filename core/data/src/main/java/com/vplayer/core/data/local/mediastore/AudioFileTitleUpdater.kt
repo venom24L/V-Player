@@ -274,10 +274,12 @@ class AudioFileTitleUpdater @Inject constructor(
 
         var preparedForReplacement = false
         var originalPossiblyModified = false
+        var metadataUpdatedBeforeWrite = false
         var renameCommitted = false
         var markedPending = false
         var postWriteVerified = false
         var keepPendingArtifactsForRetry = false
+        var keepArtifactsOnFailure = false
         var renamedUri: Uri? = null
         var attemptedFileName = currentFileName
 
@@ -367,317 +369,242 @@ class AudioFileTitleUpdater @Inject constructor(
             preparedForReplacement = true
             AppErrorLog.info(tag = TAG, message = "Step 4 OK: player prepared & released FD for trackId=${track.id}")
 
-            // Step 5: Skip disk byte rewrite entirely if the working copy is byte-identical to the original
-            // (e.g. rename-only where the embedded TITLE tag already matches and cover is unchanged).
+            // Step 5: Decide if file bytes need rewriting.
             val contentBytesChanged = coverEdit !is AudioCoverEdit.Keep ||
                 !areFilesByteIdentical(backupFile, workingFile)
 
-            if (shouldRename && contentBytesChanged && !isSafTrack && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                when (val pendingOutcome = setMediaStorePendingOutcome(sourceUri, pending = true)) {
-                    is MetadataUpdateOutcome.SecurityFailure -> {
-                        onRollbackAfterPrepare()
-                        val sender = extractRecoverableIntentSender(pendingOutcome.error, sourceUri)
-                        return@withContext AudioFileUpdateResult.Failure(
-                            kind = AudioFileEditFailureKind.PERMISSION_DENIED,
-                            message = pendingOutcome.error.localizedMessage ?: "Write permission denied",
-                            cause = pendingOutcome.error,
-                            recoverableIntentSender = sender,
-                            permissionTargetUri = sourceUri.toString(),
-                        )
-                    }
-                    MetadataUpdateOutcome.Updated -> {
-                        markedPending = true
-                        AppErrorLog.info(tag = TAG, message = "Step 5a OK: marked IS_PENDING=1 on $sourceUri before writing bytes")
-                    }
-                    MetadataUpdateOutcome.ZeroRows -> {
-                        AppErrorLog.info(tag = TAG, message = "Step 5a: provider ignored IS_PENDING=1 on $sourceUri; continuing safely")
-                    }
-                }
-            }
-
-            if (!contentBytesChanged) {
-                AppErrorLog.info(
-                    tag = TAG,
-                    message = "Step 5 skipped: working copy is byte-identical to original for trackId=${track.id}; skipping disk rewrite",
-                )
-            } else {
-                // Write verified working copy bytes into the SAME original URI (never delete+insert).
-                val writeOutcome = writeTempFileToUriOutcome(workingFile, sourceUri)
-                if (writeOutcome.openedForWrite) {
-                    originalPossiblyModified = true
-                }
-                val writtenBytes = writeOutcome.writtenBytes
-                if (writtenBytes <= 0L || writtenBytes != expectedWorkingSize) {
-                    AppErrorLog.record(
-                        tag = TAG,
-                        message = "Step 5 write failed trackId=${track.id} written=$writtenBytes expected=$expectedWorkingSize opened=${writeOutcome.openedForWrite}; restoring backup if needed",
-                        throwable = writeOutcome.failure,
-                    )
-                    val restoreOutcome = if (originalPossiblyModified) {
-                        val outcome = restoreAndRevertMetadata(
-                            backupFile = backupFile,
-                            currentUri = sourceUri,
-                            originalFileName = currentFileName,
-                            attemptedFileName = currentFileName,
-                            originalTitle = track.originalTitle.ifBlank { track.title },
-                            isSafTrack = isSafTrack,
-                            snapshot = snapshot,
-                            savedVolumeName = savedVolumeName,
-                            mimeType = track.mimeType,
-                            fallbackOriginalUri = sourceUri,
-                            allowInsertFallback = false,
-                            renameCommitted = false,
-                            originalDateAddedSec = beforeDateAddedSec,
-                            originalDateModifiedSec = beforeDateModifiedSec,
-                            clearPending = markedPending,
-                            restoreBytes = true,
-                        )
-                        markedPending = false
-                        outcome
-                    } else {
-                        if (markedPending) {
-                            clearMediaStorePendingBestEffort(sourceUri)
-                            markedPending = false
-                        }
-                        null
-                    }
-                    onRollbackAfterPrepare()
-                    val directSec = writeOutcome.failure as? SecurityException
-                    val effectiveSec = directSec ?: restoreOutcome?.securityException
-                    val permissionUri = if (directSec != null) {
-                        sourceUri
-                    } else {
-                        restoreOutcome?.permissionTargetUri
-                    }
-                    val recoverableSender = when {
-                        directSec != null -> extractRecoverableIntentSender(directSec, sourceUri)
-                        restoreOutcome?.recoverableIntentSender != null -> restoreOutcome.recoverableIntentSender
-                        effectiveSec != null -> extractRecoverableIntentSender(effectiveSec, permissionUri)
-                        else -> null
-                    }
-                    val failureKind = if (effectiveSec != null) {
-                        AudioFileEditFailureKind.PERMISSION_DENIED
-                    } else {
-                        AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
-                    }
-                    return@withContext AudioFileUpdateResult.Failure(
-                        kind = failureKind,
-                        message = writeOutcome.failure?.localizedMessage
-                            ?: "Failed to write verified audio bytes to destination URI",
-                        cause = writeOutcome.failure ?: effectiveSec,
-                        recoverableIntentSender = recoverableSender,
-                        permissionTargetUri = permissionUri?.toString(),
-                        backupFilePath = if (originalPossiblyModified && restoreOutcome?.restoredUri == null && backupFile.exists()) {
-                            backupFile.absolutePath
-                        } else {
-                            null
-                        },
-                    )
-                }
-                AppErrorLog.info(tag = TAG, message = "Step 5 OK: wrote $writtenBytes bytes to same URI $sourceUri")
-            }
-
-            // Step 6: Update DISPLAY_NAME ONLY when filename changed (never overwriting sibling) + MediaStore TITLE.
-            var finalUri: Uri = if (isSafTrack) {
-                if (shouldRename) {
-                    val docRenamed = runCatching {
-                        DocumentsContract.renameDocument(contentResolver, sourceUri, uniqueFileName)
-                    }.onFailure { t ->
-                        AppErrorLog.warn(TAG, "Step 6 SAF renameDocument exception", t)
-                    }.getOrNull()
-                    if (docRenamed == null) {
-                        AppErrorLog.record(TAG, "Step 6 SAF rename failed; restoring from backup")
-                        val restoreOutcome = restoreAndRevertMetadata(
-                            backupFile = backupFile,
-                            currentUri = sourceUri,
-                            originalFileName = currentFileName,
-                            attemptedFileName = uniqueFileName,
-                            originalTitle = track.originalTitle.ifBlank { track.title },
-                            isSafTrack = true,
-                            snapshot = snapshot,
-                            savedVolumeName = null,
-                            mimeType = track.mimeType,
-                            fallbackOriginalUri = sourceUri,
-                            allowInsertFallback = false,
-                            renameCommitted = false,
-                            restoreBytes = originalPossiblyModified,
-                        )
-                        onRollbackAfterPrepare()
-                        return@withContext AudioFileUpdateResult.Failure(
-                            kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
-                            message = "SAF renameDocument failed; restored original file",
-                            backupFilePath = if (restoreOutcome.restoredUri == null && backupFile.exists()) {
-                                backupFile.absolutePath
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                    renamedUri = docRenamed
-                    docRenamed
-                } else {
-                    sourceUri
-                }
-            } else if (!shouldRename) {
-                val titleOnlyCandidatePaths = listOfNotNull(
+            // Step 5 (MediaStore — Android 15 safe order): UPDATE MediaStore BEFORE openFileDescriptor("w")!
+            // On Android 15 (SDK 35), contentResolver.update() after openFileDescriptor("w") returns 0 rows
+            // silently, whereas update-before-write returns rows > 0 reliably on the exact same URI.
+            var finalUri: Uri = sourceUri
+            if (!isSafTrack) {
+                val candidatePaths = listOfNotNull(
                     snapshot.dataPath,
+                    deriveAbsolutePath(snapshot, uniqueFileName),
                     deriveAbsolutePath(snapshot, currentFileName),
                     beforeFilePath,
                 ).distinct()
-                when (
-                    val titleOnlyResult = resolveTitleOnlyUpdateUri(
-                        sourceUri = sourceUri,
-                        effectiveTitle = effectiveTitle,
+
+                if (!shouldRename) {
+                    when (
+                        val titleOnlyResult = resolveTitleOnlyUpdateUri(
+                            sourceUri = sourceUri,
+                            effectiveTitle = effectiveTitle,
+                            originalDateAddedSec = beforeDateAddedSec,
+                            originalDateModifiedSec = beforeDateModifiedSec,
+                            clearPending = false,
+                            dataPaths = candidatePaths,
+                            volumeName = savedVolumeName,
+                        )
+                    ) {
+                        is TitleOnlyUpdateResult.Updated -> {
+                            finalUri = titleOnlyResult.uri
+                            metadataUpdatedBeforeWrite = true
+                            AppErrorLog.info(
+                                tag = TAG,
+                                message = "Step 5 OK (update-before-write): TITLE-only updated on $finalUri title='$effectiveTitle' dateMod=$beforeDateModifiedSec",
+                            )
+                        }
+                        is TitleOnlyUpdateResult.PermissionDenied -> {
+                            val deniedUri = titleOnlyResult.targetUri
+                            AppErrorLog.warn(
+                                tag = TAG,
+                                message = "Step 5 (update-before-write) hit fallback SecurityException on $deniedUri; file NOT written",
+                                throwable = titleOnlyResult.error,
+                            )
+                            val sender = extractRecoverableIntentSender(titleOnlyResult.error, deniedUri)
+                            keepPendingArtifactsForRetry = true
+                            keepArtifactsOnFailure = true
+                            onRollbackAfterPrepare()
+                            return@withContext AudioFileUpdateResult.Failure(
+                                kind = AudioFileEditFailureKind.PERMISSION_DENIED,
+                                message = titleOnlyResult.error.localizedMessage ?: "Write permission denied",
+                                cause = titleOnlyResult.error,
+                                recoverableIntentSender = sender,
+                                permissionTargetUri = deniedUri.toString(),
+                                backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                                pendingMetadataValues = ContentValues(titleOnlyResult.pendingValues),
+                                pendingDateModifiedSec = beforeDateModifiedSec,
+                                pendingDateAddedSec = beforeDateAddedSec,
+                                pendingExpectedTitle = effectiveTitle,
+                                pendingExpectedFileName = currentFileName,
+                                pendingExpectedSizeBytes = expectedWorkingSize,
+                                pendingClearIsPending = false,
+                                pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                                pendingBeforeLastModifiedMs = beforeLastModifiedMs,
+                                pendingCandidatePaths = candidatePaths,
+                                pendingWriteBeforeCommit = true,
+                            )
+                        }
+                        is TitleOnlyUpdateResult.Failed -> {
+                            AppErrorLog.warn(
+                                tag = TAG,
+                                message = "Step 5 (update-before-write) FAILED on $sourceUri (${titleOnlyResult.reason}); file NOT written",
+                            )
+                            keepArtifactsOnFailure = true
+                            onRollbackAfterPrepare()
+                            val retryConsentSender = if (!writePermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                writeRequestIntentSenderOverride?.invoke(sourceUri)
+                                    ?: AudioWriteRequestHelper.createWritePendingIntent(context, sourceUri)?.intentSender
+                            } else {
+                                null
+                            }
+                            if (retryConsentSender != null) {
+                                val retryValues = ContentValues().apply {
+                                    if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
+                                    if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
+                                    if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
+                                }
+                                return@withContext AudioFileUpdateResult.Failure(
+                                    kind = AudioFileEditFailureKind.PERMISSION_DENIED,
+                                    message = titleOnlyResult.reason,
+                                    recoverableIntentSender = retryConsentSender,
+                                    permissionTargetUri = sourceUri.toString(),
+                                    backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                                    pendingMetadataValues = retryValues,
+                                    pendingDateModifiedSec = beforeDateModifiedSec,
+                                    pendingDateAddedSec = beforeDateAddedSec,
+                                    pendingExpectedTitle = effectiveTitle,
+                                    pendingExpectedFileName = currentFileName,
+                                    pendingExpectedSizeBytes = expectedWorkingSize,
+                                    pendingClearIsPending = false,
+                                    pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                                    pendingBeforeLastModifiedMs = beforeLastModifiedMs,
+                                    pendingCandidatePaths = candidatePaths,
+                                    pendingWriteBeforeCommit = true,
+                                )
+                            }
+                            return@withContext AudioFileUpdateResult.Failure(
+                                kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                                message = titleOnlyResult.reason,
+                                backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                                pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                            )
+                        }
+                    }
+                } else {
+                    val usePendingBeforeWrite = contentBytesChanged && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    val updateOutcome = updateMediaStoreMetadataOutcome(
+                        uri = sourceUri,
+                        newTitle = effectiveTitle,
+                        newDisplayName = uniqueFileName,
                         originalDateAddedSec = beforeDateAddedSec,
                         originalDateModifiedSec = beforeDateModifiedSec,
-                        clearPending = markedPending,
-                        dataPaths = titleOnlyCandidatePaths,
-                        volumeName = savedVolumeName,
+                        setPending = usePendingBeforeWrite,
                     )
-                ) {
-                    is TitleOnlyUpdateResult.Updated -> {
-                        markedPending = false
-                        titleOnlyResult.uri
-                    }
-                    is TitleOnlyUpdateResult.PermissionDenied -> {
-                        val deniedUri = titleOnlyResult.targetUri
+                    if (updateOutcome is MetadataUpdateOutcome.SecurityFailure) {
                         AppErrorLog.warn(
                             tag = TAG,
-                            message = "Step 6 TITLE-only update hit fallback SecurityException on URI $deniedUri; keeping pending update for retry after consent",
-                            throwable = titleOnlyResult.error,
+                            message = "Step 5 (update-before-write) rename hit fallback SecurityException for $sourceUri; file NOT written",
+                            throwable = updateOutcome.error,
                         )
-                        val sender = extractRecoverableIntentSender(titleOnlyResult.error, deniedUri)
+                        val recoverableSender = extractRecoverableIntentSender(updateOutcome.error, sourceUri)
                         keepPendingArtifactsForRetry = true
+                        keepArtifactsOnFailure = true
                         onRollbackAfterPrepare()
                         return@withContext AudioFileUpdateResult.Failure(
                             kind = AudioFileEditFailureKind.PERMISSION_DENIED,
-                            message = titleOnlyResult.error.localizedMessage ?: "Write permission denied",
-                            cause = titleOnlyResult.error,
-                            recoverableIntentSender = sender,
-                            permissionTargetUri = deniedUri.toString(),
+                            message = updateOutcome.error.localizedMessage ?: "Write permission denied during rename",
+                            cause = updateOutcome.error,
+                            recoverableIntentSender = recoverableSender,
+                            permissionTargetUri = sourceUri.toString(),
                             backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
-                            pendingMetadataValues = ContentValues(titleOnlyResult.pendingValues),
+                            pendingMetadataValues = ContentValues(updateOutcome.attemptedValues),
                             pendingDateModifiedSec = beforeDateModifiedSec,
                             pendingDateAddedSec = beforeDateAddedSec,
                             pendingExpectedTitle = effectiveTitle,
-                            pendingExpectedFileName = currentFileName,
+                            pendingExpectedFileName = uniqueFileName,
                             pendingExpectedSizeBytes = expectedWorkingSize,
-                            pendingClearIsPending = markedPending,
+                            pendingClearIsPending = usePendingBeforeWrite,
                             pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
                             pendingBeforeLastModifiedMs = beforeLastModifiedMs,
-                            pendingCandidatePaths = titleOnlyCandidatePaths,
-                            pendingWriteBeforeCommit = false,
+                            pendingCandidatePaths = candidatePaths,
+                            pendingWriteBeforeCommit = true,
                         )
                     }
-                    is TitleOnlyUpdateResult.Failed -> {
-                        AppErrorLog.warn(
-                            tag = TAG,
-                            message = "Step 6 TITLE-only update did not commit on $sourceUri (${titleOnlyResult.reason}); aborting without fake fallback success",
-                        )
-                        val restoreOutcome = restoreAndRevertMetadata(
-                            backupFile = backupFile,
-                            currentUri = sourceUri,
-                            originalFileName = currentFileName,
-                            attemptedFileName = currentFileName,
-                            originalTitle = track.originalTitle.ifBlank { track.title },
-                            isSafTrack = false,
-                            snapshot = snapshot,
-                            savedVolumeName = savedVolumeName,
-                            mimeType = track.mimeType,
-                            fallbackOriginalUri = sourceUri,
-                            allowInsertFallback = false,
-                            renameCommitted = false,
-                            originalDateAddedSec = beforeDateAddedSec,
-                            originalDateModifiedSec = beforeDateModifiedSec,
-                            clearPending = markedPending,
-                            restoreBytes = originalPossiblyModified,
-                        )
-                        markedPending = false
-                        onRollbackAfterPrepare()
-                        val hasSec = restoreOutcome.securityException != null
-                        return@withContext AudioFileUpdateResult.Failure(
-                            kind = if (hasSec) {
-                                AudioFileEditFailureKind.PERMISSION_DENIED
-                            } else {
-                                AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
-                            },
-                            message = titleOnlyResult.reason,
-                            cause = restoreOutcome.securityException,
-                            recoverableIntentSender = restoreOutcome.recoverableIntentSender,
-                            permissionTargetUri = (restoreOutcome.permissionTargetUri ?: sourceUri).toString(),
-                            backupFilePath = if (restoreOutcome.restoredUri == null && backupFile.exists()) {
-                                backupFile.absolutePath
+                    if (updateOutcome == MetadataUpdateOutcome.ZeroRows) {
+                        AppErrorLog.record(TAG, "Step 5 (update-before-write) rename returned 0 rows; checking if rename actually moved the URI")
+                        val oldStillReadable = isUriReadable(sourceUri)
+                        val oldSnap = if (oldStillReadable) queryTrackFileSnapshotOrNull(sourceUri) else null
+                        val oldStillHasOriginalName = oldStillReadable &&
+                            oldSnap != null &&
+                            oldSnap.displayName.isNotBlank() &&
+                            !oldSnap.displayName.equals(uniqueFileName, ignoreCase = true)
+                        val maybeMoved = if (oldStillHasOriginalName) {
+                            queryMediaStoreUriByFolderAndName(
+                                volumeName = savedVolumeName,
+                                relativePath = snapshot.relativePath,
+                                folderColumnValue = snapshot.folderColumnValue,
+                                displayName = uniqueFileName,
+                                includePending = true,
+                                expectedSizeBytes = savedSizeBytes,
+                            )?.takeIf { isUriReadable(it) }
+                        } else if (!oldStillReadable) {
+                            resolvePostRenameMediaStoreUri(
+                                oldUri = sourceUri,
+                                volumeName = savedVolumeName,
+                                snapshot = snapshot,
+                                targetDisplayName = uniqueFileName,
+                                mimeType = track.mimeType,
+                                workingFileForInsertFallback = null,
+                                targetTitle = effectiveTitle,
+                                expectedSizeBytes = savedSizeBytes,
+                            )
+                        } else {
+                            null
+                        }
+                        if (maybeMoved == null) {
+                            keepArtifactsOnFailure = true
+                            onRollbackAfterPrepare()
+                            val retryConsentSender = if (!writePermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                writeRequestIntentSenderOverride?.invoke(sourceUri)
+                                    ?: AudioWriteRequestHelper.createWritePendingIntent(context, sourceUri)?.intentSender
                             } else {
                                 null
-                            },
-                        )
-                    }
-                }
-            } else {
-                val updateOutcome = updateMediaStoreMetadataOutcome(
-                    uri = sourceUri,
-                    newTitle = effectiveTitle,
-                    newDisplayName = uniqueFileName,
-                    originalDateAddedSec = beforeDateAddedSec,
-                    originalDateModifiedSec = beforeDateModifiedSec,
-                    clearPending = markedPending,
-                )
-                if (updateOutcome == MetadataUpdateOutcome.Updated) {
-                    markedPending = false
-                }
-                if (updateOutcome is MetadataUpdateOutcome.SecurityFailure) {
-                    AppErrorLog.warn(
-                        tag = TAG,
-                        message = "Step 6 MediaStore rename hit SecurityException for $sourceUri; keeping pending update for retry after consent",
-                        throwable = updateOutcome.error,
-                    )
-                    val recoverableSender = extractRecoverableIntentSender(updateOutcome.error, sourceUri)
-                    val candidatePaths = listOfNotNull(
-                        snapshot.dataPath,
-                        deriveAbsolutePath(snapshot, uniqueFileName),
-                        deriveAbsolutePath(snapshot, currentFileName),
-                        beforeFilePath,
-                    ).distinct()
-                    keepPendingArtifactsForRetry = true
-                    onRollbackAfterPrepare()
-                    return@withContext AudioFileUpdateResult.Failure(
-                        kind = AudioFileEditFailureKind.PERMISSION_DENIED,
-                        message = updateOutcome.error.localizedMessage ?: "Write permission denied during rename",
-                        cause = updateOutcome.error,
-                        recoverableIntentSender = recoverableSender,
-                        permissionTargetUri = sourceUri.toString(),
-                        backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
-                        pendingMetadataValues = ContentValues(updateOutcome.attemptedValues),
-                        pendingDateModifiedSec = beforeDateModifiedSec,
-                        pendingDateAddedSec = beforeDateAddedSec,
-                        pendingExpectedTitle = effectiveTitle,
-                        pendingExpectedFileName = uniqueFileName,
-                        pendingExpectedSizeBytes = expectedWorkingSize,
-                        pendingClearIsPending = markedPending,
-                        pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
-                        pendingBeforeLastModifiedMs = beforeLastModifiedMs,
-                        pendingCandidatePaths = candidatePaths,
-                    )
-                }
-                if (updateOutcome == MetadataUpdateOutcome.ZeroRows) {
-                    AppErrorLog.record(TAG, "Step 6 MediaStore rename/metadata update returned 0 rows; checking if rename actually moved the URI")
-                    val oldStillReadable = isUriReadable(sourceUri)
-                    val oldSnap = if (oldStillReadable) queryTrackFileSnapshotOrNull(sourceUri) else null
-                    val oldStillHasOriginalName = oldStillReadable &&
-                        oldSnap != null &&
-                        oldSnap.displayName.isNotBlank() &&
-                        !oldSnap.displayName.equals(uniqueFileName, ignoreCase = true)
-                    val maybeMoved = if (oldStillHasOriginalName) {
-                        queryMediaStoreUriByFolderAndName(
-                            volumeName = savedVolumeName,
-                            relativePath = snapshot.relativePath,
-                            folderColumnValue = snapshot.folderColumnValue,
-                            displayName = uniqueFileName,
-                            includePending = true,
-                            expectedSizeBytes = expectedWorkingSize,
-                        )?.takeIf { isUriReadable(it) }
+                            }
+                            if (retryConsentSender != null) {
+                                val retryValues = ContentValues().apply {
+                                    if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
+                                    put(MediaStore.Audio.Media.DISPLAY_NAME, uniqueFileName)
+                                    if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
+                                    if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
+                                }
+                                return@withContext AudioFileUpdateResult.Failure(
+                                    kind = AudioFileEditFailureKind.PERMISSION_DENIED,
+                                    message = "MediaStore rename update returned 0 rows on $sourceUri; write consent required",
+                                    recoverableIntentSender = retryConsentSender,
+                                    permissionTargetUri = sourceUri.toString(),
+                                    backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                                    pendingMetadataValues = retryValues,
+                                    pendingDateModifiedSec = beforeDateModifiedSec,
+                                    pendingDateAddedSec = beforeDateAddedSec,
+                                    pendingExpectedTitle = effectiveTitle,
+                                    pendingExpectedFileName = uniqueFileName,
+                                    pendingExpectedSizeBytes = expectedWorkingSize,
+                                    pendingClearIsPending = usePendingBeforeWrite,
+                                    pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                                    pendingBeforeLastModifiedMs = beforeLastModifiedMs,
+                                    pendingCandidatePaths = candidatePaths,
+                                    pendingWriteBeforeCommit = true,
+                                )
+                            }
+                            return@withContext AudioFileUpdateResult.Failure(
+                                kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                                message = "MediaStore metadata/rename update returned 0 rows before write on $sourceUri",
+                                backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                                pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                            )
+                        }
+                        renameCommitted = true
+                        metadataUpdatedBeforeWrite = true
+                        markedPending = usePendingBeforeWrite
+                        renamedUri = maybeMoved
+                        finalUri = maybeMoved
                     } else {
-                        resolvePostRenameMediaStoreUri(
+                        renameCommitted = true
+                        metadataUpdatedBeforeWrite = true
+                        markedPending = usePendingBeforeWrite
+                        val resolvedAfterRename = resolvePostRenameMediaStoreUri(
                             oldUri = sourceUri,
                             volumeName = savedVolumeName,
                             snapshot = snapshot,
@@ -685,122 +612,172 @@ class AudioFileTitleUpdater @Inject constructor(
                             mimeType = track.mimeType,
                             workingFileForInsertFallback = null,
                             targetTitle = effectiveTitle,
-                            expectedSizeBytes = expectedWorkingSize,
+                            expectedSizeBytes = if (contentBytesChanged) savedSizeBytes else expectedWorkingSize,
                         )
-                    }
-                    if (maybeMoved == null) {
-                        val restoreOutcome = restoreAndRevertMetadata(
-                            backupFile = backupFile,
-                            currentUri = sourceUri,
-                            originalFileName = currentFileName,
-                            attemptedFileName = uniqueFileName,
-                            originalTitle = track.originalTitle.ifBlank { track.title },
-                            isSafTrack = false,
-                            snapshot = snapshot,
-                            savedVolumeName = savedVolumeName,
-                            mimeType = track.mimeType,
-                            fallbackOriginalUri = sourceUri,
-                            allowInsertFallback = false,
-                            renameCommitted = false,
-                            originalDateAddedSec = beforeDateAddedSec,
-                            originalDateModifiedSec = beforeDateModifiedSec,
-                            clearPending = markedPending,
-                            restoreBytes = originalPossiblyModified,
-                        )
-                        markedPending = false
-                        onRollbackAfterPrepare()
-                        val hasSec = restoreOutcome.securityException != null
-                        return@withContext AudioFileUpdateResult.Failure(
-                            kind = if (hasSec) {
-                                AudioFileEditFailureKind.PERMISSION_DENIED
-                            } else {
-                                AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
-                            },
-                            message = restoreOutcome.securityException?.localizedMessage
-                                ?: "MediaStore metadata/rename update failed; restored original file",
-                            cause = restoreOutcome.securityException,
-                            recoverableIntentSender = restoreOutcome.recoverableIntentSender,
-                            permissionTargetUri = restoreOutcome.permissionTargetUri?.toString(),
-                            backupFilePath = if (restoreOutcome.restoredUri == null && backupFile.exists()) {
-                                backupFile.absolutePath
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                    renameCommitted = true
-                    renamedUri = maybeMoved
-                    if (markedPending) {
-                        clearMediaStorePendingBestEffort(maybeMoved)
-                        markedPending = false
-                    }
-                    maybeMoved
-                } else {
-                    renameCommitted = true
-                    val resolvedAfterRename = resolvePostRenameMediaStoreUri(
-                        oldUri = sourceUri,
-                        volumeName = savedVolumeName,
-                        snapshot = snapshot,
-                        targetDisplayName = uniqueFileName,
-                        mimeType = track.mimeType,
-                        // NEVER call MediaStore.insert when update() returned true — Android already
-                        // renamed the file on disk, so inserting would create a duplicate/corrupted copy.
-                        workingFileForInsertFallback = null,
-                        targetTitle = effectiveTitle,
-                        expectedSizeBytes = expectedWorkingSize,
-                    )
-                    if (resolvedAfterRename == null) {
-                        AppErrorLog.record(
+                        if (resolvedAfterRename == null) {
+                            AppErrorLog.record(
+                                tag = TAG,
+                                message = "Step 5 (update-before-write) post-rename URI resolution FAILED for '$uniqueFileName' (oldUri=$sourceUri); rolling back metadata",
+                            )
+                            val restoreOutcome = restoreAndRevertMetadata(
+                                backupFile = backupFile,
+                                currentUri = sourceUri,
+                                originalFileName = currentFileName,
+                                attemptedFileName = uniqueFileName,
+                                originalTitle = track.originalTitle.ifBlank { track.title },
+                                isSafTrack = false,
+                                snapshot = snapshot,
+                                savedVolumeName = savedVolumeName,
+                                mimeType = track.mimeType,
+                                fallbackOriginalUri = sourceUri,
+                                allowInsertFallback = false,
+                                renameCommitted = true,
+                                originalDateAddedSec = beforeDateAddedSec,
+                                originalDateModifiedSec = beforeDateModifiedSec,
+                                clearPending = markedPending,
+                                restoreBytes = false,
+                            )
+                            markedPending = false
+                            keepArtifactsOnFailure = true
+                            onRollbackAfterPrepare()
+                            val hasSec = restoreOutcome.securityException != null
+                            return@withContext AudioFileUpdateResult.Failure(
+                                kind = if (hasSec) {
+                                    AudioFileEditFailureKind.PERMISSION_DENIED
+                                } else {
+                                    AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
+                                },
+                                message = restoreOutcome.securityException?.localizedMessage
+                                    ?: "Renamed file could not be located in MediaStore",
+                                cause = restoreOutcome.securityException,
+                                recoverableIntentSender = restoreOutcome.recoverableIntentSender,
+                                permissionTargetUri = restoreOutcome.permissionTargetUri?.toString(),
+                                backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                                pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                            )
+                        }
+                        renamedUri = resolvedAfterRename
+                        finalUri = resolvedAfterRename
+                        AppErrorLog.info(
                             tag = TAG,
-                            message = "Step 6 post-rename URI resolution FAILED for '$uniqueFileName' (oldUri=$sourceUri); rolling back from backup",
-                        )
-                        val restoreOutcome = restoreAndRevertMetadata(
-                            backupFile = backupFile,
-                            currentUri = sourceUri,
-                            originalFileName = currentFileName,
-                            attemptedFileName = uniqueFileName,
-                            originalTitle = track.originalTitle.ifBlank { track.title },
-                            isSafTrack = false,
-                            snapshot = snapshot,
-                            savedVolumeName = savedVolumeName,
-                            mimeType = track.mimeType,
-                            fallbackOriginalUri = sourceUri,
-                            // update() already renamed the file on disk: never insert a duplicate copy.
-                            allowInsertFallback = false,
-                            renameCommitted = true,
-                            originalDateAddedSec = beforeDateAddedSec,
-                            originalDateModifiedSec = beforeDateModifiedSec,
-                            clearPending = markedPending,
-                            restoreBytes = originalPossiblyModified,
-                        )
-                        markedPending = false
-                        onRollbackAfterPrepare()
-                        val hasSec = restoreOutcome.securityException != null
-                        return@withContext AudioFileUpdateResult.Failure(
-                            kind = if (hasSec) {
-                                AudioFileEditFailureKind.PERMISSION_DENIED
-                            } else {
-                                AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
-                            },
-                            message = restoreOutcome.securityException?.localizedMessage
-                                ?: "Renamed file could not be located in MediaStore",
-                            cause = restoreOutcome.securityException,
-                            recoverableIntentSender = restoreOutcome.recoverableIntentSender,
-                            permissionTargetUri = restoreOutcome.permissionTargetUri?.toString(),
-                            backupFilePath = if (restoreOutcome.restoredUri == null && backupFile.exists()) {
-                                backupFile.absolutePath
-                            } else {
-                                null
-                            },
+                            message = "Step 5 OK (update-before-write): rename updated oldUri=$sourceUri resolvedUri=$finalUri pending=$markedPending dateMod=$beforeDateModifiedSec",
                         )
                     }
-                    renamedUri = resolvedAfterRename
-                    resolvedAfterRename
                 }
+            }
+
+            // Step 6: Write verified working copy bytes into the updated URI (skip if byte-identical).
+            if (!contentBytesChanged) {
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Step 6 skipped: working copy is byte-identical to original for trackId=${track.id}; skipping disk rewrite",
+                )
+            } else {
+                val writeOutcome = writeTempFileToUriOutcome(workingFile, finalUri)
+                if (writeOutcome.openedForWrite) {
+                    originalPossiblyModified = true
+                }
+                val writtenBytes = writeOutcome.writtenBytes
+                if (writtenBytes <= 0L || writtenBytes != expectedWorkingSize) {
+                    AppErrorLog.record(
+                        tag = TAG,
+                        message = "Step 6 write failed trackId=${track.id} uri=$finalUri written=$writtenBytes expected=$expectedWorkingSize opened=${writeOutcome.openedForWrite}; rolling back metadata & backup",
+                        throwable = writeOutcome.failure,
+                    )
+                    val restoreOutcome = restoreAndRevertMetadata(
+                        backupFile = backupFile,
+                        currentUri = finalUri,
+                        originalFileName = currentFileName,
+                        attemptedFileName = if (shouldRename) uniqueFileName else currentFileName,
+                        originalTitle = track.originalTitle.ifBlank { track.title },
+                        isSafTrack = isSafTrack,
+                        snapshot = snapshot,
+                        savedVolumeName = savedVolumeName,
+                        mimeType = track.mimeType,
+                        fallbackOriginalUri = sourceUri,
+                        allowInsertFallback = false,
+                        renameCommitted = renameCommitted,
+                        originalDateAddedSec = beforeDateAddedSec,
+                        originalDateModifiedSec = beforeDateModifiedSec,
+                        clearPending = markedPending,
+                        restoreBytes = originalPossiblyModified,
+                    )
+                    markedPending = false
+                    keepArtifactsOnFailure = true
+                    onRollbackAfterPrepare()
+                    val directSec = writeOutcome.failure as? SecurityException
+                    val effectiveSec = directSec ?: restoreOutcome.securityException
+                    val permissionUri = if (directSec != null) finalUri else restoreOutcome.permissionTargetUri
+                    val recoverableSender = when {
+                        directSec != null -> extractRecoverableIntentSender(directSec, finalUri)
+                        restoreOutcome.recoverableIntentSender != null -> restoreOutcome.recoverableIntentSender
+                        effectiveSec != null -> extractRecoverableIntentSender(effectiveSec, permissionUri)
+                        else -> null
+                    }
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = if (effectiveSec != null) {
+                            AudioFileEditFailureKind.PERMISSION_DENIED
+                        } else {
+                            AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED
+                        },
+                        message = writeOutcome.failure?.localizedMessage
+                            ?: "Failed to write verified audio bytes to destination URI",
+                        cause = writeOutcome.failure ?: effectiveSec,
+                        recoverableIntentSender = recoverableSender,
+                        permissionTargetUri = permissionUri?.toString(),
+                        backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                        pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                    )
+                }
+                AppErrorLog.info(tag = TAG, message = "Step 6 OK: wrote $writtenBytes bytes to URI $finalUri")
+            }
+
+            // Clear IS_PENDING=0 in a separate non-fatal update AFTER writing (only when IS_PENDING=1 was set before write).
+            // TITLE and DATE_MODIFIED were already committed in Step 5, so 0 rows here must NOT fail the operation.
+            if (markedPending && !isSafTrack) {
+                clearMediaStorePendingBestEffort(finalUri)
+                markedPending = false
+            }
+
+            // SAF tracks perform renameDocument after writing verified bytes.
+            if (isSafTrack && shouldRename) {
+                val docRenamed = runCatching {
+                    DocumentsContract.renameDocument(contentResolver, sourceUri, uniqueFileName)
+                }.onFailure { t ->
+                    AppErrorLog.warn(TAG, "Step 6 SAF renameDocument exception", t)
+                }.getOrNull()
+                if (docRenamed == null) {
+                    AppErrorLog.record(TAG, "Step 6 SAF rename failed; restoring from backup")
+                    restoreAndRevertMetadata(
+                        backupFile = backupFile,
+                        currentUri = sourceUri,
+                        originalFileName = currentFileName,
+                        attemptedFileName = uniqueFileName,
+                        originalTitle = track.originalTitle.ifBlank { track.title },
+                        isSafTrack = true,
+                        snapshot = snapshot,
+                        savedVolumeName = null,
+                        mimeType = track.mimeType,
+                        fallbackOriginalUri = sourceUri,
+                        allowInsertFallback = false,
+                        renameCommitted = false,
+                        restoreBytes = originalPossiblyModified,
+                    )
+                    keepArtifactsOnFailure = true
+                    onRollbackAfterPrepare()
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                        message = "SAF renameDocument failed; restored original file",
+                        backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                        pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                    )
+                }
+                renamedUri = docRenamed
+                finalUri = docRenamed
             }
             AppErrorLog.info(
                 tag = TAG,
-                message = "Step 6 OK: shouldRename=$shouldRename name='$uniqueFileName' oldUri=$sourceUri resolvedUri=$finalUri",
+                message = "Step 6 done: shouldRename=$shouldRename name='$uniqueFileName' oldUri=$sourceUri resolvedUri=$finalUri metadataUpdatedBeforeWrite=$metadataUpdatedBeforeWrite",
             )
 
             // Step 7: Post-write verification on the RESOLVED final destination URI BEFORE deleting backup!
@@ -1047,10 +1024,10 @@ class AudioFileTitleUpdater @Inject constructor(
                 },
             )
         } finally {
-            if (keepPendingArtifactsForRetry) {
-                AppErrorLog.info(
+            if (keepPendingArtifactsForRetry || keepArtifactsOnFailure) {
+                AppErrorLog.warn(
                     tag = TAG,
-                    message = "Preserving pending metadata retry artifacts (backup=${backupFile.absolutePath}, work=${workingFile.absolutePath}) until user grants permission",
+                    message = "Preserving backup (${backupFile.absolutePath}) and working copy (${workingFile.absolutePath}) on pending/failed edit",
                 )
             } else {
                 if (markedPending && !isSafTrack) {
@@ -1069,8 +1046,8 @@ class AudioFileTitleUpdater @Inject constructor(
                     // Aborted cleanly before touching the original file.
                     runCatching { workingFile.delete() }
                     runCatching { backupFile.delete() }
-                } else if (!originalPossiblyModified && !renameCommitted) {
-                    // Original file bytes and filename were never touched.
+                } else if (!originalPossiblyModified && !renameCommitted && !metadataUpdatedBeforeWrite) {
+                    // Original file bytes, filename, and metadata were never touched.
                     runCatching { workingFile.delete() }
                     runCatching { backupFile.delete() }
                 } else {
@@ -2259,12 +2236,17 @@ class AudioFileTitleUpdater @Inject constructor(
         originalDateAddedSec: Long = 0L,
         originalDateModifiedSec: Long = 0L,
         clearPending: Boolean = false,
+        setPending: Boolean = false,
     ): MetadataUpdateOutcome {
-        val includePendingClear = clearPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val pendingVal: Int? = when {
+            setPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> 1
+            clearPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> 0
+            else -> null
+        }
         val primaryValues = ContentValues().apply {
             if (newTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, newTitle)
             if (!newDisplayName.isNullOrBlank()) put(MediaStore.Audio.Media.DISPLAY_NAME, newDisplayName)
-            if (includePendingClear) put(MediaStore.Audio.Media.IS_PENDING, 0)
+            if (pendingVal != null) put(MediaStore.Audio.Media.IS_PENDING, pendingVal)
             if (originalDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, originalDateAddedSec)
             if (originalDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
         }
@@ -2276,6 +2258,7 @@ class AudioFileTitleUpdater @Inject constructor(
             originalDateAddedSec = originalDateAddedSec,
             originalDateModifiedSec = originalDateModifiedSec,
             clearPending = clearPending,
+            setPending = setPending,
         )
     }
 
@@ -2296,8 +2279,13 @@ class AudioFileTitleUpdater @Inject constructor(
         originalDateAddedSec: Long,
         originalDateModifiedSec: Long,
         clearPending: Boolean,
+        setPending: Boolean = false,
     ): MetadataUpdateOutcome {
-        val includePendingClear = clearPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val pendingVal: Int? = when {
+            setPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> 1
+            clearPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> 0
+            else -> null
+        }
         if (primaryValues.size() == 0) return MetadataUpdateOutcome.Updated
 
         val pendingRetryValues = ContentValues(primaryValues).apply {
@@ -2325,7 +2313,7 @@ class AudioFileTitleUpdater @Inject constructor(
             val dateModifiedOnlyValues = ContentValues().apply {
                 if (newTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, newTitle)
                 if (!newDisplayName.isNullOrBlank()) put(MediaStore.Audio.Media.DISPLAY_NAME, newDisplayName)
-                if (includePendingClear) put(MediaStore.Audio.Media.IS_PENDING, 0)
+                if (pendingVal != null) put(MediaStore.Audio.Media.IS_PENDING, pendingVal)
                 put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
             }
             val tier2Outcome = try {
@@ -2352,7 +2340,7 @@ class AudioFileTitleUpdater @Inject constructor(
         val noTimestampValues = ContentValues().apply {
             if (newTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, newTitle)
             if (!newDisplayName.isNullOrBlank()) put(MediaStore.Audio.Media.DISPLAY_NAME, newDisplayName)
-            if (includePendingClear) put(MediaStore.Audio.Media.IS_PENDING, 0)
+            if (pendingVal != null) put(MediaStore.Audio.Media.IS_PENDING, pendingVal)
         }
         if (noTimestampValues.size() == 0) return MetadataUpdateOutcome.ZeroRows
         return try {
