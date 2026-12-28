@@ -115,6 +115,16 @@ class LibraryViewModel @Inject constructor(
         val backupFilePath: String? = null,
         val donorTrackIds: List<Long> = emptyList(),
         val renameFile: Boolean = false,
+        val pendingMetadataValues: android.content.ContentValues? = null,
+        val pendingDateModifiedSec: Long = 0L,
+        val pendingDateAddedSec: Long = 0L,
+        val pendingExpectedTitle: String = "",
+        val pendingExpectedFileName: String = "",
+        val pendingExpectedSizeBytes: Long = 0L,
+        val pendingClearIsPending: Boolean = false,
+        val pendingWorkingFilePath: String? = null,
+        val pendingBeforeLastModifiedMs: Long = 0L,
+        val pendingCandidatePaths: List<String> = emptyList(),
     )
 
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
@@ -1213,6 +1223,91 @@ class LibraryViewModel @Inject constructor(
             return
         }
         val targetUri = action.permissionTargetUri
+        val pendingValues = action.pendingMetadataValues
+        if (pendingValues != null && !targetUri.isNullOrBlank()) {
+            val coverChangedInFile = action.removeCover || !action.pickedCoverUri.isNullOrBlank()
+            val normalizedFontKey = action.fontKey?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedSoftness = if (action.removeCover) null else action.edgeSoftness?.coerceIn(0f, 1f)?.takeIf { it > 0.005f }
+            viewModelScope.launch {
+                val result = mediaLibraryRepository.retryPendingFileEditMetadata(
+                    track = action.track,
+                    targetUri = targetUri,
+                    pendingValues = pendingValues,
+                    fontKey = normalizedFontKey,
+                    coverChangedInFile = coverChangedInFile,
+                    removeCover = action.removeCover,
+                    edgeSoftness = action.edgeSoftness,
+                    originalDateAddedSec = action.pendingDateAddedSec,
+                    originalDateModifiedSec = action.pendingDateModifiedSec,
+                    clearPending = action.pendingClearIsPending,
+                    expectedTitle = action.pendingExpectedTitle,
+                    expectedFileName = action.pendingExpectedFileName,
+                    expectedSizeBytes = action.pendingExpectedSizeBytes,
+                    backupFilePath = action.backupFilePath,
+                    workingFilePath = action.pendingWorkingFilePath,
+                    beforeLastModifiedMs = action.pendingBeforeLastModifiedMs,
+                    candidatePaths = action.pendingCandidatePaths,
+                    donorTrackIds = action.donorTrackIds,
+                )
+                when (result) {
+                    is AudioFileUpdateResult.Success -> {
+                        val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: action.track.id
+                        val isActive = playerController.uiState.value.currentTrack?.id == action.track.id
+                        playerController.reloadTrackAfterFileEdit(
+                            trackId = action.track.id,
+                            displayTitle = result.newTitle,
+                            fontKey = normalizedFontKey,
+                            contentUri = result.newContentUri,
+                            dateModifiedSec = result.newDateModifiedSec,
+                            positionMs = if (isActive) playerController.uiState.value.positionMs else 0L,
+                            wasPlaying = isActive && playerController.uiState.value.isPlaying,
+                            newTrackId = resolvedTrackId,
+                        )
+                        if (coverChangedInFile) {
+                            playerController.updateTrackAppearance(
+                                trackId = resolvedTrackId,
+                                displayTitle = result.newTitle,
+                                fontKey = normalizedFontKey,
+                                coverPath = null,
+                                edgeSoftness = resolvedSoftness,
+                                clearCover = true,
+                                preserveEdgeSoftness = !action.removeCover,
+                            )
+                        } else if (action.edgeSoftness != null) {
+                            playerController.updateTrackAppearance(
+                                trackId = resolvedTrackId,
+                                displayTitle = result.newTitle,
+                                fontKey = normalizedFontKey,
+                                coverPath = action.track.coverPath,
+                                edgeSoftness = resolvedSoftness,
+                                clearCover = false,
+                            )
+                        }
+                        _fileEditMessageResId.value = DsR.string.edit_info_file_updated
+                    }
+                    is AudioFileUpdateResult.Failure -> {
+                        val retrySender = result.recoverableIntentSender
+                        if (retrySender != null) {
+                            _pendingRecoverableEdit.value = action.copy(
+                                intentSender = retrySender,
+                                permissionTargetUri = result.permissionTargetUri ?: targetUri,
+                                pendingMetadataValues = result.pendingMetadataValues ?: pendingValues,
+                                backupFilePath = result.backupFilePath ?: action.backupFilePath,
+                                pendingWorkingFilePath = result.pendingWorkingFilePath ?: action.pendingWorkingFilePath,
+                            )
+                            return@launch
+                        }
+                        _fileEditMessageResId.value = when (result.kind) {
+                            AudioFileEditFailureKind.EMPTY_NAME -> DsR.string.edit_info_file_empty_name_error
+                            AudioFileEditFailureKind.UNSUPPORTED_FORMAT -> DsR.string.edit_info_file_unsupported_format
+                            AudioFileEditFailureKind.PERMISSION_DENIED -> DsR.string.edit_info_file_permission_denied
+                            AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED -> DsR.string.edit_info_file_failed
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (!action.backupFilePath.isNullOrBlank() && !targetUri.isNullOrBlank()) {
             viewModelScope.launch {
                 val restored = mediaLibraryRepository.restoreFileEditBackup(
@@ -1240,7 +1335,8 @@ class LibraryViewModel @Inject constructor(
                         displayTitle = action.track.title,
                         fontKey = action.track.fontKey,
                         contentUri = targetUri,
-                        dateModifiedSec = System.currentTimeMillis() / 1000L,
+                        dateModifiedSec = action.track.dateModifiedSec.takeIf { it > 0L }
+                            ?: (System.currentTimeMillis() / 1000L),
                         positionMs = 0L,
                         wasPlaying = false,
                         newTrackId = resolvedTrackId,
@@ -1409,6 +1505,16 @@ class LibraryViewModel @Inject constructor(
                             backupFilePath = result.backupFilePath,
                             donorTrackIds = allDonorIds,
                             renameFile = renameFile,
+                            pendingMetadataValues = result.pendingMetadataValues,
+                            pendingDateModifiedSec = result.pendingDateModifiedSec,
+                            pendingDateAddedSec = result.pendingDateAddedSec,
+                            pendingExpectedTitle = result.pendingExpectedTitle,
+                            pendingExpectedFileName = result.pendingExpectedFileName,
+                            pendingExpectedSizeBytes = result.pendingExpectedSizeBytes,
+                            pendingClearIsPending = result.pendingClearIsPending,
+                            pendingWorkingFilePath = result.pendingWorkingFilePath,
+                            pendingBeforeLastModifiedMs = result.pendingBeforeLastModifiedMs,
+                            pendingCandidatePaths = result.pendingCandidatePaths,
                         )
                         return@launch
                     }

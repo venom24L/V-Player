@@ -253,6 +253,30 @@ interface MediaLibraryRepository {
         message = "File editing not available",
     )
 
+    suspend fun retryPendingFileEditMetadata(
+        track: MediaTrack,
+        targetUri: String,
+        pendingValues: android.content.ContentValues,
+        fontKey: String?,
+        coverChangedInFile: Boolean,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+        originalDateAddedSec: Long = 0L,
+        originalDateModifiedSec: Long = 0L,
+        clearPending: Boolean = false,
+        expectedTitle: String = "",
+        expectedFileName: String = "",
+        expectedSizeBytes: Long = 0L,
+        backupFilePath: String? = null,
+        workingFilePath: String? = null,
+        beforeLastModifiedMs: Long = 0L,
+        candidatePaths: List<String> = emptyList(),
+        donorTrackIds: List<Long> = emptyList(),
+    ): AudioFileUpdateResult = AudioFileUpdateResult.Failure(
+        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+        message = "File editing not available",
+    )
+
     suspend fun reconcileRenamedTrackInDb(
         oldTrackIds: List<Long>,
         newTrackId: Long,
@@ -1635,78 +1659,20 @@ class LocalMediaLibraryRepository @Inject constructor(
                 renameFile = renameFile,
             )
             if (result is AudioFileUpdateResult.Success) {
-                migratedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
-                if (migratedTrackId != track.id) {
-                    activeEditTrackIds.add(migratedTrackId)
-                }
-                val newArtUri = if (track.mediaType == MediaType.AUDIO) {
-                    EmbeddedTrackArtwork.buildUri(
-                        trackId = migratedTrackId,
-                        dateModifiedSec = result.newDateModifiedSec,
-                        contentUri = result.newContentUri,
-                    )
-                } else {
-                    track.albumArtUri
-                }
-                val resolvedSoftnessOverride = when {
-                    removeCover -> null
-                    edgeSoftness != null -> edgeSoftness.coerceIn(0f, 1f).takeIf { it > 0.005f }
-                    else -> null
-                }
+                migratedTrackId = commitFileEditSuccessToRoom(
+                    track = track,
+                    result = result,
+                    fontKey = fontKey,
+                    coverChangedInFile = coverChangedInFile,
+                    removeCover = removeCover,
+                    edgeSoftness = edgeSoftness,
+                    cleanDonors = cleanDonors,
+                )
                 val allDonorIds = (cleanDonors + track.id)
                     .filter { it > 0L && it != migratedTrackId }
                     .distinct()
-                librarySyncAndEditMutex.withLock {
-                    trackDao.applyTrackFileRenameAndMetadataUpdate(
-                        trackId = track.id,
-                        newTitle = result.newTitle,
-                        newFileName = result.newFileName,
-                        newSizeBytes = result.newSizeBytes,
-                        newDateModifiedSec = result.newDateModifiedSec,
-                        newUri = result.newContentUri,
-                        newAlbumArtUri = newArtUri,
-                        fontKey = fontKey,
-                        durationFallbackMs = track.durationMs,
-                        newTrackId = migratedTrackId,
-                        clearCoverOverride = coverChangedInFile,
-                        edgeSoftnessOverride = if (coverChangedInFile || edgeSoftness != null) {
-                            resolvedSoftnessOverride
-                        } else {
-                            null
-                        },
-                        donorTrackIds = allDonorIds,
-                    )
-                    if (allDonorIds.isNotEmpty()) {
-                        editMigratedToNewId = true
-                        for (donorId in allDonorIds) {
-                            renamedTrackIdMap[donorId] = migratedTrackId
-                        }
-                        val updatedSnapshot = track.copy(
-                            id = migratedTrackId,
-                            title = result.newTitle,
-                            originalTitle = result.newTitle,
-                            fontKey = fontKey?.trim()?.takeIf { it.isNotEmpty() } ?: track.fontKey,
-                            sizeBytes = result.newSizeBytes,
-                            dateModifiedSec = result.newDateModifiedSec,
-                            contentUri = result.newContentUri,
-                            albumArtUri = newArtUri,
-                            coverPath = if (coverChangedInFile) null else track.coverPath,
-                            edgeSoftness = if (coverChangedInFile || edgeSoftness != null) resolvedSoftnessOverride else track.edgeSoftness,
-                        )
-                        renamedTrackSnapshotByNewId[migratedTrackId] = updatedSnapshot
-                    }
-                }
-                // Always bust embedded artwork caches so UI/notification pick up the edited real file immediately.
-                EmbeddedTrackArtwork.invalidateTrack(context, track.id)
-                for (donorId in allDonorIds) {
-                    if (donorId != track.id) EmbeddedTrackArtwork.invalidateTrack(context, donorId)
-                }
-                if (migratedTrackId != track.id) {
-                    EmbeddedTrackArtwork.invalidateTrack(context, migratedTrackId)
-                }
-                if (coverChangedInFile) {
-                    val referenced = trackOverrideDao.getAllCoverPaths().toSet()
-                    TrackCoverStorage.deleteUnusedCoverFiles(context = context, referencedPaths = referenced)
+                if (allDonorIds.isNotEmpty()) {
+                    editMigratedToNewId = true
                 }
                 com.vplayer.core.data.logging.AppErrorLog.info(
                     tag = "MediaLibraryRepository",
@@ -1748,6 +1714,192 @@ class LocalMediaLibraryRepository @Inject constructor(
             val remaining = activeEditCount.decrementAndGet().coerceAtLeast(0)
             _isFileEditInProgress.value = remaining > 0
         }
+    }
+
+    override suspend fun retryPendingFileEditMetadata(
+        track: MediaTrack,
+        targetUri: String,
+        pendingValues: android.content.ContentValues,
+        fontKey: String?,
+        coverChangedInFile: Boolean,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+        originalDateAddedSec: Long,
+        originalDateModifiedSec: Long,
+        clearPending: Boolean,
+        expectedTitle: String,
+        expectedFileName: String,
+        expectedSizeBytes: Long,
+        backupFilePath: String?,
+        workingFilePath: String?,
+        beforeLastModifiedMs: Long,
+        candidatePaths: List<String>,
+        donorTrackIds: List<Long>,
+    ): AudioFileUpdateResult = withContext(ioDispatcher) {
+        val updater = audioFileTitleUpdater
+            ?: return@withContext AudioFileUpdateResult.Failure(
+                kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                message = "AudioFileTitleUpdater unavailable",
+            )
+        val cleanDonors = donorTrackIds.filter { it > 0L && it != track.id }.distinct()
+
+        activeEditCount.incrementAndGet()
+        _isFileEditInProgress.value = true
+        activeEditTrackIds.add(track.id)
+        activeEditTrackIds.addAll(cleanDonors)
+        var migratedTrackId = track.id
+        var editMigratedToNewId = false
+        try {
+            librarySyncAndEditMutex.withLock { }
+            val result = updater.retryPendingMetadataUpdate(
+                targetUriString = targetUri,
+                pendingValues = pendingValues,
+                originalDateAddedSec = originalDateAddedSec,
+                originalDateModifiedSec = originalDateModifiedSec,
+                clearPending = clearPending,
+                expectedTitle = expectedTitle,
+                expectedFileName = expectedFileName,
+                expectedSizeBytes = expectedSizeBytes,
+                backupFilePath = backupFilePath,
+                workingFilePath = workingFilePath,
+                beforeLastModifiedMs = beforeLastModifiedMs,
+                candidatePaths = candidatePaths,
+                fallbackTrackId = track.id,
+                mimeType = track.mimeType,
+            )
+            if (result is AudioFileUpdateResult.Success) {
+                migratedTrackId = commitFileEditSuccessToRoom(
+                    track = track,
+                    result = result,
+                    fontKey = fontKey,
+                    coverChangedInFile = coverChangedInFile,
+                    removeCover = removeCover,
+                    edgeSoftness = edgeSoftness,
+                    cleanDonors = cleanDonors,
+                )
+                val allDonorIds = (cleanDonors + track.id)
+                    .filter { it > 0L && it != migratedTrackId }
+                    .distinct()
+                if (allDonorIds.isNotEmpty()) {
+                    editMigratedToNewId = true
+                }
+                com.vplayer.core.data.logging.AppErrorLog.info(
+                    tag = "MediaLibraryRepository",
+                    message = "retryPendingFileEditMetadata DB updated oldTrackId=${track.id} newTrackId=$migratedTrackId " +
+                        "donors=$allDonorIds title='${result.newTitle}' file='${result.newFileName}' " +
+                        "dateMod=${result.newDateModifiedSec} (stats/position/lyrics/bookmarks/playlists preserved)",
+                )
+            } else if (result is AudioFileUpdateResult.Failure) {
+                com.vplayer.core.data.logging.AppErrorLog.warn(
+                    tag = "MediaLibraryRepository",
+                    message = "retryPendingFileEditMetadata failed trackId=${track.id} kind=${result.kind} msg=${result.message}",
+                    throwable = result.cause,
+                )
+            }
+            result
+        } finally {
+            val expiry = System.currentTimeMillis() + EDIT_SYNC_GRACE_MS
+            val staleSourceIds = (cleanDonors + track.id)
+                .filter { it > 0L && it != migratedTrackId }
+                .distinct()
+            if (editMigratedToNewId) {
+                for (oldId in staleSourceIds) {
+                    recentEditExpiryByTrackId.remove(oldId)
+                }
+                recentEditExpiryByTrackId[migratedTrackId] = expiry
+            } else {
+                recentEditExpiryByTrackId[track.id] = expiry
+                for (donorId in cleanDonors) {
+                    recentEditExpiryByTrackId[donorId] = expiry
+                }
+                if (migratedTrackId != track.id) {
+                    recentEditExpiryByTrackId[migratedTrackId] = expiry
+                }
+            }
+            activeEditTrackIds.remove(track.id)
+            activeEditTrackIds.removeAll(cleanDonors.toSet())
+            activeEditTrackIds.remove(migratedTrackId)
+            val remaining = activeEditCount.decrementAndGet().coerceAtLeast(0)
+            _isFileEditInProgress.value = remaining > 0
+        }
+    }
+
+    private suspend fun commitFileEditSuccessToRoom(
+        track: MediaTrack,
+        result: AudioFileUpdateResult.Success,
+        fontKey: String?,
+        coverChangedInFile: Boolean,
+        removeCover: Boolean,
+        edgeSoftness: Float?,
+        cleanDonors: List<Long>,
+    ): Long {
+        val migratedTrackId = result.newTrackId.takeIf { it > 0L } ?: track.id
+        val normalizedNewUri = com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
+            .toCanonicalAudioUri(result.newContentUri)
+            .ifBlank { result.newContentUri }
+        val newAlbumArtUri = when {
+            removeCover -> null
+            coverChangedInFile ||
+                (track.mediaType == MediaType.AUDIO) && (
+                    track.albumArtUri.isNullOrBlank() ||
+                        EmbeddedTrackArtwork.isEmbeddedArtUri(track.albumArtUri) ||
+                        migratedTrackId != track.id ||
+                        normalizedNewUri != track.contentUri
+                    ) -> EmbeddedTrackArtwork.buildUri(
+                trackId = migratedTrackId,
+                dateModifiedSec = result.newDateModifiedSec,
+                contentUri = normalizedNewUri,
+            )
+            else -> track.albumArtUri
+        }
+
+        if (coverChangedInFile) {
+            EmbeddedTrackArtwork.invalidateTrack(context, track.id)
+            if (migratedTrackId != track.id) {
+                EmbeddedTrackArtwork.invalidateTrack(context, migratedTrackId)
+            }
+            for (donorId in cleanDonors) {
+                EmbeddedTrackArtwork.invalidateTrack(context, donorId)
+            }
+        }
+
+        librarySyncAndEditMutex.withLock {
+            trackDao.applyTrackFileRenameAndMetadataUpdate(
+                trackId = track.id,
+                newTitle = result.newTitle,
+                newFileName = result.newFileName,
+                newSizeBytes = result.newSizeBytes,
+                newDateModifiedSec = result.newDateModifiedSec,
+                newUri = normalizedNewUri,
+                newAlbumArtUri = newAlbumArtUri,
+                fontKey = fontKey,
+                durationFallbackMs = track.durationMs,
+                newTrackId = migratedTrackId,
+                clearCoverOverride = coverChangedInFile,
+                edgeSoftnessOverride = if (removeCover) null else edgeSoftness,
+                donorTrackIds = cleanDonors,
+            )
+
+            val allDonorIds = (cleanDonors + track.id)
+                .filter { it > 0L && it != migratedTrackId }
+                .distinct()
+            for (oldId in allDonorIds) {
+                renamedTrackIdMap[oldId] = migratedTrackId
+            }
+            val refreshed = trackDao.getTrackById(migratedTrackId)?.toDomain()
+            if (refreshed != null) {
+                renamedTrackSnapshotByNewId[migratedTrackId] = refreshed.copy(
+                    contentUri = normalizedNewUri,
+                )
+            }
+        }
+
+        if (coverChangedInFile) {
+            val referenced = trackOverrideDao.getAllCoverPaths().toSet()
+            TrackCoverStorage.deleteUnusedCoverFiles(context = context, referencedPaths = referenced)
+        }
+
+        return migratedTrackId
     }
 
     override fun observeBookmarks(trackId: Long): Flow<List<com.vplayer.core.data.model.TrackBookmark>> =
