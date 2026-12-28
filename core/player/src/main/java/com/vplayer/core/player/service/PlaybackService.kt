@@ -57,15 +57,14 @@ import com.vplayer.core.player.engine.PlaybackSessionStore
 import com.vplayer.core.player.engine.PlaybackSkipExecutor
 import com.vplayer.core.player.engine.PlaybackTuningMath
 import com.vplayer.core.player.engine.QueueOrderOperations
-import com.vplayer.core.player.engine.ShuffleTrack
 import com.vplayer.core.player.engine.SkipPlayerAdapter
 import com.vplayer.core.player.engine.SleepTimerManager
 import com.vplayer.core.player.engine.SmartShuffle
 import com.vplayer.core.player.engine.TrackRepeatController
 import com.vplayer.core.player.engine.TransportNavigationAction
 import com.vplayer.core.player.engine.TransportNavigationResolver
+import com.vplayer.core.player.engine.UniformShuffle
 import com.vplayer.core.player.model.RepeatModeState
-import kotlin.random.Random
 import com.vplayer.core.player.widget.PlaybackWidgetUpdater
 import com.vplayer.core.player.widget.WidgetColdStartResolver
 import com.vplayer.core.player.widget.WidgetPlaybackSnapshot
@@ -150,12 +149,10 @@ class PlaybackService : MediaSessionService() {
     private val trackRepeatController = TrackRepeatController()
     private val manualPlayCountTracker = ManualPlayCountTracker()
     private val autoTransitionGapCoordinator = AutoTransitionGapCoordinator()
-    private var lastShuffleTrackId: Long? = null
-    private var previousCycleTailIds: List<Long> = emptyList()
-    private var activeShuffleOrder: IntArray = IntArray(0)
+    private var appShuffleEnabled: Boolean = false
+    private var originalQueueMediaItems: List<MediaItem> = emptyList()
     private var lastQueueSignature: List<Long> = emptyList()
     private var lastRequestedPlaybackSource: PlaybackSource? = null
-    private var pendingRestoredShuffleOrder: IntArray? = null
 
     @Volatile
     private var currentSeekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS
@@ -228,7 +225,7 @@ class PlaybackService : MediaSessionService() {
         val initialCustomLayout = runCatching {
             buildNotificationCustomLayout(
                 repeatCount = trackRepeatController.count,
-                isShuffleEnabled = exoPlayer.shuffleModeEnabled,
+                isShuffleEnabled = appShuffleEnabled,
                 language = currentLanguage,
             )
         }.onFailure { t ->
@@ -278,7 +275,7 @@ class PlaybackService : MediaSessionService() {
         if (initialCustomLayout.isNotEmpty()) {
             lastCustomLayoutState = Triple(
                 trackRepeatController.count,
-                exoPlayer.shuffleModeEnabled,
+                appShuffleEnabled,
                 currentLanguage,
             )
         }
@@ -327,37 +324,13 @@ class PlaybackService : MediaSessionService() {
                     )
                 }
                 if (!shuffleSetExternallyBeforeRestore) {
+                    appShuffleEnabled = savedShuffle
                     val exo = exoPlayerInstance
-                    if (exo != null) {
-                        exo.shuffleModeEnabled = savedShuffle
-                        if (savedShuffle && exo.mediaItemCount > 0) {
-                            val queueIds = snapshotMediaIds(exo)
-                            val restoredOrder = pendingRestoredShuffleOrder
-                            if (restoredOrder != null &&
-                                restoredOrder.size == queueIds.size &&
-                                QueueOrderOperations.isPermutation(restoredOrder, queueIds.size)
-                            ) {
-                                pendingRestoredShuffleOrder = null
-                                val appliedOrder = restoredOrder.copyOf()
-                                exo.setShuffleOrder(
-                                    ShuffleOrder.DefaultShuffleOrder(appliedOrder, Random.nextLong()),
-                                )
-                                activeShuffleOrder = appliedOrder
-                                lastQueueSignature = queueIds
-                                updateShuffleTailFromOrder(appliedOrder, queueIds)
-                                publishShuffleOrderToSession(appliedOrder)
-                                prefetchAdjacentNotificationArtwork(exo)
-                            } else if (activeShuffleOrder.size != queueIds.size ||
-                                !QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
-                            ) {
-                                scheduleSmartShuffle(
-                                    exoPlayer = exo,
-                                    currentTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull(),
-                                    lastPlayedInPreviousCycleId = lastShuffleTrackId,
-                                )
-                            }
-                        }
+                    if (exo != null && exo.shuffleModeEnabled) {
+                        exo.shuffleModeEnabled = false
                     }
+                    publishShuffleStateToSession(appShuffleEnabled)
+                    updateNotificationCustomLayout()
                 }
             } finally {
                 isApplyingRestoredPrefs = false
@@ -722,43 +695,19 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-            if (!isApplyingRestoredPrefs) {
-                shuffleSetExternallyBeforeRestore = true
-            }
-            updateNotificationCustomLayout()
+            // Single source of truth: ExoPlayer's internal ShuffleOrder is always kept disabled.
+            // If an external controller (Bluetooth/Auto) turns it on, intercept and run one
+            // uniform Fisher-Yates shuffle over the full queue instead.
+            if (!shuffleModeEnabled) return
             val exo = exoPlayerInstance ?: return
-            if (shuffleModeEnabled) {
-                val queueIds = snapshotMediaIds(exo)
-                val restoredOrder = pendingRestoredShuffleOrder
-                if (queueIds.isNotEmpty() &&
-                    restoredOrder != null &&
-                    restoredOrder.size == queueIds.size &&
-                    QueueOrderOperations.isPermutation(restoredOrder, queueIds.size)
-                ) {
-                    pendingRestoredShuffleOrder = null
-                    val appliedOrder = restoredOrder.copyOf()
-                    exo.setShuffleOrder(
-                        ShuffleOrder.DefaultShuffleOrder(appliedOrder, Random.nextLong()),
-                    )
-                    activeShuffleOrder = appliedOrder
-                    lastQueueSignature = queueIds
-                    updateShuffleTailFromOrder(appliedOrder, queueIds)
-                    publishShuffleOrderToSession(appliedOrder)
-                    prefetchAdjacentNotificationArtwork(exo)
-                } else {
-                    scheduleSmartShuffle(
-                        exoPlayer = exo,
-                        currentTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull(),
-                        lastPlayedInPreviousCycleId = lastShuffleTrackId,
-                    )
-                }
-            } else {
-                shuffleJob?.cancel()
-                pendingRestoredShuffleOrder = null
-                activeShuffleOrder = IntArray(0)
-                publishShuffleOrderToSession(IntArray(0))
-                prefetchAdjacentNotificationArtwork(exo)
+            isApplyingRestoredPrefs = true
+            try {
+                exo.shuffleModeEnabled = false
+            } finally {
+                isApplyingRestoredPrefs = false
             }
+            shuffleSetExternallyBeforeRestore = true
+            applyManualFisherYatesShuffle(exo, action = "externalToggle")
         }
 
         override fun onPositionDiscontinuity(
@@ -885,49 +834,22 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
-            // Recompute SmartShuffle only when selecting from library/new playlist or pressing shuffle.
-            // Never reorder on next/previous, natural cycle wraps, queue taps, or in-place edits.
+            // Single source of truth: queue order inside ExoPlayer is always linear (no ShuffleOrder).
             val exo = exoPlayerInstance
-            if (exo != null && exo.shuffleModeEnabled && !isMutatingQueueInPlace) {
-                if (!isDelayedAuto && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
-                    val queueIds = snapshotMediaIds(exo)
-                    val hasValidExistingOrder =
-                        activeShuffleOrder.size == queueIds.size &&
-                            QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
-                    val requestedSource = lastRequestedPlaybackSource
-                    lastRequestedPlaybackSource = null
-                    val restoredOrder = pendingRestoredShuffleOrder
-                    pendingRestoredShuffleOrder = null
-                    val isRestoreOrQueueSource =
-                        requestedSource == PlaybackSource.QUEUE || requestedSource == PlaybackSource.RESTORE
-                    val preserveExistingOrder = hasValidExistingOrder &&
-                        queueIds == lastQueueSignature &&
-                        isRestoreOrQueueSource
-                    val canApplyRestoredOrder = isRestoreOrQueueSource &&
-                        restoredOrder != null &&
-                        restoredOrder.size == queueIds.size &&
-                        QueueOrderOperations.isPermutation(restoredOrder, queueIds.size)
-                    when {
-                        preserveExistingOrder -> Unit
-                        canApplyRestoredOrder -> {
-                            val appliedOrder = restoredOrder.copyOf()
-                            exo.setShuffleOrder(
-                                ShuffleOrder.DefaultShuffleOrder(appliedOrder, Random.nextLong()),
-                            )
-                            activeShuffleOrder = appliedOrder
-                            lastQueueSignature = queueIds
-                            updateShuffleTailFromOrder(appliedOrder, queueIds)
-                            publishShuffleOrderToSession(appliedOrder)
-                        }
-                        else -> {
-                            scheduleSmartShuffle(
-                                exoPlayer = exo,
-                                currentTrackId = newTrackId,
-                                lastPlayedInPreviousCycleId = lastShuffleTrackId,
-                            )
-                        }
-                    }
+            if (exo != null && !isMutatingQueueInPlace && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                val requestedSource = lastRequestedPlaybackSource
+                lastRequestedPlaybackSource = null
+                if (requestedSource != PlaybackSource.SHUFFLE &&
+                    requestedSource != PlaybackSource.RESTORE &&
+                    requestedSource != PlaybackSource.QUEUE
+                ) {
+                    originalQueueMediaItems = snapshotMediaItems(exo)
                 }
+                if (exo.shuffleModeEnabled) {
+                    exo.shuffleModeEnabled = false
+                }
+                lastQueueSignature = snapshotMediaIds(exo)
+                publishShuffleStateToSession(appShuffleEnabled)
             }
 
             if (player.isPlaying) {
@@ -1099,7 +1021,7 @@ class PlaybackService : MediaSessionService() {
         val session = mediaSession ?: return
         val state = Triple(
             trackRepeatController.count,
-            session.player.shuffleModeEnabled,
+            appShuffleEnabled,
             currentLanguage,
         )
         if (!force && lastCustomLayoutState == state) {
@@ -1145,7 +1067,7 @@ class PlaybackService : MediaSessionService() {
         if (currentIdx !in 0 until count) return
         val tl = player.currentTimeline
         if (tl.isEmpty) return
-        val shuffled = player.shuffleModeEnabled
+        val shuffled = false
 
         val candidates = ArrayList<MediaMetadata>(3)
         val seenIndices = HashSet<Int>(4).apply { add(currentIdx) }
@@ -1175,14 +1097,11 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun publishShuffleOrderToSession(order: IntArray) {
+    private fun publishShuffleStateToSession(enabled: Boolean) {
         val session = mediaSession ?: return
         val updatedExtras = Bundle(session.sessionExtras).apply {
-            if (order.isEmpty() || order.size > MAX_EXTRAS_SHUFFLE_ORDER_SIZE) {
-                remove(EXTRA_SHUFFLE_ORDER)
-            } else {
-                putIntArray(EXTRA_SHUFFLE_ORDER, order)
-            }
+            putBoolean(EXTRA_SHUFFLE_ENABLED, enabled)
+            remove(EXTRA_SHUFFLE_ORDER)
         }
         session.setSessionExtras(updatedExtras)
     }
@@ -1197,200 +1116,129 @@ class PlaybackService : MediaSessionService() {
         return ids
     }
 
-    private fun updateShuffleTailFromOrder(order: IntArray, queueIds: List<Long>) {
-        val lookback = SmartShuffle.DEFAULT_CONFIG.cycleWrapLookback.coerceAtLeast(1)
-        if (order.isEmpty() || queueIds.isEmpty()) {
-            previousCycleTailIds = emptyList()
-            lastShuffleTrackId = null
-            return
+    private fun snapshotMediaItems(player: Player): List<MediaItem> {
+        val count = player.mediaItemCount
+        if (count == 0) return emptyList()
+        val items = ArrayList<MediaItem>(count)
+        for (i in 0 until count) {
+            items.add(player.getMediaItemAt(i))
         }
-        val start = (order.size - lookback).coerceAtLeast(0)
-        val tail = ArrayList<Long>(order.size - start)
-        for (pos in start until order.size) {
-            queueIds.getOrNull(order[pos])?.let { tail.add(it) }
-        }
-        previousCycleTailIds = tail
-        lastShuffleTrackId = tail.lastOrNull()
+        return items
     }
 
-    private fun shuffleMemoryPrefs() =
-        getSharedPreferences(SHUFFLE_MEMORY_PREFS, Context.MODE_PRIVATE)
-
-    private fun loadLastSkippedTimestamps(): Map<Long, Long> {
-        val raw = shuffleMemoryPrefs().getString(KEY_LAST_SKIPPED_MAP, null).orEmpty()
-        if (raw.isBlank()) return emptyMap()
-        val result = HashMap<Long, Long>()
-        for (entry in raw.split(',')) {
-            val sep = entry.indexOf(':')
-            if (sep <= 0 || sep >= entry.lastIndex) continue
-            val id = entry.substring(0, sep).toLongOrNull() ?: continue
-            val ts = entry.substring(sep + 1).toLongOrNull() ?: continue
-            if (ts > 0L) result[id] = ts
+    private fun sameMediaIdSet(a: List<MediaItem>, b: List<MediaItem>): Boolean {
+        if (a.size != b.size) return false
+        val counts = HashMap<String, Int>(a.size)
+        for (item in a) {
+            counts[item.mediaId] = (counts[item.mediaId] ?: 0) + 1
         }
-        return result
-    }
-
-    private fun saveLastSkippedTimestamp(trackId: Long, timestampMs: Long) {
-        val prefs = shuffleMemoryPrefs()
-        val map = LinkedHashMap<Long, Long>(loadLastSkippedTimestamps())
-        map.remove(trackId)
-        map[trackId] = timestampMs
-        while (map.size > MAX_PERSISTED_SKIP_TIMESTAMPS) {
-            val firstKey = map.entries.firstOrNull()?.key ?: break
-            map.remove(firstKey)
+        for (item in b) {
+            val remaining = counts[item.mediaId] ?: return false
+            if (remaining <= 1) counts.remove(item.mediaId) else counts[item.mediaId] = remaining - 1
         }
-        val encoded = map.entries.joinToString(",") { "${it.key}:${it.value}" }
-        prefs.edit().putString(KEY_LAST_SKIPPED_MAP, encoded).apply()
-    }
-
-    private fun loadRecentReshuffleTopIds(): Set<Long> {
-        val raw = shuffleMemoryPrefs().getString(KEY_RECENT_RESHUFFLE_TOP_IDS, null).orEmpty()
-        if (raw.isBlank()) return emptySet()
-        val ids = LinkedHashSet<Long>()
-        for (token in raw.split(',')) {
-            val id = token.toLongOrNull() ?: continue
-            ids.add(id)
-        }
-        return ids
-    }
-
-    private fun recordRecentReshuffleTopIds(topIds: List<Long>) {
-        if (topIds.isEmpty()) return
-        val maxRemembered = SmartShuffle.DEFAULT_CONFIG.recentReshuffleTopCount * 2
-        val merged = LinkedHashSet<Long>(loadRecentReshuffleTopIds())
-        for (id in topIds) {
-            merged.remove(id)
-            merged.add(id)
-        }
-        while (merged.size > maxRemembered) {
-            val oldest = merged.firstOrNull() ?: break
-            merged.remove(oldest)
-        }
-        val encoded = merged.joinToString(",")
-        shuffleMemoryPrefs().edit().putString(KEY_RECENT_RESHUFFLE_TOP_IDS, encoded).apply()
+        return counts.isEmpty()
     }
 
     /**
-     * Computes a complete [SmartShuffle] order on [Dispatchers.Default] using persisted
-     * `lastPlayedAtMs`, `skipCount`, decaying `lastSkippedAtMs`, `isFavorite`, and lightweight
-     * cross-reshuffle memory, then applies it on the Main thread via
-     * `ExoPlayer.setShuffleOrder(DefaultShuffleOrder(...))`.
+     * Single source of truth for service-side shuffle: shuffles the entire original queue
+     * once via Fisher-Yates with a fresh unseeded Random, logs the first 10 tracks, keeps
+     * `exoPlayer.shuffleModeEnabled = false`, and sets the shuffled list linearly.
      */
-    @OptIn(UnstableApi::class)
-    private fun scheduleSmartShuffle(
-        exoPlayer: ExoPlayer,
-        currentTrackId: Long?,
-        lastPlayedInPreviousCycleId: Long?,
-    ) {
-        val count = exoPlayer.mediaItemCount
-        if (count == 0) {
-            activeShuffleOrder = IntArray(0)
-            lastQueueSignature = emptyList()
-            publishShuffleOrderToSession(IntArray(0))
+    private fun applyManualFisherYatesShuffle(exo: ExoPlayer, action: String) {
+        shuffleJob?.cancel()
+        val currentItems = snapshotMediaItems(exo)
+        if (currentItems.isEmpty()) {
+            appShuffleEnabled = true
+            if (exo.shuffleModeEnabled) exo.shuffleModeEnabled = false
+            publishShuffleStateToSession(true)
+            updateNotificationCustomLayout()
+            serviceScope.launch(ioDispatcher) {
+                runCatching { appPreferencesStore.setShuffleEnabled(true) }
+            }
             return
         }
-
-        val snapshotIds = ArrayList<Long>(count)
-        val snapshotTracks = ArrayList<ShuffleTrack>(count)
-        for (i in 0 until count) {
-            val item = exoPlayer.getMediaItemAt(i)
-            val id = item.mediaId.toLongOrNull() ?: (-1L - i)
-            snapshotIds.add(id)
-            snapshotTracks.add(
-                ShuffleTrack(
-                    id = id,
-                    artist = item.mediaMetadata.artist?.toString().orEmpty(),
-                    album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
-                ),
-            )
+        val sourceItems = if (originalQueueMediaItems.size == currentItems.size &&
+            sameMediaIdSet(originalQueueMediaItems, currentItems)
+        ) {
+            originalQueueMediaItems
+        } else {
+            currentItems.also { originalQueueMediaItems = it }
         }
-        val tailSnapshot = previousCycleTailIds.ifEmpty {
-            listOfNotNull(lastPlayedInPreviousCycleId)
+        val shuffled = UniformShuffle.shuffleFisherYates(sourceItems)
+        UniformShuffle.logMediaItemShuffleResult(action = action, items = shuffled)
+        val wasPlaying = exo.isPlaying || exo.playWhenReady
+        isMutatingQueueInPlace = true
+        try {
+            if (exo.shuffleModeEnabled) {
+                exo.shuffleModeEnabled = false
+            }
+            appShuffleEnabled = true
+            lastRequestedPlaybackSource = PlaybackSource.SHUFFLE
+            exo.setMediaItems(shuffled, 0, 0L)
+            exo.prepare()
+            if (wasPlaying) {
+                exo.play()
+            }
+            lastQueueSignature = snapshotMediaIds(exo)
+            publishShuffleStateToSession(true)
+            prefetchAdjacentNotificationArtwork(exo)
+            persistQueueOrderAsync(exo)
+        } finally {
+            isMutatingQueueInPlace = false
         }
-        lastQueueSignature = snapshotIds
+        updateNotificationCustomLayout()
+        serviceScope.launch(ioDispatcher) {
+            runCatching { appPreferencesStore.setShuffleEnabled(true) }
+        }
+    }
 
+    private fun disableManualShuffle(exo: ExoPlayer) {
         shuffleJob?.cancel()
-        shuffleJob = serviceScope.launch {
-            val realIds = snapshotIds.filter { it >= 0L }
-            val (statsById, skipTimestampsById, recentTopIds) = withContext(ioDispatcher) {
-                val stats = runCatching { mediaLibraryRepository.getTrackShuffleStats(realIds) }
-                    .getOrDefault(emptyMap())
-                val skipTimestamps = runCatching { loadLastSkippedTimestamps() }
-                    .getOrDefault(emptyMap())
-                val topIds = runCatching { loadRecentReshuffleTopIds() }
-                    .getOrDefault(emptySet())
-                Triple(stats, skipTimestamps, topIds)
+        appShuffleEnabled = false
+        if (exo.shuffleModeEnabled) {
+            exo.shuffleModeEnabled = false
+        }
+        val currentItems = snapshotMediaItems(exo)
+        val canRestore = originalQueueMediaItems.isNotEmpty() &&
+            originalQueueMediaItems.size == currentItems.size &&
+            sameMediaIdSet(originalQueueMediaItems, currentItems) &&
+            originalQueueMediaItems.indices.any { originalQueueMediaItems[it].mediaId != currentItems[it].mediaId }
+        if (canRestore) {
+            val activeId = exo.currentMediaItem?.mediaId
+            val restoredIndex = if (activeId != null) {
+                originalQueueMediaItems.indexOfFirst { it.mediaId == activeId }.coerceAtLeast(0)
+            } else {
+                0
             }
-            val seed = Random.nextLong()
-            val nowMs = System.currentTimeMillis()
-            val config = SmartShuffle.DEFAULT_CONFIG
-            val computedOrder = withContext(Dispatchers.Default) {
-                val enrichedTracks = snapshotTracks.map { track ->
-                    val stats = statsById[track.id]
-                    val lastSkippedAtMs = skipTimestampsById[track.id] ?: 0L
-                    if (stats != null || lastSkippedAtMs > 0L) {
-                        track.copy(
-                            lastPlayedAtMs = stats?.lastPlayedAtMs ?: track.lastPlayedAtMs,
-                            skipCount = stats?.skipCount ?: track.skipCount,
-                            lastSkippedAtMs = lastSkippedAtMs,
-                            isFavorite = stats?.isFavorite ?: track.isFavorite,
-                        )
-                    } else {
-                        track
-                    }
+            val posMs = exo.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exo.isPlaying || exo.playWhenReady
+            isMutatingQueueInPlace = true
+            try {
+                lastRequestedPlaybackSource = PlaybackSource.QUEUE
+                exo.setMediaItems(originalQueueMediaItems, restoredIndex, posMs)
+                exo.prepare()
+                if (wasPlaying) {
+                    exo.play()
                 }
-                SmartShuffle.computeOrder(
-                    tracks = enrichedTracks,
-                    currentTrackId = currentTrackId,
-                    lastPlayedInPreviousCycleId = lastPlayedInPreviousCycleId,
-                    previousCycleTailIds = tailSnapshot,
-                    recentReshuffleTopIds = recentTopIds,
-                    nowMs = nowMs,
-                    config = config,
-                    random = Random(seed),
-                )
+                lastQueueSignature = snapshotMediaIds(exo)
+            } finally {
+                isMutatingQueueInPlace = false
             }
-
-            // Apply strictly on the Main thread only if queue still matches snapshot.
-            val currentExo = exoPlayerInstance ?: return@launch
-            if (!currentExo.shuffleModeEnabled) return@launch
-            if (snapshotMediaIds(currentExo) != snapshotIds) return@launch
-            if (computedOrder.size != currentExo.mediaItemCount) return@launch
-
-            currentExo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(computedOrder, seed))
-            activeShuffleOrder = computedOrder
-            updateShuffleTailFromOrder(computedOrder, snapshotIds)
-            publishShuffleOrderToSession(computedOrder)
-            prefetchAdjacentNotificationArtwork(currentExo)
-            persistQueueOrderAsync(currentExo)
-
-            // Record the new leading positions (skipping pinned current track) for cross-reshuffle variety.
-            val startPos = if (currentTrackId != null && computedOrder.isNotEmpty()) 1 else 0
-            val topEnd = (startPos + config.recentReshuffleTopCount).coerceAtMost(computedOrder.size)
-            if (startPos < topEnd) {
-                val newTopIds = ArrayList<Long>(topEnd - startPos)
-                for (pos in startPos until topEnd) {
-                    val id = snapshotIds.getOrNull(computedOrder[pos])
-                    if (id != null && id >= 0L) newTopIds.add(id)
-                }
-                if (newTopIds.isNotEmpty()) {
-                    serviceScope.launch(ioDispatcher) {
-                        runCatching { recordRecentReshuffleTopIds(newTopIds) }
-                    }
-                }
-            }
+        }
+        publishShuffleStateToSession(false)
+        prefetchAdjacentNotificationArtwork(exo)
+        persistQueueOrderAsync(exo)
+        updateNotificationCustomLayout()
+        serviceScope.launch(ioDispatcher) {
+            runCatching { appPreferencesStore.setShuffleEnabled(false) }
         }
     }
 
     private fun recordSkipIfEarly(trackId: Long?, positionMs: Long) {
         if (trackId != null && positionMs in 0L until SmartShuffle.EARLY_SKIP_THRESHOLD_MS) {
-            val skippedAtMs = System.currentTimeMillis()
             serviceScope.launch(ioDispatcher) {
                 runCatching {
                     mediaLibraryRepository.incrementSkipCount(trackId)
-                }
-                runCatching {
-                    saveLastSkippedTimestamp(trackId, skippedAtMs)
                 }
             }
         }
@@ -1520,14 +1368,7 @@ class PlaybackService : MediaSessionService() {
             mediaType = resolveMediaType(player) ?: MediaType.AUDIO,
             positionMs = posMs,
             queueTrackIds = queueIds,
-            shuffleOrder = if (player.shuffleModeEnabled &&
-                activeShuffleOrder.size == queueIds.size &&
-                QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
-            ) {
-                activeShuffleOrder.toList()
-            } else {
-                emptyList()
-            },
+            shuffleOrder = emptyList(),
         )
     }
 
@@ -1575,21 +1416,12 @@ class PlaybackService : MediaSessionService() {
         if (!this::playbackSessionStore.isInitialized) return
         val queueIds = snapshotMediaIds(player).filter { it >= 0L }
         val activeId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: activeTrackId
-        val shuffleToPersist = if (
-            player.shuffleModeEnabled &&
-            activeShuffleOrder.size == queueIds.size &&
-            QueueOrderOperations.isPermutation(activeShuffleOrder, queueIds.size)
-        ) {
-            activeShuffleOrder.toList()
-        } else {
-            emptyList()
-        }
         serviceScope.launch {
             runCatching {
                 playbackSessionStore.updateQueue(
                     queueTrackIds = queueIds,
                     activeTrackId = activeId,
-                    shuffleOrder = shuffleToPersist,
+                    shuffleOrder = emptyList(),
                 )
             }
         }
@@ -1828,6 +1660,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(COMMAND_CYCLE_NOTIFICATION_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_RESHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_SHUFFLE_ENABLED, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_PLAY_NEXT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_REMOVE_QUEUE_ITEM, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_RESTORE_QUEUE_ITEM, Bundle.EMPTY))
@@ -2069,34 +1902,29 @@ class PlaybackService : MediaSessionService() {
                         future.setException(IllegalStateException("No saved playback session to resume"))
                         return@launch
                     }
-                    val (queueTracks, startPair, savedShuffleOrder) = result
+                    val (queueTracks, startPair, _) = result
                     val (startIndex, startPosMs) = startPair
                     val items = queueTracks.map { it.toServiceMediaItem() }
-                    pendingRestoredShuffleOrder = if (
-                        savedShuffleOrder.size == items.size &&
-                        QueueOrderOperations.isPermutation(savedShuffleOrder.toIntArray(), items.size)
-                    ) {
-                        savedShuffleOrder.toIntArray()
-                    } else {
-                        null
-                    }
+                    originalQueueMediaItems = ArrayList(items)
                     if (!shuffleSetExternallyBeforeRestore) {
                         val savedShuffle = withContext(ioDispatcher) {
                             runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
                                 .getOrDefault(false)
                         }
                         if (!shuffleSetExternallyBeforeRestore) {
+                            appShuffleEnabled = savedShuffle
                             isApplyingRestoredPrefs = true
                             try {
-                                exoPlayerInstance?.shuffleModeEnabled = savedShuffle
+                                exoPlayerInstance?.shuffleModeEnabled = false
                             } finally {
                                 isApplyingRestoredPrefs = false
                             }
+                            publishShuffleStateToSession(appShuffleEnabled)
                         }
                     }
                     AppErrorLog.info(
                         tag = "PlaybackService.onPlaybackResumption",
-                        message = "Resuming saved session: items=${items.size} startIndex=$startIndex posMs=$startPosMs shuffle=${exoPlayerInstance?.shuffleModeEnabled}",
+                        message = "Resuming saved session: items=${items.size} startIndex=$startIndex posMs=$startPosMs appShuffle=$appShuffleEnabled exoShuffle=${exoPlayerInstance?.shuffleModeEnabled}",
                     )
                     future.set(MediaSession.MediaItemsWithStartPosition(items, startIndex, startPosMs))
                 } catch (t: Throwable) {
@@ -2214,17 +2042,6 @@ class PlaybackService : MediaSessionService() {
                             if (rawSource != null) PlaybackSource.valueOf(rawSource) else PlaybackSource.UNKNOWN
                         }.getOrDefault(PlaybackSource.UNKNOWN)
                         lastRequestedPlaybackSource = source
-                        val requestedOrder = args.getIntArray(EXTRA_SHUFFLE_ORDER)
-                        pendingRestoredShuffleOrder = if (
-                            (source == PlaybackSource.RESTORE || source == PlaybackSource.QUEUE) &&
-                            requestedOrder != null &&
-                            requestedOrder.isNotEmpty() &&
-                            QueueOrderOperations.isPermutation(requestedOrder, requestedOrder.size)
-                        ) {
-                            requestedOrder.copyOf()
-                        } else {
-                            null
-                        }
                         if (trackId >= 0L) {
                             manualPlayCountTracker.onPlayRequested(trackId, source)
                         } else {
@@ -2233,35 +2050,60 @@ class PlaybackService : MediaSessionService() {
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
-                    COMMAND_TOGGLE_SHUFFLE -> {
-                        val nextShuffle = !player.shuffleModeEnabled
-                        player.shuffleModeEnabled = nextShuffle
-                        serviceScope.launch(ioDispatcher) {
-                            runCatching { appPreferencesStore.setShuffleEnabled(nextShuffle) }
+                    COMMAND_SET_SHUFFLE_ENABLED -> {
+                        val enabled = args.getBoolean(EXTRA_SHUFFLE_ENABLED, false)
+                        shuffleSetExternallyBeforeRestore = true
+                        appShuffleEnabled = enabled
+                        val exo = exoPlayerInstance
+                        if (exo != null && exo.shuffleModeEnabled) {
+                            isApplyingRestoredPrefs = true
+                            try {
+                                exo.shuffleModeEnabled = false
+                            } finally {
+                                isApplyingRestoredPrefs = false
+                            }
                         }
+                        publishShuffleStateToSession(enabled)
                         updateNotificationCustomLayout()
+                        serviceScope.launch(ioDispatcher) {
+                            runCatching { appPreferencesStore.setShuffleEnabled(enabled) }
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+
+                    COMMAND_TOGGLE_SHUFFLE -> {
+                        shuffleSetExternallyBeforeRestore = true
+                        val exo = exoPlayerInstance
+                        if (exo != null) {
+                            if (appShuffleEnabled) {
+                                disableManualShuffle(exo)
+                            } else {
+                                applyManualFisherYatesShuffle(exo, action = "notificationToggle")
+                            }
+                        } else {
+                            appShuffleEnabled = !appShuffleEnabled
+                            publishShuffleStateToSession(appShuffleEnabled)
+                            updateNotificationCustomLayout()
+                            serviceScope.launch(ioDispatcher) {
+                                runCatching { appPreferencesStore.setShuffleEnabled(appShuffleEnabled) }
+                            }
+                        }
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
                     COMMAND_RESHUFFLE -> {
-                        pendingRestoredShuffleOrder = null
-                        val wasAlreadyShuffled = player.shuffleModeEnabled
-                        serviceScope.launch(ioDispatcher) {
-                            runCatching { appPreferencesStore.setShuffleEnabled(true) }
-                        }
-                        if (!wasAlreadyShuffled) {
-                            player.shuffleModeEnabled = true
+                        shuffleSetExternallyBeforeRestore = true
+                        val exo = exoPlayerInstance
+                        if (exo != null) {
+                            applyManualFisherYatesShuffle(exo, action = "commandReshuffle")
                         } else {
-                            exoPlayerInstance?.let { exo ->
-                                // Re-seed SmartShuffle without interrupting the currently playing track.
-                                scheduleSmartShuffle(
-                                    exoPlayer = exo,
-                                    currentTrackId = activeTrackId ?: exo.currentMediaItem?.mediaId?.toLongOrNull(),
-                                    lastPlayedInPreviousCycleId = lastShuffleTrackId,
-                                )
+                            appShuffleEnabled = true
+                            publishShuffleStateToSession(true)
+                            updateNotificationCustomLayout()
+                            serviceScope.launch(ioDispatcher) {
+                                runCatching { appPreferencesStore.setShuffleEnabled(true) }
                             }
                         }
-                        updateNotificationCustomLayout()
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
@@ -2308,13 +2150,11 @@ class PlaybackService : MediaSessionService() {
                             val fromPos = args.getInt(EXTRA_MOVE_FROM, -1)
                             val toPos = args.getInt(EXTRA_MOVE_TO, -1)
                             val rotateFromCurrent = args.getBoolean(EXTRA_ROTATE_FROM_CURRENT, false)
-                            val requestedShuffleOrder = args.getIntArray(EXTRA_SHUFFLE_ORDER)
                             applyMoveQueueItemCommand(
                                 exo = exo,
                                 fromPos = fromPos,
                                 toPos = toPos,
                                 rotateFromCurrent = rotateFromCurrent,
-                                requestedShuffleOrder = requestedShuffleOrder,
                             )
                             persistQueueOrderAsync(exo)
                         }
@@ -2604,63 +2444,26 @@ class PlaybackService : MediaSessionService() {
         val currentIdx = exo.currentMediaItemIndex.coerceIn(0, currentItems.lastIndex)
         val currentPosMs = exo.currentPosition
         val wasPlaying = exo.isPlaying
-        val isShuffled = exo.shuffleModeEnabled
-
-        val mutated = QueueOrderOperations.playNext(
-            items = currentItems,
-            currentIndex = currentIdx,
-            isShuffleEnabled = isShuffled,
-            shuffleOrder = activeShuffleOrder,
-            toInsert = insertItems,
-            idSelector = { it.mediaId.toLongOrNull() ?: it.hashCode().toLong() },
-        )
 
         shuffleJob?.cancel()
         isMutatingQueueInPlace = true
         try {
-            if (!isShuffled) {
-                // Remove moved duplicates from ExoPlayer without interrupting playback, then add in place.
-                val currentId = currentItems[currentIdx].mediaId
-                val insertIds = insertItems.mapTo(HashSet()) { it.mediaId }
-                for (i in currentItems.lastIndex downTo 0) {
-                    if (i != currentIdx && currentItems[i].mediaId in insertIds) {
-                        exo.removeMediaItem(i)
-                    }
+            val currentId = currentItems[currentIdx].mediaId
+            val insertIds = insertItems.mapTo(HashSet()) { it.mediaId }
+            for (i in currentItems.lastIndex downTo 0) {
+                if (i != currentIdx && currentItems[i].mediaId in insertIds) {
+                    exo.removeMediaItem(i)
                 }
-                val newCurrentIdx = exo.currentMediaItemIndex.coerceAtLeast(0)
-                val insertAt = (newCurrentIdx + 1).coerceAtMost(exo.mediaItemCount)
-                val filtered = insertItems.filter { it.mediaId != currentId }
-                if (filtered.isNotEmpty()) {
-                    exo.addMediaItems(insertAt, filtered)
-                }
-                activeShuffleOrder = IntArray(0)
-                lastQueueSignature = snapshotMediaIds(exo)
-                publishShuffleOrderToSession(IntArray(0))
-            } else {
-                val currentId = currentItems[currentIdx].mediaId
-                val insertIds = insertItems.mapTo(HashSet()) { it.mediaId }
-                // Remove non-current duplicates from highest index down to avoid shifting lower indices.
-                for (i in currentItems.lastIndex downTo 0) {
-                    if (i != currentIdx && currentItems[i].mediaId in insertIds) {
-                        exo.removeMediaItem(i)
-                    }
-                }
-                val filtered = insertItems.filter { it.mediaId != currentId }
-                if (filtered.isNotEmpty()) {
-                    // Append new items at the end so indices match `mutated.shuffleOrder` exactly.
-                    exo.addMediaItems(exo.mediaItemCount, filtered)
-                }
-                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(
-                    size = exo.mediaItemCount,
-                    shuffleOrder = mutated.shuffleOrder,
-                )
-                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
-                activeShuffleOrder = finalOrder
-                updateShuffleTailFromOrder(finalOrder, snapshotMediaIds(exo))
-                lastQueueSignature = snapshotMediaIds(exo)
-                publishShuffleOrderToSession(finalOrder)
-                prefetchAdjacentNotificationArtwork(exo)
             }
+            val newCurrentIdx = exo.currentMediaItemIndex.coerceAtLeast(0)
+            val insertAt = (newCurrentIdx + 1).coerceAtMost(exo.mediaItemCount)
+            val filtered = insertItems.filter { it.mediaId != currentId }
+            if (filtered.isNotEmpty()) {
+                exo.addMediaItems(insertAt, filtered)
+            }
+            lastQueueSignature = snapshotMediaIds(exo)
+            publishShuffleStateToSession(appShuffleEnabled)
+            prefetchAdjacentNotificationArtwork(exo)
             // Guarantee currently playing track stays active and untouched.
             if (wasPlaying && !exo.isPlaying) {
                 exo.play()
@@ -2677,23 +2480,14 @@ class PlaybackService : MediaSessionService() {
         val count = exo.mediaItemCount
         if (removeIndex !in 0 until count) return
 
-        val isShuffled = exo.shuffleModeEnabled
         val currentIdx = exo.currentMediaItemIndex
         val removedActive = removeIndex == currentIdx
         val wasPlaying = exo.isPlaying || exo.playWhenReady
         val nextActiveIndex = QueueOrderOperations.resolveNextActiveAfterRemoval(
             size = count,
             currentIndex = currentIdx,
-            isShuffleEnabled = isShuffled,
-            shuffleOrder = activeShuffleOrder,
-            removeIndex = removeIndex,
-        )
-        val placeholderItems = List(count) { it }
-        val mutated = QueueOrderOperations.removeAtQueueIndex(
-            items = placeholderItems,
-            currentIndex = currentIdx,
-            isShuffleEnabled = isShuffled,
-            shuffleOrder = activeShuffleOrder,
+            isShuffleEnabled = false,
+            shuffleOrder = IntArray(0),
             removeIndex = removeIndex,
         )
 
@@ -2706,17 +2500,8 @@ class PlaybackService : MediaSessionService() {
             exo.removeMediaItem(removeIndex)
             val newIds = snapshotMediaIds(exo)
             lastQueueSignature = newIds
-            if (isShuffled) {
-                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(newIds.size, mutated.shuffleOrder)
-                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
-                activeShuffleOrder = finalOrder
-                updateShuffleTailFromOrder(finalOrder, newIds)
-                publishShuffleOrderToSession(finalOrder)
-                prefetchAdjacentNotificationArtwork(exo)
-            } else {
-                activeShuffleOrder = IntArray(0)
-                publishShuffleOrderToSession(IntArray(0))
-            }
+            publishShuffleStateToSession(appShuffleEnabled)
+            prefetchAdjacentNotificationArtwork(exo)
             if (removedActive) {
                 if (newIds.isNotEmpty() && nextActiveIndex in newIds.indices) {
                     resetTrackRepeatAndSync(exo)
@@ -2771,40 +2556,15 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         val oldCount = exo.mediaItemCount
-        val oldCurrentIdx = if (oldCount > 0) exo.currentMediaItemIndex else -1
         val rawIndex = args.getInt(EXTRA_RESTORE_RAW_INDEX, oldCount).coerceIn(0, oldCount)
-        val shuffleDisplayPos = args.getInt(EXTRA_RESTORE_SHUFFLE_POS, -1)
-        val isShuffled = exo.shuffleModeEnabled
 
         shuffleJob?.cancel()
         isMutatingQueueInPlace = true
         try {
-            val restoredOrderState = QueueOrderOperations.restoreItemAtPosition(
-                items = List(oldCount) { it },
-                currentIndex = oldCurrentIdx,
-                isShuffleEnabled = isShuffled,
-                shuffleOrder = activeShuffleOrder,
-                item = -1,
-                rawIndex = rawIndex,
-                shuffleDisplayPos = shuffleDisplayPos,
-            )
             exo.addMediaItem(rawIndex, mediaItem)
-            val newIds = snapshotMediaIds(exo)
-            lastQueueSignature = newIds
-            if (isShuffled) {
-                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(
-                    newIds.size,
-                    restoredOrderState.shuffleOrder,
-                )
-                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
-                activeShuffleOrder = finalOrder
-                updateShuffleTailFromOrder(finalOrder, newIds)
-                publishShuffleOrderToSession(finalOrder)
-                prefetchAdjacentNotificationArtwork(exo)
-            } else {
-                activeShuffleOrder = IntArray(0)
-                publishShuffleOrderToSession(IntArray(0))
-            }
+            lastQueueSignature = snapshotMediaIds(exo)
+            publishShuffleStateToSession(appShuffleEnabled)
+            prefetchAdjacentNotificationArtwork(exo)
             if (oldCount == 0 && exo.playbackState == Player.STATE_IDLE) {
                 exo.prepare()
             }
@@ -2822,12 +2582,11 @@ class PlaybackService : MediaSessionService() {
             exo.getMediaItemAt(idx).mediaId.toLongOrNull() ?: Long.MIN_VALUE
         }
         val currentIdx = exo.currentMediaItemIndex
-        val isShuffled = exo.shuffleModeEnabled
         val result = QueueOrderOperations.removeByIds(
             items = itemIds,
             currentIndex = currentIdx,
-            isShuffleEnabled = isShuffled,
-            shuffleOrder = activeShuffleOrder,
+            isShuffleEnabled = false,
+            shuffleOrder = IntArray(0),
             removeIds = removeIds,
             idSelector = { it },
         )
@@ -2847,12 +2606,10 @@ class PlaybackService : MediaSessionService() {
                 activeTrackDurationMs = 0L
                 lastKnownPositionMs = 0L
                 countedPlayForTrackId = null
-                activeShuffleOrder = IntArray(0)
-                previousCycleTailIds = emptyList()
-                lastShuffleTrackId = null
+                originalQueueMediaItems = emptyList()
                 lastQueueSignature = emptyList()
                 lastPublishedSnapshot = null
-                publishShuffleOrderToSession(IntArray(0))
+                publishShuffleStateToSession(appShuffleEnabled)
                 if (this::playbackSessionStore.isInitialized) {
                     serviceScope.launch {
                         runCatching { playbackSessionStore.clear() }
@@ -2869,18 +2626,8 @@ class PlaybackService : MediaSessionService() {
             }
             val newIds = snapshotMediaIds(exo)
             lastQueueSignature = newIds
-
-            if (isShuffled) {
-                val finalOrder = QueueOrderOperations.normalizedShuffleOrder(newIds.size, result.state.shuffleOrder)
-                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
-                activeShuffleOrder = finalOrder
-                updateShuffleTailFromOrder(finalOrder, newIds)
-                publishShuffleOrderToSession(finalOrder)
-                prefetchAdjacentNotificationArtwork(exo)
-            } else {
-                activeShuffleOrder = IntArray(0)
-                publishShuffleOrderToSession(IntArray(0))
-            }
+            publishShuffleStateToSession(appShuffleEnabled)
+            prefetchAdjacentNotificationArtwork(exo)
 
             if (result.removedActive) {
                 val nextIndex = result.nextActiveIndex.coerceIn(0, exo.mediaItemCount - 1)
@@ -2907,58 +2654,27 @@ class PlaybackService : MediaSessionService() {
         fromPos: Int,
         toPos: Int,
         rotateFromCurrent: Boolean,
-        requestedShuffleOrder: IntArray? = null,
     ) {
         val count = exo.mediaItemCount
         if (count <= 1 || fromPos == toPos || fromPos !in 0 until count || toPos !in 0 until count) return
 
-        val isShuffled = exo.shuffleModeEnabled
         val currentIdx = exo.currentMediaItemIndex
         shuffleJob?.cancel()
         isMutatingQueueInPlace = true
         try {
-            if (!isShuffled) {
-                val effective = QueueOrderOperations.buildEffectiveQueueIndices(
-                    size = count,
-                    currentIndex = currentIdx,
-                    isShuffleEnabled = false,
-                    shuffleOrder = IntArray(0),
-                    rotateFromCurrent = rotateFromCurrent,
-                )
-                val fromReal = effective[fromPos]
-                val toReal = effective[toPos]
-                exo.moveMediaItem(fromReal, toReal)
-                lastQueueSignature = snapshotMediaIds(exo)
-                activeShuffleOrder = IntArray(0)
-                publishShuffleOrderToSession(IntArray(0))
-            } else {
-                val hasValidServiceOrder = activeShuffleOrder.size == count &&
-                    QueueOrderOperations.isPermutation(activeShuffleOrder, count)
-                val hasValidClientOrder = requestedShuffleOrder != null &&
-                    requestedShuffleOrder.size == count &&
-                    QueueOrderOperations.isPermutation(requestedShuffleOrder, count)
-                val finalOrder = if (!hasValidServiceOrder && hasValidClientOrder) {
-                    requestedShuffleOrder.copyOf()
-                } else {
-                    val mutated = QueueOrderOperations.moveInEffectiveOrder(
-                        items = List(count) { it },
-                        currentIndex = currentIdx,
-                        isShuffleEnabled = true,
-                        shuffleOrder = activeShuffleOrder,
-                        fromDisplayPos = fromPos,
-                        toDisplayPos = toPos,
-                        rotateFromCurrent = rotateFromCurrent,
-                    )
-                    QueueOrderOperations.normalizedShuffleOrder(count, mutated.shuffleOrder)
-                }
-                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(finalOrder, Random.nextLong()))
-                activeShuffleOrder = finalOrder
-                val currentIds = snapshotMediaIds(exo)
-                updateShuffleTailFromOrder(finalOrder, currentIds)
-                lastQueueSignature = currentIds
-                publishShuffleOrderToSession(finalOrder)
-                prefetchAdjacentNotificationArtwork(exo)
-            }
+            val effective = QueueOrderOperations.buildEffectiveQueueIndices(
+                size = count,
+                currentIndex = currentIdx,
+                isShuffleEnabled = false,
+                shuffleOrder = IntArray(0),
+                rotateFromCurrent = rotateFromCurrent,
+            )
+            val fromReal = effective[fromPos]
+            val toReal = effective[toPos]
+            exo.moveMediaItem(fromReal, toReal)
+            lastQueueSignature = snapshotMediaIds(exo)
+            publishShuffleStateToSession(appShuffleEnabled)
+            prefetchAdjacentNotificationArtwork(exo)
         } finally {
             isMutatingQueueInPlace = false
         }
@@ -2990,16 +2706,9 @@ class PlaybackService : MediaSessionService() {
             },
         )
         if (result?.action is TransportNavigationAction.SeekToIndex) {
-            val shuffleDetail = if (player.shuffleModeEnabled && activeShuffleOrder.isNotEmpty()) {
-                val fromPos = activeShuffleOrder.indexOf(result.fromIndex)
-                val toPos = activeShuffleOrder.indexOf(result.action.index)
-                " shufflePos=$fromPos->$toPos"
-            } else {
-                ""
-            }
             AppErrorLog.info(
                 tag = "PlaybackService.skipNext",
-                message = "Advancing from index=${result.fromIndex} to index=${result.action.index} (count=$queueSize, shuffle=${player.shuffleModeEnabled}$shuffleDetail, ensurePlay=$ensurePlay, didPrepare=${result.didPrepare}, didPlay=${result.didPlay}, playWhenReady=${player.playWhenReady})",
+                message = "Advancing from index=${result.fromIndex} to index=${result.action.index} (count=$queueSize, appShuffle=$appShuffleEnabled, exoShuffle=${player.shuffleModeEnabled}, ensurePlay=$ensurePlay, didPrepare=${result.didPrepare}, didPlay=${result.didPlay}, playWhenReady=${player.playWhenReady})",
             )
         }
     }
@@ -3029,16 +2738,9 @@ class PlaybackService : MediaSessionService() {
         )
         when (val action = result?.action) {
             is TransportNavigationAction.SeekToIndex -> {
-                val shuffleDetail = if (player.shuffleModeEnabled && activeShuffleOrder.isNotEmpty()) {
-                    val fromPos = activeShuffleOrder.indexOf(result.fromIndex)
-                    val toPos = activeShuffleOrder.indexOf(action.index)
-                    " shufflePos=$fromPos->$toPos"
-                } else {
-                    ""
-                }
                 AppErrorLog.info(
                     tag = "PlaybackService.skipPrevious",
-                    message = "Moving from index=${result.fromIndex} to index=${action.index} (count=$queueSize, shuffle=${player.shuffleModeEnabled}$shuffleDetail, forcePrev=$forcePreviousTrack, ensurePlay=$ensurePlay, didPrepare=${result.didPrepare}, didPlay=${result.didPlay}, playWhenReady=${player.playWhenReady})",
+                    message = "Moving from index=${result.fromIndex} to index=${action.index} (count=$queueSize, appShuffle=$appShuffleEnabled, exoShuffle=${player.shuffleModeEnabled}, forcePrev=$forcePreviousTrack, ensurePlay=$ensurePlay, didPrepare=${result.didPrepare}, didPlay=${result.didPlay}, playWhenReady=${player.playWhenReady})",
                 )
             }
             TransportNavigationAction.RestartCurrent -> {
@@ -3064,7 +2766,7 @@ class PlaybackService : MediaSessionService() {
                 Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
                 else -> RepeatModeState.OFF
             }
-        override val isShuffleEnabled: Boolean get() = this@toSkipAdapter.shuffleModeEnabled
+        override val isShuffleEnabled: Boolean get() = false
 
         override fun nextWindowIndex(currentIndex: Int, shuffled: Boolean): Int? {
             val tl = this@toSkipAdapter.currentTimeline
@@ -3109,6 +2811,7 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_CONTENT_URI: String = "com.vplayer.extra.CONTENT_URI"
         const val EXTRA_DATE_MODIFIED_SEC: String = "com.vplayer.extra.DATE_MODIFIED_SEC"
         const val EXTRA_REPEAT_COUNT: String = "com.vplayer.extra.REPEAT_COUNT"
+        const val EXTRA_SHUFFLE_ENABLED: String = "com.vplayer.extra.SHUFFLE_ENABLED"
         const val EXTRA_SHUFFLE_ORDER: String = "com.vplayer.extra.SHUFFLE_ORDER"
         const val EXTRA_REMOVE_INDEX: String = "com.vplayer.extra.REMOVE_INDEX"
         const val EXTRA_RESTORE_RAW_INDEX: String = "com.vplayer.extra.RESTORE_RAW_INDEX"
@@ -3125,11 +2828,6 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_TRACK_ALBUM: String = "com.vplayer.extra.TRACK_ALBUM"
         const val EXTRA_ALBUM_ART_URI: String = "com.vplayer.extra.ALBUM_ART_URI"
         const val EXTRA_CLEAR_COVER: String = "com.vplayer.extra.CLEAR_COVER"
-        private const val MAX_EXTRAS_SHUFFLE_ORDER_SIZE: Int = 10_000
-        private const val SHUFFLE_MEMORY_PREFS: String = "vplayer_shuffle_memory"
-        private const val KEY_LAST_SKIPPED_MAP: String = "last_skipped_at_ms_map"
-        private const val KEY_RECENT_RESHUFFLE_TOP_IDS: String = "recent_reshuffle_top_ids"
-        private const val MAX_PERSISTED_SKIP_TIMESTAMPS: Int = 500
         const val COMMAND_SKIP_NEXT: String = "com.vplayer.command.SKIP_NEXT"
         const val COMMAND_SKIP_PREVIOUS: String = "com.vplayer.command.SKIP_PREVIOUS"
         const val COMMAND_SEEK_BACK: String = "com.vplayer.command.SEEK_BACK"
@@ -3140,6 +2838,7 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_CYCLE_NOTIFICATION_REPEAT: String = "com.vplayer.command.CYCLE_NOTIFICATION_REPEAT"
         const val COMMAND_TOGGLE_SHUFFLE: String = "com.vplayer.command.TOGGLE_SHUFFLE"
         const val COMMAND_RESHUFFLE: String = "com.vplayer.command.RESHUFFLE"
+        const val COMMAND_SET_SHUFFLE_ENABLED: String = "com.vplayer.command.SET_SHUFFLE_ENABLED"
         const val COMMAND_PLAY_NEXT: String = "com.vplayer.command.PLAY_NEXT"
         const val COMMAND_REMOVE_QUEUE_ITEM: String = "com.vplayer.command.REMOVE_QUEUE_ITEM"
         const val COMMAND_RESTORE_QUEUE_ITEM: String = "com.vplayer.command.RESTORE_QUEUE_ITEM"

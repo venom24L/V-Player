@@ -1059,14 +1059,11 @@ class LibraryViewModel @Inject constructor(
 
     fun shufflePlay(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
-        val shuffled = tracks.shuffled()
-        val first = shuffled.first()
         AppErrorLog.info(
             tag = "LibraryViewModel.shufflePlay",
-            message = "queueSize=${shuffled.size} firstId=${first.id} uri=${first.contentUri}",
+            message = "Delegating unshuffled queueSize=${tracks.size} to playerController.shufflePlay",
         )
-        playerController.setShuffleEnabled(true)
-        playerController.playTrack(track = first, queue = shuffled, source = PlaybackSource.SHUFFLE)
+        playerController.shufflePlay(tracks)
     }
 
     fun playNext(tracks: List<MediaTrack>) {

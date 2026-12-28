@@ -112,6 +112,7 @@ import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.player.engine.UniformShuffle
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
 import kotlinx.coroutines.flow.StateFlow
@@ -695,7 +696,7 @@ fun LibraryScreen(
     onSelectSort: (TrackSortOption) -> Unit,
     onPlayTrack: (List<MediaTrack>, Int) -> Unit,
     onPlayAll: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(tracks, 0) },
-    onShufflePlay: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(tracks.shuffled(), 0) },
+    onShufflePlay: (List<MediaTrack>) -> Unit = { tracks -> if (tracks.isNotEmpty()) onPlayTrack(UniformShuffle.shuffleFisherYates(tracks), 0) },
     onOpenArtist: (MediaArtist) -> Unit = {},
     onCloseArtist: () -> Unit = {},
     onOpenAlbum: (MediaAlbum) -> Unit = {},
