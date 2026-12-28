@@ -26,9 +26,6 @@ import java.io.File
 @HiltAndroidApp
 class VPlayerApplication : Application(), SingletonImageLoader.Factory {
 
-    @Volatile
-    private var imageLoader: ImageLoader? = null
-
     override fun onCreate() {
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode }.getOrDefault(0L)
@@ -73,7 +70,7 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
     }
 
     private fun clearImageCaches() {
-        runCatching { imageLoader?.memoryCache?.clear() }
+        runCatching { activeImageLoader?.memoryCache?.clear() }
         VideoThumbnailLoader.clearCache()
         HalftoneArtworkHelper.clearCache()
         DefaultVinylArtwork.clearCache()
@@ -99,6 +96,11 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
             .allowHardware(true)
             .crossfade(false)
             .build()
-            .also { imageLoader = it }
+            .also { activeImageLoader = it }
+    }
+
+    companion object {
+        @Volatile
+        private var activeImageLoader: ImageLoader? = null
     }
 }
