@@ -216,7 +216,9 @@ class LowMemoryRecoveryAndTrimTest {
         } finally {
             controller.release()
             serviceController.destroy()
+            service.awaitShutdownPersistenceForTesting()
             db.close()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
 

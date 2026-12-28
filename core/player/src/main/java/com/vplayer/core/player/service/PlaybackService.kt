@@ -58,6 +58,7 @@ import com.vplayer.core.player.engine.PlaybackSessionStore
 import com.vplayer.core.player.engine.PlaybackSkipExecutor
 import com.vplayer.core.player.engine.PlaybackTuningMath
 import com.vplayer.core.player.engine.QueueOrderOperations
+import kotlinx.coroutines.runBlocking
 import com.vplayer.core.player.engine.SkipPlayerAdapter
 import com.vplayer.core.player.engine.SleepTimerManager
 import com.vplayer.core.player.engine.SmartShuffle
@@ -575,6 +576,15 @@ class PlaybackService : MediaSessionService() {
                     }
                 },
             )
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    fun awaitShutdownPersistenceForTesting() {
+        if (::shutdownPersister.isInitialized) {
+            runBlocking {
+                shutdownPersister.awaitPendingPersistence()
+            }
         }
     }
 

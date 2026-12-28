@@ -33,25 +33,36 @@ class PlaybackShutdownPersister(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher.limitedParallelism(1))
 
+    @Volatile
+    private var lastJob: Job? = null
+
     fun persistAsync(
         payload: ShutdownPersistPayload,
         onPersistPosition: suspend (trackId: Long, positionMs: Long) -> Unit,
         onPersistPlayTime: suspend (PlayTimeDelta) -> Unit,
-    ): Job = cleanupScope.launch {
-        withContext(NonCancellable) {
-            val trackId = payload.trackId
-            if (trackId != null) {
-                runCatching { onPersistPosition(trackId, payload.positionMs) }
-            }
-            if (!payload.playTimeDelta.isEmpty) {
-                runCatching { onPersistPlayTime(payload.playTimeDelta) }
-            }
-            payload.persistSessionAction?.let { action ->
-                runCatching { action() }
-            }
-            payload.pausedWidgetAction?.let { action ->
-                runCatching { action() }
+    ): Job {
+        val job = cleanupScope.launch {
+            withContext(NonCancellable) {
+                val trackId = payload.trackId
+                if (trackId != null) {
+                    runCatching { onPersistPosition(trackId, payload.positionMs) }
+                }
+                if (!payload.playTimeDelta.isEmpty) {
+                    runCatching { onPersistPlayTime(payload.playTimeDelta) }
+                }
+                payload.persistSessionAction?.let { action ->
+                    runCatching { action() }
+                }
+                payload.pausedWidgetAction?.let { action ->
+                    runCatching { action() }
+                }
             }
         }
+        lastJob = job
+        return job
+    }
+
+    suspend fun awaitPendingPersistence() {
+        lastJob?.join()
     }
 }
