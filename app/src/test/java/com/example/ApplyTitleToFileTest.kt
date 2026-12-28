@@ -2538,6 +2538,12 @@ class ApplyTitleToFileTest {
             assertEquals("New Embedded Title", dbTrack.title)
             assertEquals(originalLastModifiedMs, backingFile.lastModified())
 
+            val logDeadlineMs = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < logDeadlineMs) {
+                val snapshot = com.vplayer.core.data.logging.AppErrorLog.logText.value
+                if (snapshot.contains("BEFORE edit") && snapshot.contains("AFTER edit")) break
+                Thread.sleep(10L)
+            }
             val logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
             assertTrue("Expected BEFORE edit log with ID and dates, was:\n$logText", logText.contains("BEFORE edit"))
             assertTrue(logText.contains("mediaStoreId=$trackId"))
@@ -2681,10 +2687,16 @@ class ApplyTitleToFileTest {
             assertEquals(1, db.trackDao().getTracksByType(MediaType.AUDIO.name).size)
             assertNotNull(db.trackDao().getTrackById(videoCollisionId))
 
-            val syncLines = com.vplayer.core.data.logging.AppErrorLog.logText.value
-                .lineSequence()
-                .filter { it.contains("[LibrarySync]") }
-                .toList()
+            val syncDeadlineMs = System.currentTimeMillis() + 5_000L
+            var syncLines: List<String> = emptyList()
+            while (System.currentTimeMillis() < syncDeadlineMs) {
+                syncLines = com.vplayer.core.data.logging.AppErrorLog.logText.value
+                    .lineSequence()
+                    .filter { it.contains("[LibrarySync]") }
+                    .toList()
+                if (syncLines.size >= 2) break
+                Thread.sleep(10L)
+            }
             assertEquals(2, syncLines.size)
             assertTrue("Expected added=0 on every sync, logs=$syncLines", syncLines.all { it.contains("added=0") })
         }
