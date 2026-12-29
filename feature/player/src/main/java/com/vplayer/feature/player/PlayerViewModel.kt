@@ -654,7 +654,7 @@ class PlayerViewModel @Inject constructor(
             }
             return
         }
-        if (!action.backupFilePath.isNullOrBlank() && !targetUri.isNullOrBlank()) {
+        if (!action.pendingWriteBeforeCommit && !action.backupFilePath.isNullOrBlank() && !targetUri.isNullOrBlank()) {
             viewModelScope.launch {
                 val restored = mediaLibraryRepository.restoreFileEditBackup(
                     backupFilePath = action.backupFilePath,

@@ -3836,6 +3836,7 @@ class ApplyTitleToFileTest {
                     "update(pending=1,title=After UBW,name=After UBW.mp3,mod=$originalDateModifiedSec)",
                     "write",
                     "update(pending=0,title=null,name=null,mod=null)",
+                    "update(pending=0,title=null,name=null,mod=null)",
                     "update(pending=null,title=null,name=null,mod=$originalDateModifiedSec)",
                 ),
                 orderLog,
@@ -3938,6 +3939,241 @@ class ApplyTitleToFileTest {
             assertTrue(File(failure.backupFilePath!!).exists())
             assertNotNull("Working copy must be preserved on failure", failure.pendingWorkingFilePath)
             assertTrue(File(failure.pendingWorkingFilePath!!).exists())
+        }
+
+    @Test
+    fun `rename falls back to updating without IS_PENDING when provider returns 0 rows for IS_PENDING=1`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val backingFile = File(app.cacheDir, "fallback_no_pending.mp3")
+            val originalBytes = ByteArray(1024) { (it % 59).toByte() }
+            val updatedBytes = ByteArray(1100) { ((it + 9) % 59).toByte() }
+            backingFile.writeBytes(originalBytes)
+
+            val trackId = 1000155001L
+            var currentTitle = "Old"
+            var currentName = "old_track.mp3"
+            var currentDateMod = 1_660_000_200L
+            val currentDateAdded = 1_660_000_000L
+            var sawClearPending = false
+            var sawNoPendingRename = false
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(
+                            arrayOf<Any>(
+                                trackId,
+                                currentTitle,
+                                currentName,
+                                backingFile.length(),
+                                currentDateAdded,
+                                currentDateMod,
+                                "Music/Telegram/",
+                            ),
+                        )
+                    }
+                }
+
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    if (values == null) return 0
+                    val pending = values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)
+                    if (pending == 1) {
+                        // Simulate Android 15 rejecting IS_PENDING=1 on a non-owned file.
+                        return 0
+                    }
+                    if (pending == 0) {
+                        sawClearPending = true
+                        return 0
+                    }
+                    if (values.containsKey(MediaStore.Audio.Media.DISPLAY_NAME)) {
+                        sawNoPendingRename = true
+                        currentName = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    }
+                    values.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                    values.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)?.let { currentDateMod = it }
+                    return 1
+                }
+
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val modeFlag = if (mode.contains("w")) {
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, modeFlag)
+                }
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val track = sampleMediaTrack(
+                id = trackId,
+                title = "Old",
+                fileName = "old_track.mp3",
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(
+                folderPath = "Music/Telegram/",
+                dateAddedSec = currentDateAdded,
+                dateModifiedSec = currentDateMod,
+            )
+
+            val res = updater.updateTitleAndFileName(
+                track = track,
+                requestedTitle = "Renamed Safe",
+                renameFile = true,
+                writePermissionGranted = true,
+            )
+            assertTrue("Expected Success via no-IS_PENDING fallback, got $res", res is AudioFileUpdateResult.Success)
+            assertTrue("Expected rename without IS_PENDING=1", sawNoPendingRename)
+            assertFalse("Must NOT call IS_PENDING=0 clear when IS_PENDING=1 was never committed", sawClearPending)
+            assertEquals("Renamed Safe", currentTitle)
+            assertEquals("Renamed Safe.mp3", currentName)
+            assertEquals(1_660_000_200L, currentDateMod)
+            assertArrayEquals(updatedBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `title-only update returning 0 rows falls back to same DISPLAY_NAME on existing row`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val backingFile = File(app.cacheDir, "fallback_same_name.mp3")
+            val originalBytes = ByteArray(1024) { (it % 43).toByte() }
+            val updatedBytes = ByteArray(1080) { ((it + 5) % 43).toByte() }
+            backingFile.writeBytes(originalBytes)
+
+            val trackId = 1000155002L
+            var currentTitle = "Original Title"
+            val currentName = "telegram_audio.mp3"
+            var currentDateMod = 1_665_000_300L
+            val currentDateAdded = 1_665_000_000L
+            var sawSameNameFallback = false
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(
+                            arrayOf<Any>(
+                                trackId,
+                                currentTitle,
+                                currentName,
+                                backingFile.length(),
+                                currentDateAdded,
+                                currentDateMod,
+                                "Music/Telegram/",
+                            ),
+                        )
+                    }
+                }
+
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    if (values == null) return 0
+                    val name = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    // Simulate provider returning 0 rows when DISPLAY_NAME is omitted, but succeeding when kept.
+                    if (name == null) return 0
+                    if (name == currentName) {
+                        sawSameNameFallback = true
+                        values.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                        values.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)?.let { currentDateMod = it }
+                        return 1
+                    }
+                    return 0
+                }
+
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val modeFlag = if (mode.contains("w")) {
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, modeFlag)
+                }
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val track = sampleMediaTrack(
+                id = trackId,
+                title = "Original Title",
+                fileName = currentName,
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(
+                folderPath = "Music/Telegram/",
+                dateAddedSec = currentDateAdded,
+                dateModifiedSec = currentDateMod,
+            )
+
+            val res = updater.updateTitleAndFileName(
+                track = track,
+                requestedTitle = "Updated Title",
+                renameFile = false,
+                writePermissionGranted = true,
+            )
+            assertTrue("Expected Success via same-DISPLAY_NAME fallback, got $res", res is AudioFileUpdateResult.Success)
+            assertTrue("Expected same-DISPLAY_NAME fallback to run", sawSameNameFallback)
+            assertEquals("Updated Title", currentTitle)
+            assertEquals(1_665_000_300L, currentDateMod)
+            assertArrayEquals(updatedBytes, backingFile.readBytes())
         }
 
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {
