@@ -288,10 +288,48 @@ class NotificationArtworkTest {
         pngDecoded.recycle()
     }
 
-    private fun metadataForTrack(trackId: Long): MediaMetadata {
+    @Test
+    fun `cache keys on id dateModified size and invalidateTrack evicts notification cache and negative cache`() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val fallback = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmapSmall = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val bitmapLarge = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        val calls = mutableListOf<Long>()
+        val loader = NotificationArtworkBitmapLoader.createForTest(
+            executor = java.util.concurrent.Executor { r -> r.run() },
+            artworkLoader = { req, _ ->
+                calls.add(req.sizeBytes)
+                if (req.sizeBytes <= 1000L) bitmapSmall else bitmapLarge
+            },
+            fallbackBitmapProvider = { fallback },
+        )
+
+        val metaSmall = metadataForTrack(77L, dateModifiedSec = 500L, sizeBytes = 1000L)
+        val metaLarge = metadataForTrack(77L, dateModifiedSec = 500L, sizeBytes = 2048L)
+
+        assertSame(bitmapSmall, loader.loadBitmapFromMetadata(metaSmall).get())
+        assertSame(bitmapLarge, loader.loadBitmapFromMetadata(metaLarge).get())
+        assertEquals(listOf(1000L, 2048L), calls)
+
+        // Invalidate track 77 -> must evict cache so next request decodes again instead of returning stale bitmap.
+        com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork.invalidateTrack(context, 77L)
+        assertSame(bitmapLarge, loader.loadBitmapFromMetadata(metaLarge).get())
+        assertEquals(listOf(1000L, 2048L, 2048L), calls)
+
+        loader.release()
+    }
+
+    private fun metadataForTrack(
+        trackId: Long,
+        dateModifiedSec: Long = 100L,
+        sizeBytes: Long = 0L,
+    ): MediaMetadata {
         val extras = android.os.Bundle().apply {
             putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_TRACK_ID, trackId)
-            putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_DATE_MODIFIED_SEC, 100L)
+            putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
+            if (sizeBytes > 0L) {
+                putLong(com.vplayer.core.player.service.PlaybackService.EXTRA_SIZE_BYTES, sizeBytes)
+            }
             putString(
                 com.vplayer.core.player.service.PlaybackService.EXTRA_CONTENT_URI,
                 "content://media/external/audio/media/$trackId",
@@ -300,7 +338,11 @@ class NotificationArtworkTest {
         return MediaMetadata.Builder()
             .setTitle("Track $trackId")
             .setArtist("Artist $trackId")
-            .setArtworkUri(Uri.parse("vplayer-art://$trackId?v=100&src=content%3A%2F%2Fmedia%2Fexternal%2Faudio%2Fmedia%2F$trackId"))
+            .setArtworkUri(
+                Uri.parse(
+                    "vplayer-art://$trackId?v=$dateModifiedSec&s=$sizeBytes&src=content%3A%2F%2Fmedia%2Fexternal%2Faudio%2Fmedia%2F$trackId",
+                ),
+            )
             .setExtras(extras)
             .build()
     }

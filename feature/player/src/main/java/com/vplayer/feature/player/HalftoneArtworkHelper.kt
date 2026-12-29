@@ -35,6 +35,24 @@ object HalftoneArtworkHelper {
     private const val HALFTONE_CELL_PX = 7
     private val artworkCache = LruCache<String, CachedArtworkPair>(8)
 
+    private val invalidationListener: (Long) -> Unit = { trackId ->
+        invalidateTrack(trackId)
+    }
+
+    init {
+        EmbeddedTrackArtwork.registerInvalidationListener(invalidationListener)
+    }
+
+    fun invalidateTrack(trackId: Long) {
+        if (trackId <= 0L) return
+        val prefix = "${trackId}_"
+        runCatching {
+            artworkCache.snapshot().keys
+                .filter { it.startsWith(prefix) }
+                .forEach { artworkCache.remove(it) }
+        }
+    }
+
     fun clearCache() {
         runCatching { artworkCache.evictAll() }
     }
@@ -45,10 +63,19 @@ object HalftoneArtworkHelper {
         dateModifiedSec: Long,
         original: ImageBitmap,
         halftone: ImageBitmap = original,
+        sizeBytes: Long = 0L,
     ) {
-        val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec)
+        val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec, sizeBytes)
         artworkCache.put(cacheKey, CachedArtworkPair(original = original, halftone = halftone))
     }
+
+    @androidx.annotation.VisibleForTesting
+    fun peekCachedForTest(
+        trackId: Long,
+        dateModifiedSec: Long,
+        sizeBytes: Long = 0L,
+    ): CachedArtworkPair? =
+        artworkCache.get(EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec, sizeBytes))
 
     suspend fun loadOrCreateArtwork(
         context: Context,
@@ -57,6 +84,7 @@ object HalftoneArtworkHelper {
         contentUri: String?,
         coverPath: String? = null,
         includeHalftone: Boolean = true,
+        sizeBytes: Long = 0L,
     ): CachedArtworkPair? {
         val normalizedCoverPath = coverPath?.trim()?.takeIf { it.isNotEmpty() }
         if (normalizedCoverPath != null) {
@@ -90,7 +118,7 @@ object HalftoneArtworkHelper {
         }
 
         if (trackId == null || trackId <= 0L || contentUri.isNullOrBlank()) return null
-        val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec)
+        val cacheKey = EmbeddedTrackArtwork.cacheKeyFor(trackId, dateModifiedSec, sizeBytes)
         artworkCache.get(cacheKey)?.let { cached ->
             if (!includeHalftone || cached.halftone !== cached.original) return cached
         }
@@ -102,6 +130,7 @@ object HalftoneArtworkHelper {
                 dateModifiedSec = dateModifiedSec,
                 contentUri = contentUri,
                 targetPx = TARGET_DIMENSION_PX,
+                sizeBytes = sizeBytes,
             )
         } ?: return null
 
@@ -135,6 +164,7 @@ object HalftoneArtworkHelper {
             trackId = request.trackId,
             dateModifiedSec = request.dateModifiedSec,
             contentUri = request.contentUri,
+            sizeBytes = request.sizeBytes,
         )
     }
 

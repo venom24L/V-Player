@@ -102,6 +102,7 @@ interface PlayerController {
         positionMs: Long,
         wasPlaying: Boolean,
         newTrackId: Long = trackId,
+        sizeBytes: Long = 0L,
     ) {}
 
     fun release()

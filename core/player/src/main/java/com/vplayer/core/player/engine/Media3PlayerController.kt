@@ -1900,6 +1900,7 @@ class Media3PlayerController private constructor(
                         trackId = id,
                         dateModifiedSec = dateModifiedSec,
                         contentUri = contentUri,
+                        sizeBytes = sizeBytes,
                     )
                 } else {
                     albumArtUri
@@ -2021,6 +2022,7 @@ class Media3PlayerController private constructor(
         positionMs: Long,
         wasPlaying: Boolean,
         newTrackId: Long,
+        sizeBytes: Long,
     ) {
         withContext(Dispatchers.Main.immediate) {
             val resolvedTrackId = newTrackId.takeIf { it > 0L } ?: trackId
@@ -2036,6 +2038,7 @@ class Media3PlayerController private constructor(
                     if (current.id == trackId) {
                         val resolvedUri = contentUri.ifBlank { current.contentUri }
                         val refreshedModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else current.dateModifiedSec
+                        val refreshedSizeBytes = if (sizeBytes > 0L) sizeBytes else current.sizeBytes
                         val refreshedArtUri = if (current.mediaType == MediaType.AUDIO) {
                             EmbeddedTrackArtwork.resolveArtUri(
                                 trackId = resolvedTrackId,
@@ -2044,6 +2047,7 @@ class Media3PlayerController private constructor(
                                 albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(current.albumArtUri)) null else current.albumArtUri,
                                 coverPath = current.coverPath,
                                 isAudio = true,
+                                sizeBytes = refreshedSizeBytes,
                             )
                         } else {
                             current.albumArtUri
@@ -2055,6 +2059,7 @@ class Media3PlayerController private constructor(
                             fontKey = normalizedFontKey,
                             contentUri = resolvedUri,
                             dateModifiedSec = refreshedModifiedSec,
+                            sizeBytes = refreshedSizeBytes,
                             albumArtUri = refreshedArtUri,
                         )
                     } else {
@@ -2066,6 +2071,7 @@ class Media3PlayerController private constructor(
                         if (item.id == trackId) {
                             val resolvedUri = contentUri.ifBlank { item.contentUri }
                             val refreshedModifiedSec = if (dateModifiedSec > 0L) dateModifiedSec else item.dateModifiedSec
+                            val refreshedSizeBytes = if (sizeBytes > 0L) sizeBytes else item.sizeBytes
                             val refreshedArtUri = if (item.mediaType == MediaType.AUDIO) {
                                 EmbeddedTrackArtwork.resolveArtUri(
                                     trackId = resolvedTrackId,
@@ -2074,6 +2080,7 @@ class Media3PlayerController private constructor(
                                     albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(item.albumArtUri)) null else item.albumArtUri,
                                     coverPath = item.coverPath,
                                     isAudio = true,
+                                    sizeBytes = refreshedSizeBytes,
                                 )
                             } else {
                                 item.albumArtUri
@@ -2085,6 +2092,7 @@ class Media3PlayerController private constructor(
                                 fontKey = normalizedFontKey,
                                 contentUri = resolvedUri,
                                 dateModifiedSec = refreshedModifiedSec,
+                                sizeBytes = refreshedSizeBytes,
                                 albumArtUri = refreshedArtUri,
                             )
                         } else {
@@ -2140,7 +2148,11 @@ class Media3PlayerController private constructor(
                 }
             }
 
-            val shouldSendReload = normalizedTitle.isNotEmpty() || contentUri.isNotBlank() || resolvedTrackId != trackId
+            val shouldSendReload = normalizedTitle.isNotEmpty() ||
+                contentUri.isNotBlank() ||
+                resolvedTrackId != trackId ||
+                dateModifiedSec > 0L ||
+                sizeBytes > 0L
             if (shouldSendReload) {
                 val controller = mediaController
                 val args = Bundle().apply {
@@ -2149,6 +2161,7 @@ class Media3PlayerController private constructor(
                     putString(PlaybackService.EXTRA_TRACK_TITLE, normalizedTitle)
                     putString(PlaybackService.EXTRA_CONTENT_URI, contentUri)
                     putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, dateModifiedSec)
+                    putLong(PlaybackService.EXTRA_SIZE_BYTES, sizeBytes)
                     putLong(PlaybackService.EXTRA_POSITION_MS, safePosMs)
                     putBoolean(PlaybackService.EXTRA_WAS_PLAYING, wasPlaying)
                 }

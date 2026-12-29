@@ -270,6 +270,7 @@ class PlayerViewModel @Inject constructor(
                         trackId = current.id,
                         dateModifiedSec = current.dateModifiedSec,
                         contentUri = current.contentUri,
+                        sizeBytes = current.sizeBytes,
                     )
                 else -> current.albumArtUri
             }
@@ -607,6 +608,7 @@ class PlayerViewModel @Inject constructor(
                             positionMs = if (isActive) playerController.uiState.value.positionMs else 0L,
                             wasPlaying = isActive && playerController.uiState.value.isPlaying,
                             newTrackId = resolvedTrackId,
+                            sizeBytes = result.newSizeBytes,
                         )
                         if (coverChangedInFile) {
                             playerController.updateTrackAppearance(
@@ -686,6 +688,7 @@ class PlayerViewModel @Inject constructor(
                         positionMs = 0L,
                         wasPlaying = false,
                         newTrackId = resolvedTrackId,
+                        sizeBytes = action.track.sizeBytes,
                     )
                 }
                 _fileEditMessageResId.value = DsR.string.edit_info_file_failed
@@ -759,6 +762,7 @@ class PlayerViewModel @Inject constructor(
                             dateModifiedSec = latestTrack.dateModifiedSec,
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
+                            sizeBytes = latestTrack.sizeBytes,
                         )
                     }
                 },
@@ -786,6 +790,7 @@ class PlayerViewModel @Inject constructor(
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
                             newTrackId = resolvedTrackId,
+                            sizeBytes = result.newSizeBytes,
                         )
                     } else if (idOrUriChanged ||
                         playerController.uiState.value.queue.any { it.id == latestTrack.id || it.id in allDonorIds }
@@ -799,6 +804,7 @@ class PlayerViewModel @Inject constructor(
                             positionMs = 0L,
                             wasPlaying = false,
                             newTrackId = resolvedTrackId,
+                            sizeBytes = result.newSizeBytes,
                         )
                         for (donorId in allDonorIds) {
                             if (donorId != latestTrack.id) {
@@ -811,6 +817,7 @@ class PlayerViewModel @Inject constructor(
                                     positionMs = 0L,
                                     wasPlaying = false,
                                     newTrackId = resolvedTrackId,
+                                    sizeBytes = result.newSizeBytes,
                                 )
                             }
                         }

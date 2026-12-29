@@ -155,6 +155,7 @@ class NowPlayingDefaultArtworkTest {
         HalftoneArtworkHelper.cacheArtworkForTest(
             trackId = track.id,
             dateModifiedSec = track.dateModifiedSec,
+            sizeBytes = track.sizeBytes,
             original = embedded,
         )
 

@@ -500,9 +500,15 @@ fun QueueScreen(
                             } else {
                                 track.coverPath
                             }
+                            val effectiveSizeBytes = if (isActive && currentTrack != null) {
+                                currentTrack.sizeBytes
+                            } else {
+                                track.sizeBytes
+                            }
                             val resolvedArtUri = remember(
                                 track.id,
                                 track.dateModifiedSec,
+                                effectiveSizeBytes,
                                 track.contentUri,
                                 effectiveArtUri,
                                 effectiveCoverPath,
@@ -516,6 +522,7 @@ fun QueueScreen(
                                         albumArtUri = effectiveArtUri,
                                         coverPath = effectiveCoverPath,
                                         isAudio = track.mediaType == MediaType.AUDIO,
+                                        sizeBytes = effectiveSizeBytes,
                                     )
                                 ) {
                                     is ResolvedArtwork.CustomCover -> resolved.uri
@@ -968,6 +975,7 @@ private fun QueueNowPlayingBar(
     val resolvedArtUri = remember(
         currentTrack?.id,
         currentTrack?.dateModifiedSec,
+        currentTrack?.sizeBytes,
         currentTrack?.contentUri,
         currentTrack?.albumArtUri,
         currentTrack?.coverPath,
@@ -982,6 +990,7 @@ private fun QueueNowPlayingBar(
                     albumArtUri = track.albumArtUri,
                     coverPath = track.coverPath,
                     isAudio = track.mediaType == MediaType.AUDIO,
+                    sizeBytes = track.sizeBytes,
                 )
             ) {
                 is ResolvedArtwork.CustomCover -> resolved.uri

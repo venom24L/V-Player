@@ -8,10 +8,12 @@ import android.net.Uri
 import android.util.LruCache
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Per-track embedded album art resolver & bounded disk cache.
@@ -19,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Never uses MediaStore's shared `albumId` artwork URI (which causes unrelated songs inside the
  * same folder to display another song's cover). Instead, extracts the embedded picture directly
  * from the audio file's own `contentUri` via [MediaMetadataRetriever] and caches both hits and
- * misses keyed by `(trackId, dateModifiedSec)`.
+ * misses keyed by `(trackId, dateModifiedSec, sizeBytes)`.
  *
  * Tuned for 4GB RAM devices (e.g. Galaxy A06): downsamples before decode and enforces a bounded
  * disk cache directory so storage and memory stay small.
@@ -29,6 +31,7 @@ object EmbeddedTrackArtwork {
     const val SCHEME: String = "vplayer-art"
     const val SHARED_ALBUM_ART_PREFIX: String = "content://media/external/audio/albumart"
     private const val QUERY_VERSION: String = "v"
+    private const val QUERY_SIZE: String = "s"
     private const val QUERY_SOURCE_URI: String = "src"
 
     private const val CACHE_DIR_NAME: String = "embedded_art_v2"
@@ -40,32 +43,48 @@ object EmbeddedTrackArtwork {
     // Fast in-memory negative cache so rows without embedded art avoid repeated file probes.
     private val negativeCache = LruCache<String, Boolean>(1024)
     private val invalidationRevisions = ConcurrentHashMap<Long, Int>()
+    private val invalidationListeners = CopyOnWriteArrayList<WeakReference<(Long) -> Unit>>()
     private val diskLock = Any()
 
     data class ArtRequest(
         val trackId: Long,
         val dateModifiedSec: Long,
         val contentUri: String,
+        val sizeBytes: Long = 0L,
     ) {
         val cacheKey: String
-            get() = cacheKeyFor(trackId, dateModifiedSec)
+            get() = cacheKeyFor(trackId, dateModifiedSec, sizeBytes)
     }
 
-    fun cacheKeyFor(trackId: Long, dateModifiedSec: Long): String {
+    fun cacheKeyFor(trackId: Long, dateModifiedSec: Long, sizeBytes: Long = 0L): String {
         val rev = invalidationRevisions[trackId] ?: 0
-        return if (rev > 0) "${trackId}_${dateModifiedSec}_r$rev" else "${trackId}_$dateModifiedSec"
+        val base = "${trackId}_${dateModifiedSec}_$sizeBytes"
+        return if (rev > 0) "${base}_r$rev" else base
+    }
+
+    fun registerInvalidationListener(listener: (Long) -> Unit) {
+        if (invalidationListeners.any { it.get() === listener }) return
+        invalidationListeners.add(WeakReference(listener))
+    }
+
+    fun unregisterInvalidationListener(listener: (Long) -> Unit) {
+        invalidationListeners.removeAll { ref ->
+            val target = ref.get()
+            target == null || target === listener
+        }
     }
 
     fun buildUri(
         trackId: Long,
         dateModifiedSec: Long,
         contentUri: String,
+        sizeBytes: Long = 0L,
     ): String? {
         if (trackId <= 0L || contentUri.isBlank()) return null
         val encodedSrc = runCatching {
             URLEncoder.encode(contentUri, StandardCharsets.UTF_8.name())
         }.getOrNull() ?: return null
-        return "$SCHEME://$trackId?$QUERY_VERSION=$dateModifiedSec&$QUERY_SOURCE_URI=$encodedSrc"
+        return "$SCHEME://$trackId?$QUERY_VERSION=$dateModifiedSec&$QUERY_SIZE=$sizeBytes&$QUERY_SOURCE_URI=$encodedSrc"
     }
 
     fun isEmbeddedArtUri(uriString: String?): Boolean =
@@ -82,6 +101,7 @@ object EmbeddedTrackArtwork {
         albumArtUri: String?,
         coverPath: String? = null,
         isAudio: Boolean = true,
+        sizeBytes: Long = 0L,
     ): String? {
         val trimmedCover = coverPath?.trim()?.takeIf { it.isNotEmpty() }
         if (trimmedCover != null) {
@@ -97,6 +117,7 @@ object EmbeddedTrackArtwork {
                     trackId = trackId,
                     dateModifiedSec = dateModifiedSec,
                     contentUri = contentUri,
+                    sizeBytes = sizeBytes,
                 )
             } else {
                 albumArtUri
@@ -115,6 +136,7 @@ object EmbeddedTrackArtwork {
             val idPart = if (qIdx >= 0) withoutScheme.substring(0, qIdx) else withoutScheme
             val trackId = idPart.toLongOrNull()?.takeIf { it > 0L } ?: return null
             var version = 0L
+            var sizeBytes = 0L
             var sourceUri = ""
             if (qIdx >= 0 && qIdx + 1 < withoutScheme.length) {
                 val query = withoutScheme.substring(qIdx + 1)
@@ -125,19 +147,25 @@ object EmbeddedTrackArtwork {
                     val value = pair.substring(eqIdx + 1)
                     when (key) {
                         QUERY_VERSION -> version = value.toLongOrNull() ?: 0L
+                        QUERY_SIZE -> sizeBytes = value.toLongOrNull() ?: 0L
                         QUERY_SOURCE_URI -> sourceUri = URLDecoder.decode(value, StandardCharsets.UTF_8.name())
                     }
                 }
             }
             if (sourceUri.isBlank()) return null
-            ArtRequest(trackId = trackId, dateModifiedSec = version, contentUri = sourceUri)
+            ArtRequest(
+                trackId = trackId,
+                dateModifiedSec = version,
+                contentUri = sourceUri,
+                sizeBytes = sizeBytes,
+            )
         }.getOrNull()
     }
 
     /**
      * Loads the downsampled embedded picture for a track URI string (either a `vplayer-art://`
-     * URI or explicit `(trackId, dateModifiedSec, contentUri)`), returning `null` if the file has
-     * no embedded artwork. Safe to call on background IO threads only.
+     * URI or explicit `(trackId, dateModifiedSec, contentUri, sizeBytes)`), returning `null` if the
+     * file has no embedded artwork. Safe to call on background IO threads only.
      */
     fun loadBitmap(
         context: Context,
@@ -145,6 +173,7 @@ object EmbeddedTrackArtwork {
         dateModifiedSec: Long,
         contentUri: String?,
         targetPx: Int,
+        sizeBytes: Long = 0L,
     ): Bitmap? {
         if (trackId <= 0L || contentUri.isNullOrBlank()) return null
         return loadBitmap(
@@ -153,6 +182,7 @@ object EmbeddedTrackArtwork {
                 trackId = trackId,
                 dateModifiedSec = dateModifiedSec,
                 contentUri = contentUri,
+                sizeBytes = sizeBytes,
             ),
             targetPx = targetPx,
         )
@@ -295,6 +325,14 @@ object EmbeddedTrackArtwork {
         val dir = cacheDir(context)
         synchronized(diskLock) {
             removeStaleEntriesForTrack(dir, trackId, keepKey = "")
+        }
+        for (ref in invalidationListeners) {
+            val listener = ref.get()
+            if (listener == null) {
+                invalidationListeners.remove(ref)
+            } else {
+                runCatching { listener(trackId) }
+            }
         }
     }
 

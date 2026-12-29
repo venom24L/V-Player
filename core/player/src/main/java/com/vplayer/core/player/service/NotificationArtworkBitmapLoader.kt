@@ -121,6 +121,14 @@ class NotificationArtworkBitmapLoader internal constructor(
 
     private val knownMissingArtKeys = LruCache<String, Boolean>(MAX_MISSING_CACHE_ENTRIES)
 
+    private val invalidationListener: (Long) -> Unit = { trackId ->
+        invalidateTrack(trackId)
+    }
+
+    init {
+        EmbeddedTrackArtwork.registerInvalidationListener(invalidationListener)
+    }
+
     override fun supportsMimeType(mimeType: String): Boolean =
         mimeType.startsWith("image/")
 
@@ -243,6 +251,7 @@ class NotificationArtworkBitmapLoader internal constructor(
         val extras = metadata.extras
         val trackId = extras?.getLong(PlaybackService.EXTRA_TRACK_ID, -1L) ?: -1L
         val dateModifiedSec = extras?.getLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L
+        val sizeBytes = extras?.getLong(PlaybackService.EXTRA_SIZE_BYTES, 0L) ?: 0L
         val contentUriRaw = extras?.getString(PlaybackService.EXTRA_CONTENT_URI)?.takeIf { it.isNotBlank() }
         val embeddedRequest = metadata.artworkUri?.toString()?.let { EmbeddedTrackArtwork.parseUri(it) }
             ?: if (trackId > 0L && contentUriRaw != null) {
@@ -250,6 +259,7 @@ class NotificationArtworkBitmapLoader internal constructor(
                     trackId = trackId,
                     dateModifiedSec = dateModifiedSec,
                     contentUri = contentUriRaw,
+                    sizeBytes = sizeBytes,
                 )
             } else {
                 null
@@ -418,12 +428,31 @@ class NotificationArtworkBitmapLoader internal constructor(
         }
     }
 
+    fun invalidateTrack(trackId: Long) {
+        if (trackId <= 0L) return
+        val prefix = "${trackId}_"
+        runCatching {
+            cache.snapshot().keys
+                .filter { it.startsWith(prefix) }
+                .forEach { cache.remove(it) }
+        }
+        runCatching {
+            knownMissingArtKeys.snapshot().keys
+                .filter { it.startsWith(prefix) }
+                .forEach { knownMissingArtKeys.remove(it) }
+        }
+        synchronized(prefetchLock) {
+            inFlightPrefetchKeys.removeAll { it.startsWith(prefix) }
+        }
+    }
+
     fun clearCache() {
         runCatching { cache.evictAll() }
         runCatching { knownMissingArtKeys.evictAll() }
     }
 
     fun release() {
+        EmbeddedTrackArtwork.unregisterInvalidationListener(invalidationListener)
         cancelActiveRequest()
         cancelPrefetchQueue()
         managedExecutor?.shutdownNow()

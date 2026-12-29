@@ -330,6 +330,7 @@ class AudioScanner @Inject constructor(
                             trackId = id,
                             dateModifiedSec = dateModified,
                             contentUri = contentUri,
+                            sizeBytes = size,
                         )
 
                         val entity = TrackEntity(
@@ -659,6 +660,7 @@ class AudioScanner @Inject constructor(
                             trackId = id,
                             dateModifiedSec = dateModified,
                             contentUri = contentUri,
+                            sizeBytes = size,
                         )
 
                         trashedTracks.add(

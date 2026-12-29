@@ -102,6 +102,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 dateModifiedSec = snapshot.dateModifiedSec,
                 contentUri = snapshot.contentUri,
                 accentArgb = accentArgb,
+                sizeBytes = snapshot.sizeBytes,
             )
         }
 
@@ -479,6 +480,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
         dateModifiedSec: Long,
         contentUri: String,
         accentArgb: Int,
+        sizeBytes: Long = 0L,
     ): Bitmap {
         val targetPx = DefaultVinylArtwork.DEFAULT_WIDGET_PX
         if (trackId != null && trackId > 0L && contentUri.isNotBlank()) {
@@ -488,6 +490,7 @@ class VPlayerGlanceWidget : GlanceAppWidget() {
                 dateModifiedSec = dateModifiedSec,
                 contentUri = contentUri,
                 targetPx = targetPx,
+                sizeBytes = sizeBytes,
             )
             if (loaded != null) return loaded
         }

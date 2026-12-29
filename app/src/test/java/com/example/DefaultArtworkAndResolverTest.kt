@@ -308,6 +308,7 @@ class DefaultArtworkAndResolverTest {
         HalftoneArtworkHelper.cacheArtworkForTest(
             trackId = trackWithEmbeddedArt.id,
             dateModifiedSec = trackWithEmbeddedArt.dateModifiedSec,
+            sizeBytes = trackWithEmbeddedArt.sizeBytes,
             original = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
                 eraseColor(AndroidColor.RED)
             }.asImageBitmap(),
@@ -371,5 +372,67 @@ class DefaultArtworkAndResolverTest {
         // Track with embedded art still keeps its dotted artwork frame and never shows default cover
         composeRule.onNodeWithTag("np_dotted_artwork_frame").assertIsDisplayed()
         composeRule.onNodeWithTag("np_default_artwork_image").assertDoesNotExist()
+    }
+
+    @Test
+    fun `artwork cache keys include id dateModified and size and invalidateTrack evicts halftone cache`() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val trackId = 9942L
+        val modSec = 1_700_000_000L
+
+        val keySmall = EmbeddedTrackArtwork.cacheKeyFor(trackId, modSec, sizeBytes = 100_000L)
+        val keyLarge = EmbeddedTrackArtwork.cacheKeyFor(trackId, modSec, sizeBytes = 104_857L)
+        assertNotEquals("Same id+dateModified with different size must have distinct cache key", keySmall, keyLarge)
+
+        val uriSmall = EmbeddedTrackArtwork.buildUri(
+            trackId = trackId,
+            dateModifiedSec = modSec,
+            contentUri = "content://media/external/audio/media/$trackId",
+            sizeBytes = 100_000L,
+        )
+        val uriLarge = EmbeddedTrackArtwork.buildUri(
+            trackId = trackId,
+            dateModifiedSec = modSec,
+            contentUri = "content://media/external/audio/media/$trackId",
+            sizeBytes = 104_857L,
+        )
+        assertNotEquals(uriSmall, uriLarge)
+        assertEquals(104_857L, EmbeddedTrackArtwork.parseUri(uriLarge)?.sizeBytes)
+
+        val resolvedSmall = ArtworkResolver.resolveForFields(
+            trackId = trackId,
+            dateModifiedSec = modSec,
+            contentUri = "content://media/external/audio/media/$trackId",
+            albumArtUri = null,
+            coverPath = null,
+            defaultArtwork = DefaultArtworkConfig(),
+            sizeBytes = 100_000L,
+        ) as ResolvedArtwork.FileArtwork
+        val resolvedLarge = ArtworkResolver.resolveForFields(
+            trackId = trackId,
+            dateModifiedSec = modSec,
+            contentUri = "content://media/external/audio/media/$trackId",
+            albumArtUri = null,
+            coverPath = null,
+            defaultArtwork = DefaultArtworkConfig(),
+            sizeBytes = 104_857L,
+        ) as ResolvedArtwork.FileArtwork
+        assertNotEquals(resolvedSmall.cacheKey, resolvedLarge.cacheKey)
+
+        HalftoneArtworkHelper.cacheArtworkForTest(
+            trackId = trackId,
+            dateModifiedSec = modSec,
+            sizeBytes = 100_000L,
+            original = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(AndroidColor.BLUE)
+            }.asImageBitmap(),
+        )
+        assertNotNull(HalftoneArtworkHelper.peekCachedForTest(trackId, modSec, 100_000L))
+        assertNull(HalftoneArtworkHelper.peekCachedForTest(trackId, modSec, 104_857L))
+
+        EmbeddedTrackArtwork.invalidateTrack(context, trackId)
+        assertNull(HalftoneArtworkHelper.peekCachedForTest(trackId, modSec, 100_000L))
+        val keyAfterInvalidate = EmbeddedTrackArtwork.cacheKeyFor(trackId, modSec, sizeBytes = 100_000L)
+        assertNotEquals(keySmall, keyAfterInvalidate)
     }
 }

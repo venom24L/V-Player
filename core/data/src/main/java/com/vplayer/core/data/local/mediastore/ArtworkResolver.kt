@@ -104,6 +104,7 @@ object ArtworkResolver {
         coverPath = track.coverPath,
         isAudio = track.mediaType == MediaType.AUDIO,
         defaultArtwork = defaultArtwork,
+        sizeBytes = track.sizeBytes,
     )
 
     /**
@@ -118,6 +119,7 @@ object ArtworkResolver {
         coverPath: String? = null,
         isAudio: Boolean = true,
         defaultArtwork: DefaultArtworkConfig = DefaultArtworkConfig(),
+        sizeBytes: Long = 0L,
     ): ResolvedArtwork {
         val customUri = normalizeUri(coverPath)
         if (customUri != null) {
@@ -135,6 +137,7 @@ object ArtworkResolver {
                     trackId = trackId,
                     dateModifiedSec = dateModifiedSec,
                     contentUri = contentUri,
+                    sizeBytes = sizeBytes,
                 )
             } else {
                 albumArtUri

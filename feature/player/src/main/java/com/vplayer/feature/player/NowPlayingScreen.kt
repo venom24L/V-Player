@@ -235,10 +235,10 @@ fun NowPlayingScreen(
     }
 
     // Load and cache embedded or custom cover ONCE off main thread; always display original colors.
-    var artworkPair by remember(track?.id, track?.dateModifiedSec, track?.coverPath) {
+    var artworkPair by remember(track?.id, track?.dateModifiedSec, track?.sizeBytes, track?.coverPath) {
         mutableStateOf<CachedArtworkPair?>(null)
     }
-    LaunchedEffect(track?.id, track?.dateModifiedSec, track?.contentUri, track?.coverPath) {
+    LaunchedEffect(track?.id, track?.dateModifiedSec, track?.sizeBytes, track?.contentUri, track?.coverPath) {
         artworkPair = HalftoneArtworkHelper.loadOrCreateArtwork(
             context = context,
             trackId = track?.id,
@@ -246,6 +246,7 @@ fun NowPlayingScreen(
             contentUri = track?.contentUri,
             coverPath = track?.coverPath,
             includeHalftone = false,
+            sizeBytes = track?.sizeBytes ?: 0L,
         )
     }
     val displayedArtwork: ImageBitmap? = artworkPair?.original

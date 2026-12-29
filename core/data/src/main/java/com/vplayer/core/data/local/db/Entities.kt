@@ -267,6 +267,7 @@ fun TrackEntity.toDomain(): MediaTrack {
         contentUri = uri,
         albumArtUri = albumArtUri,
         isAudio = resolvedType == MediaType.AUDIO,
+        sizeBytes = size,
     )
     return MediaTrack(
         id = id,

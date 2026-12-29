@@ -1263,6 +1263,7 @@ class LibraryViewModel @Inject constructor(
                             positionMs = if (isActive) playerController.uiState.value.positionMs else 0L,
                             wasPlaying = isActive && playerController.uiState.value.isPlaying,
                             newTrackId = resolvedTrackId,
+                            sizeBytes = result.newSizeBytes,
                         )
                         if (coverChangedInFile) {
                             playerController.updateTrackAppearance(
@@ -1342,6 +1343,7 @@ class LibraryViewModel @Inject constructor(
                         positionMs = 0L,
                         wasPlaying = false,
                         newTrackId = resolvedTrackId,
+                        sizeBytes = action.track.sizeBytes,
                     )
                     refreshLibrary(initial = false)
                 }
@@ -1416,6 +1418,7 @@ class LibraryViewModel @Inject constructor(
                             dateModifiedSec = latestTrack.dateModifiedSec,
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
+                            sizeBytes = latestTrack.sizeBytes,
                         )
                     }
                 },
@@ -1443,6 +1446,7 @@ class LibraryViewModel @Inject constructor(
                             positionMs = playbackSnapshot.positionMs,
                             wasPlaying = playbackSnapshot.wasPlaying,
                             newTrackId = resolvedTrackId,
+                            sizeBytes = result.newSizeBytes,
                         )
                     } else if (idOrUriChanged ||
                         playerController.uiState.value.queue.any { it.id == latestTrack.id || it.id in allDonorIds }
@@ -1456,6 +1460,7 @@ class LibraryViewModel @Inject constructor(
                             positionMs = 0L,
                             wasPlaying = false,
                             newTrackId = resolvedTrackId,
+                            sizeBytes = result.newSizeBytes,
                         )
                         for (donorId in allDonorIds) {
                             if (donorId != latestTrack.id) {
@@ -1468,6 +1473,7 @@ class LibraryViewModel @Inject constructor(
                                     positionMs = 0L,
                                     wasPlaying = false,
                                     newTrackId = resolvedTrackId,
+                                    sizeBytes = result.newSizeBytes,
                                 )
                             }
                         }

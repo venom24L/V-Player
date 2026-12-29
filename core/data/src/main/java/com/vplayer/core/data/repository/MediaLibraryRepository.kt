@@ -1840,6 +1840,8 @@ class LocalMediaLibraryRepository @Inject constructor(
         val normalizedNewUri = com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
             .toCanonicalAudioUri(result.newContentUri)
             .ifBlank { result.newContentUri }
+        val sizeOrTimestampChanged = result.newDateModifiedSec != track.dateModifiedSec ||
+            result.newSizeBytes != track.sizeBytes
         val newAlbumArtUri = when {
             removeCover -> null
             coverChangedInFile ||
@@ -1847,23 +1849,23 @@ class LocalMediaLibraryRepository @Inject constructor(
                     track.albumArtUri.isNullOrBlank() ||
                         EmbeddedTrackArtwork.isEmbeddedArtUri(track.albumArtUri) ||
                         migratedTrackId != track.id ||
-                        normalizedNewUri != track.contentUri
+                        normalizedNewUri != track.contentUri ||
+                        sizeOrTimestampChanged
                     ) -> EmbeddedTrackArtwork.buildUri(
                 trackId = migratedTrackId,
                 dateModifiedSec = result.newDateModifiedSec,
                 contentUri = normalizedNewUri,
+                sizeBytes = result.newSizeBytes,
             )
             else -> track.albumArtUri
         }
 
-        if (coverChangedInFile) {
-            EmbeddedTrackArtwork.invalidateTrack(context, track.id)
-            if (migratedTrackId != track.id) {
-                EmbeddedTrackArtwork.invalidateTrack(context, migratedTrackId)
-            }
-            for (donorId in cleanDonors) {
-                EmbeddedTrackArtwork.invalidateTrack(context, donorId)
-            }
+        EmbeddedTrackArtwork.invalidateTrack(context, track.id)
+        if (migratedTrackId != track.id) {
+            EmbeddedTrackArtwork.invalidateTrack(context, migratedTrackId)
+        }
+        for (donorId in cleanDonors) {
+            EmbeddedTrackArtwork.invalidateTrack(context, donorId)
         }
 
         librarySyncAndEditMutex.withLock {

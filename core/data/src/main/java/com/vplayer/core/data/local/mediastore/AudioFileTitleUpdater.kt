@@ -234,7 +234,6 @@ class AudioFileTitleUpdater @Inject constructor(
                         put(MediaStore.Audio.Media.DISPLAY_NAME, proactiveTargetFileName)
                     }
                     if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
-                    if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
                 }
                 val candidatePaths = listOfNotNull(
                     snapshot.dataPath,
@@ -393,7 +392,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             sourceUri = sourceUri,
                             effectiveTitle = effectiveTitle,
                             originalDateAddedSec = beforeDateAddedSec,
-                            originalDateModifiedSec = beforeDateModifiedSec,
+                            originalDateModifiedSec = 0L,
                             clearPending = false,
                             dataPaths = candidatePaths,
                             volumeName = savedVolumeName,
@@ -404,7 +403,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             metadataUpdatedBeforeWrite = true
                             AppErrorLog.info(
                                 tag = TAG,
-                                message = "Step 5 OK (update-before-write): TITLE-only updated on $finalUri title='$effectiveTitle' dateMod=$beforeDateModifiedSec",
+                                message = "Step 5 OK (update-before-write): TITLE-only updated on $finalUri title='$effectiveTitle'",
                             )
                         }
                         is TitleOnlyUpdateResult.PermissionDenied -> {
@@ -455,7 +454,6 @@ class AudioFileTitleUpdater @Inject constructor(
                                 val retryValues = ContentValues().apply {
                                     if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
                                     if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
-                                    if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
                                 }
                                 return@withContext AudioFileUpdateResult.Failure(
                                     kind = AudioFileEditFailureKind.PERMISSION_DENIED,
@@ -505,7 +503,6 @@ class AudioFileTitleUpdater @Inject constructor(
                             if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
                             put(MediaStore.Audio.Media.DISPLAY_NAME, uniqueFileName)
                             if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
-                            if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
                         }
                         return@withContext AudioFileUpdateResult.Failure(
                             kind = AudioFileEditFailureKind.PERMISSION_DENIED,
@@ -573,7 +570,6 @@ class AudioFileTitleUpdater @Inject constructor(
                                     if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
                                     put(MediaStore.Audio.Media.DISPLAY_NAME, uniqueFileName)
                                     if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
-                                    if (beforeDateModifiedSec > 0L) put(MediaStore.Audio.Media.DATE_MODIFIED, beforeDateModifiedSec)
                                 }
                                 return@withContext AudioFileUpdateResult.Failure(
                                     kind = AudioFileEditFailureKind.PERMISSION_DENIED,
@@ -667,13 +663,13 @@ class AudioFileTitleUpdater @Inject constructor(
                         )
                     }
 
-                    // Step 5b: Now update TITLE + preserve DATE_ADDED/DATE_MODIFIED BEFORE openFileDescriptor("w").
+                    // Step 5b: Now update TITLE + preserve DATE_ADDED BEFORE openFileDescriptor("w"), letting DATE_MODIFIED update naturally.
                     // Also clear IS_PENDING=0 if the row was ever pending.
                     val titleAfterRename = resolveTitleOnlyUpdateUri(
                         sourceUri = finalUri,
                         effectiveTitle = effectiveTitle,
                         originalDateAddedSec = beforeDateAddedSec,
-                        originalDateModifiedSec = beforeDateModifiedSec,
+                        originalDateModifiedSec = 0L,
                         clearPending = isMediaStoreRowPending(finalUri),
                         dataPaths = candidatePaths,
                         volumeName = savedVolumeName,
@@ -685,7 +681,7 @@ class AudioFileTitleUpdater @Inject constructor(
                             metadataUpdatedBeforeWrite = true
                             AppErrorLog.info(
                                 tag = TAG,
-                                message = "Step 5b OK (update-before-write): TITLE updated after rename on $finalUri title='$effectiveTitle' dateMod=$beforeDateModifiedSec",
+                                message = "Step 5b OK (update-before-write): TITLE updated after rename on $finalUri title='$effectiveTitle'",
                             )
                         }
                         is TitleOnlyUpdateResult.PermissionDenied -> {
@@ -940,55 +936,61 @@ class AudioFileTitleUpdater @Inject constructor(
             }
 
             postWriteVerified = true
-            val preRestoreSnapshot = if (isSafTrack) null else queryTrackFileSnapshotOrNull(finalUri)
-            val candidateDisplayNameForPath = preRestoreSnapshot?.displayName?.ifBlank { null } ?: uniqueFileName
-            val lastModifiedRestoreStatus = if (isSafTrack) {
-                "skipped_saf"
+            val preScanSnapshot = if (isSafTrack) null else queryTrackFileSnapshotOrNull(finalUri)
+            val candidateDisplayNameForPath = preScanSnapshot?.displayName?.ifBlank { null } ?: uniqueFileName
+            val scanPath = if (isSafTrack) {
+                null
             } else {
-                restoreLastModifiedBestEffort(
-                    beforeLastModifiedMs = beforeLastModifiedMs,
-                    candidatePaths = listOfNotNull(
-                        preRestoreSnapshot?.dataPath,
-                        snapshot.dataPath,
-                        preRestoreSnapshot?.let { deriveAbsolutePath(it, candidateDisplayNameForPath) },
-                        deriveAbsolutePath(snapshot, candidateDisplayNameForPath),
-                        beforeFilePath,
-                    ).distinct(),
-                )
+                listOfNotNull(
+                    preScanSnapshot?.dataPath,
+                    snapshot.dataPath,
+                    preScanSnapshot?.let { deriveAbsolutePath(it, candidateDisplayNameForPath) },
+                    deriveAbsolutePath(snapshot, candidateDisplayNameForPath),
+                    beforeFilePath,
+                ).firstOrNull { it.isNotBlank() }
             }
-            var updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
-            if (!isSafTrack && beforeDateModifiedSec > 0L && updatedSnapshot.dateModifiedSec != beforeDateModifiedSec) {
-                val restoredDateMod = restoreMediaStoreDateModifiedOnly(
-                    uri = finalUri,
-                    originalDateModifiedSec = beforeDateModifiedSec,
+            val scanStatus = if (isSafTrack) {
+                "skipped_saf"
+            } else if (scanPath.isNullOrBlank()) {
+                "skipped_no_path"
+            } else {
+                val scannedUri = scanFileAndAwait(
+                    path = scanPath,
+                    mimeType = track.mimeType.ifBlank { null },
                 )
-                AppErrorLog.info(
-                    tag = TAG,
-                    message = "Step 7 MediaStore DATE_MODIFIED restore for $finalUri: before=$beforeDateModifiedSec current=${updatedSnapshot.dateModifiedSec} outcome=$restoredDateMod",
-                )
-                if (restoredDateMod is MetadataUpdateOutcome.Updated) {
-                    updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
+                if (scannedUri != null && scannedUri != Uri.EMPTY && isMediaStoreUri(scannedUri)) {
+                    val canonicalScanned = AudioWriteRequestHelper.toCanonicalAudioUri(scannedUri)
+                    if (canonicalScanned != finalUri && isUriReadable(canonicalScanned)) {
+                        finalUri = canonicalScanned
+                        if (finalUri != sourceUri) {
+                            renamedUri = finalUri
+                        }
+                    }
                 }
+                "scanned:${scannedUri ?: "null"}"
+            }
+
+            var updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
+            if (!isSafTrack && beforeDateAddedSec > 0L && updatedSnapshot.dateAddedSec > 0L &&
+                updatedSnapshot.dateAddedSec != beforeDateAddedSec
+            ) {
+                val keepAddedValues = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
+                }
+                runCatching { contentResolver.update(finalUri, keepAddedValues, null, null) }
+                updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
             }
             val resolvedFileName = updatedSnapshot.displayName.ifBlank { uniqueFileName }
             val resolvedSize = expectedWorkingSize.takeIf { it > 0L }
                 ?: updatedSnapshot.sizeBytes.takeIf { it > 0L }
                 ?: savedSizeBytes
             val nowSec = System.currentTimeMillis() / 1_000L
-            val effectiveDateModified = updatedSnapshot.dateModifiedSec.takeIf { it > 0L }
-                ?: beforeDateModifiedSec.takeIf { it > 0L }
-                ?: nowSec
-            val resolvedTrackId = if (isSafTrack) {
-                track.id
-            } else {
-                parseMediaStoreId(finalUri)?.takeIf { it > 0L } ?: track.id
-            }
-            val afterDateAddedSec = updatedSnapshot.dateAddedSec.takeIf { it > 0L } ?: beforeDateAddedSec
             val afterFilePath = if (isSafTrack) {
                 null
             } else {
                 updatedSnapshot.dataPath?.takeIf { runCatching { File(it).exists() }.getOrDefault(false) }
                     ?: deriveAbsolutePath(updatedSnapshot, resolvedFileName)
+                    ?: scanPath
                     ?: beforeFilePath
             }
             val afterLastModifiedMs = afterFilePath
@@ -996,21 +998,42 @@ class AudioFileTitleUpdater @Inject constructor(
                 ?.takeIf { runCatching { it.exists() }.getOrDefault(false) }
                 ?.let { runCatching { it.lastModified() }.getOrDefault(0L) }
                 ?.takeIf { it > 0L }
+            val fileLastModifiedSec = afterLastModifiedMs?.div(1_000L)?.takeIf { it > 0L }
+            val effectiveDateModified = when {
+                updatedSnapshot.dateModifiedSec > 0L && updatedSnapshot.dateModifiedSec != beforeDateModifiedSec ->
+                    updatedSnapshot.dateModifiedSec
+                contentBytesChanged && fileLastModifiedSec != null && fileLastModifiedSec > beforeDateModifiedSec ->
+                    fileLastModifiedSec
+                updatedSnapshot.dateModifiedSec > 0L -> updatedSnapshot.dateModifiedSec
+                fileLastModifiedSec != null -> fileLastModifiedSec
+                else -> nowSec
+            }
+            val resolvedTrackId = if (isSafTrack) {
+                track.id
+            } else {
+                parseMediaStoreId(finalUri)?.takeIf { it > 0L } ?: track.id
+            }
+            val afterDateAddedSec = when {
+                beforeDateAddedSec > 0L -> beforeDateAddedSec
+                updatedSnapshot.dateAddedSec > 0L -> updatedSnapshot.dateAddedSec
+                else -> 0L
+            }
+            val loggedAfterLastModifiedMs = afterLastModifiedMs
                 ?: (effectiveDateModified * 1_000L).takeIf { it > 0L }
                 ?: 0L
 
             AppErrorLog.info(
                 tag = TAG,
                 message = "Step 7 OK: post-write verify passed oldTrackId=${track.id} newTrackId=$resolvedTrackId " +
-                    "finalName='$resolvedFileName' size=$resolvedSize dateMod=$effectiveDateModified uri=$finalUri",
+                    "finalName='$resolvedFileName' size=$resolvedSize dateMod=$effectiveDateModified scan=$scanStatus uri=$finalUri",
             )
             AppErrorLog.info(
                 tag = TAG,
                 message = "AFTER edit trackId=${track.id} oldMediaStoreId=$beforeMediaStoreId newMediaStoreId=$resolvedTrackId " +
                     "beforeDateAddedSec=$beforeDateAddedSec afterDateAddedSec=$afterDateAddedSec " +
                     "beforeDateModifiedSec=$beforeDateModifiedSec afterDateModifiedSec=$effectiveDateModified " +
-                    "beforeFileLastModifiedMs=$beforeLastModifiedMs afterFileLastModifiedMs=$afterLastModifiedMs " +
-                    "lastModifiedRestore=$lastModifiedRestoreStatus oldName='$currentFileName' newName='$resolvedFileName' renameFile=$renameFile",
+                    "beforeFileLastModifiedMs=$beforeLastModifiedMs afterFileLastModifiedMs=$loggedAfterLastModifiedMs " +
+                    "scanFile=$scanStatus oldName='$currentFileName' newName='$resolvedFileName' renameFile=$renameFile",
             )
 
             AudioFileUpdateResult.Success(
@@ -1361,6 +1384,7 @@ class AudioFileTitleUpdater @Inject constructor(
         var activeUri = AudioWriteRequestHelper.toCanonicalAudioUri(rawTargetUri)
         val savedVolumeName = resolveVolumeName(activeUri)
         val valuesToApply = ContentValues(pendingValues).apply {
+            remove(MediaStore.Audio.Media.DATE_MODIFIED)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val hadPendingSet = getAsInteger(MediaStore.Audio.Media.IS_PENDING) == 1
                 if (hadPendingSet) {
@@ -1370,8 +1394,8 @@ class AudioFileTitleUpdater @Inject constructor(
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
                 }
             }
-            if (originalDateModifiedSec > 0L) {
-                put(MediaStore.Audio.Media.DATE_MODIFIED, originalDateModifiedSec)
+            if (originalDateAddedSec > 0L && !containsKey(MediaStore.Audio.Media.DATE_ADDED)) {
+                put(MediaStore.Audio.Media.DATE_ADDED, originalDateAddedSec)
             }
         }
         val resolvedExpectedTitle = expectedTitle.ifBlank {
@@ -1384,7 +1408,7 @@ class AudioFileTitleUpdater @Inject constructor(
             newTitle = resolvedExpectedTitle,
             newDisplayName = valuesToApply.getAsString(MediaStore.Audio.Media.DISPLAY_NAME),
             originalDateAddedSec = originalDateAddedSec,
-            originalDateModifiedSec = originalDateModifiedSec,
+            originalDateModifiedSec = 0L,
             clearPending = clearPending,
         )
         if (outcome is MetadataUpdateOutcome.SecurityFailure) {
@@ -1423,9 +1447,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     (existingTitle != null && existingTitle.trim() == resolvedExpectedTitle.trim())
                 val nameMatches = expectedFileName.isBlank() ||
                     existingSnap.displayName.equals(expectedFileName, ignoreCase = true)
-                val dateModMatches = originalDateModifiedSec <= 0L ||
-                    existingSnap.dateModifiedSec == originalDateModifiedSec
-                if (!titleMatches || !nameMatches || !dateModMatches) {
+                if (!titleMatches || !nameMatches) {
                     AppErrorLog.record(
                         tag = TAG,
                         message = "retryPendingMetadataUpdate failed permanently: 0 rows on existing row $activeUri " +
@@ -1478,7 +1500,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     newTitle = resolvedExpectedTitle,
                     newDisplayName = valuesToApply.getAsString(MediaStore.Audio.Media.DISPLAY_NAME),
                     originalDateAddedSec = originalDateAddedSec,
-                    originalDateModifiedSec = originalDateModifiedSec,
+                    originalDateModifiedSec = 0L,
                     clearPending = clearPending,
                 )
                 if (outcome is MetadataUpdateOutcome.SecurityFailure) {
@@ -1558,17 +1580,36 @@ class AudioFileTitleUpdater @Inject constructor(
             )
         }
 
-        // Restore filesystem mtime and double-check MediaStore DATE_MODIFIED on the exact same URI.
-        val lastModifiedRestoreStatus = restoreLastModifiedBestEffort(
-            beforeLastModifiedMs = beforeLastModifiedMs,
-            candidatePaths = candidatePaths,
-        )
+        // Let DATE_MODIFIED update, keep DATE_ADDED unchanged, and trigger MediaScannerConnection.scanFile.
         var afterSnapshot = queryTrackFileSnapshotOrNull(activeUri)
-        if (originalDateModifiedSec > 0L && afterSnapshot != null && afterSnapshot.dateModifiedSec != originalDateModifiedSec) {
-            val dateOutcome = restoreMediaStoreDateModifiedOnly(activeUri, originalDateModifiedSec)
-            if (dateOutcome is MetadataUpdateOutcome.Updated) {
-                afterSnapshot = queryTrackFileSnapshotOrNull(activeUri)
+        val scanDisplayName = afterSnapshot?.displayName?.ifBlank { null } ?: expectedFileName
+        val scanPath = afterSnapshot?.dataPath?.takeIf { it.isNotBlank() }
+            ?: candidatePaths.firstOrNull { path ->
+                path.isNotBlank() && runCatching { File(path).exists() }.getOrDefault(false)
             }
+            ?: afterSnapshot?.let { deriveAbsolutePath(it, scanDisplayName) }
+            ?: candidatePaths.firstOrNull { it.isNotBlank() }
+        val scanStatus = if (scanPath.isNullOrBlank()) {
+            "skipped_no_path"
+        } else {
+            val scannedUri = scanFileAndAwait(path = scanPath, mimeType = mimeType.ifBlank { null })
+            if (scannedUri != null && scannedUri != Uri.EMPTY && isMediaStoreUri(scannedUri)) {
+                val canonicalScanned = AudioWriteRequestHelper.toCanonicalAudioUri(scannedUri)
+                if (canonicalScanned != activeUri && isUriReadable(canonicalScanned)) {
+                    activeUri = canonicalScanned
+                }
+            }
+            afterSnapshot = queryTrackFileSnapshotOrNull(activeUri) ?: afterSnapshot
+            "scanned:${scannedUri ?: "null"}"
+        }
+        if (originalDateAddedSec > 0L && afterSnapshot != null &&
+            afterSnapshot.dateAddedSec > 0L && afterSnapshot.dateAddedSec != originalDateAddedSec
+        ) {
+            val keepAddedValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.DATE_ADDED, originalDateAddedSec)
+            }
+            runCatching { contentResolver.update(activeUri, keepAddedValues, null, null) }
+            afterSnapshot = queryTrackFileSnapshotOrNull(activeUri) ?: afterSnapshot
         }
 
         // Clean up backup & working copy only after the pending update succeeded AND verified.
@@ -1578,13 +1619,23 @@ class AudioFileTitleUpdater @Inject constructor(
         val resolvedId = parseMediaStoreId(activeUri)?.takeIf { it > 0L } ?: fallbackTrackId
         val resolvedName = afterSnapshot?.displayName?.ifBlank { null } ?: expectedFileName
         val resolvedSize = expectedSizeBytes.takeIf { it > 0L } ?: afterSnapshot?.sizeBytes ?: 0L
-        val resolvedDateMod = afterSnapshot?.dateModifiedSec?.takeIf { it > 0L }
-            ?: originalDateModifiedSec.takeIf { it > 0L }
-            ?: (System.currentTimeMillis() / 1_000L)
+        val fileModSec = scanPath
+            ?.let(::File)
+            ?.takeIf { runCatching { it.exists() }.getOrDefault(false) }
+            ?.let { runCatching { it.lastModified() }.getOrDefault(0L) / 1_000L }
+            ?.takeIf { it > 0L }
+        val resolvedDateMod = when {
+            (afterSnapshot?.dateModifiedSec ?: 0L) > 0L && afterSnapshot?.dateModifiedSec != originalDateModifiedSec ->
+                afterSnapshot!!.dateModifiedSec
+            fileModSec != null && fileModSec > originalDateModifiedSec -> fileModSec
+            (afterSnapshot?.dateModifiedSec ?: 0L) > 0L -> afterSnapshot!!.dateModifiedSec
+            fileModSec != null -> fileModSec
+            else -> (System.currentTimeMillis() / 1_000L)
+        }
         AppErrorLog.info(
             tag = TAG,
             message = "retryPendingMetadataUpdate OK uri=$activeUri id=$resolvedId title='$resolvedExpectedTitle' " +
-                "name='$resolvedName' dateMod=$resolvedDateMod lastModifiedRestore=$lastModifiedRestoreStatus",
+                "name='$resolvedName' dateMod=$resolvedDateMod scan=$scanStatus",
         )
         AudioFileUpdateResult.Success(
             newTitle = resolvedExpectedTitle,
@@ -1837,7 +1888,12 @@ class AudioFileTitleUpdater @Inject constructor(
                 .onFailure { AppErrorLog.warn(TAG, "mediaScannerOverride failed for '$path'", it) }
                 .getOrNull()
         }
-        return withTimeoutOrNull(MEDIA_SCAN_TIMEOUT_MS) {
+        val timeoutMs = if ("robolectric".equals(Build.FINGERPRINT, ignoreCase = true)) {
+            25L
+        } else {
+            MEDIA_SCAN_TIMEOUT_MS
+        }
+        return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 runCatching {
                     MediaScannerConnection.scanFile(

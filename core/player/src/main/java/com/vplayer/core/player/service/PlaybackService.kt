@@ -37,6 +37,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.vplayer.core.player.R as PlayerR
 import com.vplayer.core.data.di.IoDispatcher
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaType
@@ -2050,14 +2051,17 @@ class PlaybackService : MediaSessionService() {
             isPlaying = player.isPlaying,
             seekIntervalSeconds = currentSeekIntervalSeconds,
             dateModifiedSec = extras?.getLong(EXTRA_DATE_MODIFIED_SEC, 0L) ?: 0L,
+            sizeBytes = extras?.getLong(EXTRA_SIZE_BYTES, 0L) ?: 0L,
         )
 
         if (snapshot.trackId == lastPublishedSnapshot?.trackId &&
             snapshot.title == lastPublishedSnapshot?.title &&
             snapshot.artist == lastPublishedSnapshot?.artist &&
+            snapshot.albumArtUri == lastPublishedSnapshot?.albumArtUri &&
             snapshot.isPlaying == lastPublishedSnapshot?.isPlaying &&
             snapshot.seekIntervalSeconds == lastPublishedSnapshot?.seekIntervalSeconds &&
-            snapshot.dateModifiedSec == lastPublishedSnapshot?.dateModifiedSec
+            snapshot.dateModifiedSec == lastPublishedSnapshot?.dateModifiedSec &&
+            snapshot.sizeBytes == lastPublishedSnapshot?.sizeBytes
         ) {
             return
         }
@@ -2760,10 +2764,18 @@ class PlaybackService : MediaSessionService() {
                         val newTitle = args.getString(EXTRA_TRACK_TITLE).orEmpty()
                         val newContentUri = args.getString(EXTRA_CONTENT_URI).orEmpty()
                         val newDateModifiedSec = args.getLong(EXTRA_DATE_MODIFIED_SEC, 0L)
+                        val newSizeBytes = args.getLong(EXTRA_SIZE_BYTES, 0L)
                         val positionMs = args.getLong(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
                         val wasPlaying = args.getBoolean(EXTRA_WAS_PLAYING, false)
                         val exo = exoPlayerInstance
-                        if (exo != null && trackId >= 0L && (newTitle.isNotBlank() || newContentUri.isNotBlank() || newTrackId != trackId)) {
+                        if (exo != null && trackId >= 0L && (
+                                newTitle.isNotBlank() ||
+                                    newContentUri.isNotBlank() ||
+                                    newTrackId != trackId ||
+                                    newDateModifiedSec > 0L ||
+                                    newSizeBytes > 0L
+                                )
+                        ) {
                             applyReloadTrackAfterFileEditCommand(
                                 exo = exo,
                                 trackId = trackId,
@@ -2771,6 +2783,7 @@ class PlaybackService : MediaSessionService() {
                                 newTitle = newTitle,
                                 newContentUri = newContentUri,
                                 newDateModifiedSec = newDateModifiedSec,
+                                newSizeBytes = newSizeBytes,
                                 positionMs = positionMs,
                                 wasPlaying = wasPlaying,
                             )
@@ -2833,12 +2846,17 @@ class PlaybackService : MediaSessionService() {
         newTitle: String,
         newContentUri: String,
         newDateModifiedSec: Long,
+        newSizeBytes: Long = 0L,
         positionMs: Long,
         wasPlaying: Boolean,
     ) {
         val targetId = trackId.toString()
         val resolvedId = newTrackId.takeIf { it > 0L } ?: trackId
         val resolvedIdStr = resolvedId.toString()
+        notificationBitmapLoader?.invalidateTrack(trackId)
+        if (resolvedId != trackId) {
+            notificationBitmapLoader?.invalidateTrack(resolvedId)
+        }
         val parsedUri = newContentUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val count = exo.mediaItemCount
         var activeUpdatedIndex = -1
@@ -2848,17 +2866,51 @@ class PlaybackService : MediaSessionService() {
             val item = exo.getMediaItemAt(index)
             if (item.mediaId == targetId) {
                 anyItemUpdated = true
-                val extras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                val baseExtras = item.mediaMetadata.extras ?: Bundle.EMPTY
+                val resolvedContentUriStr = newContentUri.ifBlank {
+                    item.localConfiguration?.uri?.toString()
+                        ?: baseExtras.getString(EXTRA_CONTENT_URI).orEmpty()
+                }
+                val resolvedDateModifiedSec = if (newDateModifiedSec > 0L) {
+                    newDateModifiedSec
+                } else {
+                    baseExtras.getLong(EXTRA_DATE_MODIFIED_SEC, 0L)
+                }
+                val resolvedSizeBytes = if (newSizeBytes > 0L) {
+                    newSizeBytes
+                } else {
+                    baseExtras.getLong(EXTRA_SIZE_BYTES, 0L)
+                }
+                val extras = Bundle(baseExtras).apply {
                     putLong(EXTRA_TRACK_ID, resolvedId)
-                    if (newContentUri.isNotBlank()) {
-                        putString(EXTRA_CONTENT_URI, newContentUri)
+                    if (resolvedContentUriStr.isNotBlank()) {
+                        putString(EXTRA_CONTENT_URI, resolvedContentUriStr)
                     }
-                    if (newDateModifiedSec > 0L) {
-                        putLong(EXTRA_DATE_MODIFIED_SEC, newDateModifiedSec)
+                    if (resolvedDateModifiedSec > 0L) {
+                        putLong(EXTRA_DATE_MODIFIED_SEC, resolvedDateModifiedSec)
                     }
+                    if (resolvedSizeBytes > 0L) {
+                        putLong(EXTRA_SIZE_BYTES, resolvedSizeBytes)
+                    }
+                }
+                val existingArt = item.mediaMetadata.artworkUri?.toString()
+                val isAudioItem = baseExtras.getString(EXTRA_MEDIA_TYPE) != MediaType.VIDEO.name
+                val refreshedArtUri = if (isAudioItem) {
+                    EmbeddedTrackArtwork.resolveArtUri(
+                        trackId = resolvedId,
+                        dateModifiedSec = resolvedDateModifiedSec,
+                        contentUri = resolvedContentUriStr,
+                        albumArtUri = if (EmbeddedTrackArtwork.isEmbeddedArtUri(existingArt)) null else existingArt,
+                        coverPath = null,
+                        isAudio = true,
+                        sizeBytes = resolvedSizeBytes,
+                    )?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                } else {
+                    item.mediaMetadata.artworkUri
                 }
                 val metadataBuilder = item.mediaMetadata.buildUpon()
                     .setExtras(extras)
+                    .setArtworkUri(refreshedArtUri)
                 if (newTitle.isNotBlank()) {
                     metadataBuilder.setTitle(newTitle)
                 }

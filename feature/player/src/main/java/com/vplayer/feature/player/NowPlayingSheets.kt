@@ -588,6 +588,7 @@ fun QueueBottomSheet(
                         val resolvedArtUri = remember(
                             track.id,
                             track.dateModifiedSec,
+                            track.sizeBytes,
                             track.contentUri,
                             track.albumArtUri,
                             track.coverPath,
@@ -601,6 +602,7 @@ fun QueueBottomSheet(
                                     albumArtUri = track.albumArtUri,
                                     coverPath = track.coverPath,
                                     isAudio = track.mediaType == MediaType.AUDIO,
+                                    sizeBytes = track.sizeBytes,
                                 )
                             ) {
                                 is ResolvedArtwork.CustomCover -> resolved.uri

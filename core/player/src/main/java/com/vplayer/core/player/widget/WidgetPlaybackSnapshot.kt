@@ -43,6 +43,7 @@ data class WidgetPlaybackSnapshot(
     val isPlaying: Boolean = false,
     val seekIntervalSeconds: Int = AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
     val dateModifiedSec: Long = 0L,
+    val sizeBytes: Long = 0L,
 )
 
 /**
@@ -72,6 +73,7 @@ class WidgetPlaybackStore @Inject constructor(
     private val keyIsPlaying = booleanPreferencesKey("is_playing")
     private val keySeekIntervalSeconds = intPreferencesKey("seek_interval_seconds")
     private val keyDateModifiedSec = longPreferencesKey("date_modified_sec")
+    private val keySizeBytes = longPreferencesKey("size_bytes")
 
     val snapshotFlow: Flow<WidgetPlaybackSnapshot> = context.widgetPlaybackDataStore.data.map { prefs ->
         prefs.toSnapshot()
@@ -101,6 +103,7 @@ class WidgetPlaybackStore @Inject constructor(
             prefs[keyIsPlaying] = snapshot.isPlaying
             prefs[keySeekIntervalSeconds] = AppPreferences.clampSeekIntervalSeconds(snapshot.seekIntervalSeconds)
             prefs[keyDateModifiedSec] = snapshot.dateModifiedSec
+            prefs[keySizeBytes] = snapshot.sizeBytes
         }
     }
 
@@ -136,6 +139,7 @@ class WidgetPlaybackStore @Inject constructor(
             this[keySeekIntervalSeconds] ?: AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
         ),
         dateModifiedSec = this[keyDateModifiedSec] ?: 0L,
+        sizeBytes = this[keySizeBytes] ?: 0L,
     )
 }
 
@@ -177,7 +181,7 @@ object WidgetColdStartResolver {
                     folderName = "",
                     folderPath = "",
                     durationMs = snapshot.durationMs,
-                    sizeBytes = 0L,
+                    sizeBytes = snapshot.sizeBytes,
                     mimeType = snapshot.mimeType,
                     dateAddedSec = 0L,
                     contentUri = snapshot.contentUri,

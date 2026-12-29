@@ -11,6 +11,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.request.allowHardware
 import coil3.request.crossfade
+import com.vplayer.core.data.local.mediastore.EmbeddedTrackArtwork
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.video.VideoThumbnailLoader
 import com.vplayer.core.player.service.DefaultVinylArtwork
@@ -26,6 +27,10 @@ import java.io.File
 @HiltAndroidApp
 class VPlayerApplication : Application(), SingletonImageLoader.Factory {
 
+    private val artInvalidationListener: (Long) -> Unit = { trackId ->
+        invalidateTrackImageCache(trackId)
+    }
+
     override fun onCreate() {
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode }.getOrDefault(0L)
@@ -40,6 +45,7 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
         )
         AppErrorLog.installCrashHandler()
         AppErrorLog.info("AppLifecycle", "Process started (pid=${Process.myPid()})")
+        EmbeddedTrackArtwork.registerInvalidationListener(artInvalidationListener)
         super.onCreate()
     }
 
@@ -67,6 +73,18 @@ class VPlayerApplication : Application(), SingletonImageLoader.Factory {
         super.onLowMemory()
         clearImageCaches()
         AppErrorLog.warn("AppMemory", "onLowMemory() received from Android")
+    }
+
+    private fun invalidateTrackImageCache(trackId: Long) {
+        if (trackId <= 0L) return
+        HalftoneArtworkHelper.invalidateTrack(trackId)
+        val prefix = "vplayer_art:${trackId}_"
+        runCatching {
+            val memCache = activeImageLoader?.memoryCache ?: return@runCatching
+            memCache.keys
+                .filter { it.key.startsWith(prefix) }
+                .forEach { memCache.remove(it) }
+        }
     }
 
     private fun clearImageCaches() {
