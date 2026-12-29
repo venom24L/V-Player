@@ -303,6 +303,16 @@ class AudioFileTitleUpdater @Inject constructor(
             )
 
             // Step 2: Edit TITLE tag and/or embedded cover picture on working temp copy AND verify BEFORE touching original.
+            val beforeCustom1Snapshot = Mp4Custom1AtomEditor.read(workingFile)
+            if (beforeCustom1Snapshot != null) {
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Step 2 CUSTOM1 before tag write: mean='${beforeCustom1Snapshot.mean}' " +
+                        "name='${beforeCustom1Snapshot.name}' oldMetaLastModified=${beforeCustom1Snapshot.metaLastModified} " +
+                        "oldMetaCoverLastModified=${beforeCustom1Snapshot.metaCoverLastModified} " +
+                        "oldJson='${beforeCustom1Snapshot.rawJson}'",
+                )
+            }
             val tagResult = tagEditor.writeTagsAndVerify(
                 tempFile = workingFile,
                 newTitle = cleanTitle.ifBlank { null },
@@ -329,6 +339,44 @@ class AudioFileTitleUpdater @Inject constructor(
 
                 is TagEditResult.Success -> tagResult.verifiedTitle
             }
+
+            // Step 2b: Directly update MP4/M4A freeform atom mean="apple.iTunes" name="CUSTOM1"
+            // (TagLib's PropertyMap does not expose arbitrary ----:apple.iTunes:* atoms) and verify
+            // by re-reading the file that metaLastModified (and metaCoverLastModified if cover changed)
+            // actually changed. Never adds the atom if missing.
+            val custom1UpdateResult = Mp4Custom1AtomEditor.updateAndVerify(
+                file = workingFile,
+                coverChanged = hasCoverEdit,
+                nowMs = System.currentTimeMillis(),
+                expectedOldSnapshot = beforeCustom1Snapshot,
+            )
+            when (custom1UpdateResult) {
+                Mp4Custom1AtomEditor.UpdateResult.NotApplicableOrMissing -> Unit
+                is Mp4Custom1AtomEditor.UpdateResult.Updated -> {
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Step 2 CUSTOM1 OK: mean='${custom1UpdateResult.mean}' name='${custom1UpdateResult.name}' " +
+                            "oldMetaLastModified=${custom1UpdateResult.oldMetaLastModified} -> " +
+                            "newMetaLastModified=${custom1UpdateResult.newMetaLastModified} " +
+                            "oldMetaCoverLastModified=${custom1UpdateResult.oldMetaCoverLastModified} -> " +
+                            "newMetaCoverLastModified=${custom1UpdateResult.newMetaCoverLastModified} " +
+                            "coverChanged=${custom1UpdateResult.coverChanged}",
+                    )
+                }
+                is Mp4Custom1AtomEditor.UpdateResult.Failed -> {
+                    AppErrorLog.record(
+                        tag = TAG,
+                        message = "Step 2 CUSTOM1 FAILED (original untouched): ${custom1UpdateResult.reason}",
+                        throwable = custom1UpdateResult.cause,
+                    )
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                        message = custom1UpdateResult.reason,
+                        cause = custom1UpdateResult.cause,
+                    )
+                }
+            }
+
             val expectedWorkingSize = workingFile.length()
             AppErrorLog.info(
                 tag = TAG,
