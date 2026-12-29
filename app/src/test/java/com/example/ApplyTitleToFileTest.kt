@@ -2777,16 +2777,19 @@ class ApplyTitleToFileTest {
             assertEquals("New Title.mp3", success.newFileName)
             assertEquals(trackId, success.newTrackId)
             assertFalse("Must NOT open write FD when audio bytes are identical", writeFdOpened)
-            assertEquals(1, updateSnapshots.size)
-            val committed = updateSnapshots.single()
-            assertEquals("New Title.mp3", committed.getAsString(MediaStore.Audio.Media.DISPLAY_NAME))
-            assertEquals("New Title", committed.getAsString(MediaStore.Audio.Media.TITLE))
-            assertEquals(1_600_000_000L, committed.getAsLong(MediaStore.Audio.Media.DATE_ADDED))
-            assertEquals(1_600_000_500L, committed.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED))
+            assertTrue("Expected at least 1 update snapshot", updateSnapshots.isNotEmpty())
+            val renameUpdate = updateSnapshots.first()
+            assertEquals(setOf(MediaStore.Audio.Media.DISPLAY_NAME), renameUpdate.keySet())
+            assertEquals("New Title.mp3", renameUpdate.getAsString(MediaStore.Audio.Media.DISPLAY_NAME))
+            assertTrue("Must NEVER set IS_PENDING during rename", updateSnapshots.none { it.containsKey(MediaStore.Audio.Media.IS_PENDING) })
+            val committedMeta = updateSnapshots.last()
+            assertEquals("New Title", committedMeta.getAsString(MediaStore.Audio.Media.TITLE))
+            assertEquals(1_600_000_000L, committedMeta.getAsLong(MediaStore.Audio.Media.DATE_ADDED))
+            assertEquals(1_600_000_500L, committedMeta.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED))
         }
 
     @Test
-    fun `tag edit with rename uses IS_PENDING isolation preserves dates and clears pending atomically`() =
+    fun `tag edit with rename updates DISPLAY_NAME only without IS_PENDING preserves dates and keeps pending 0`() =
         runBlocking {
             val app = ApplicationProvider.getApplicationContext<Application>()
             val trackId = 7702L
@@ -2814,9 +2817,10 @@ class ApplyTitleToFileTest {
                                 MediaStore.Audio.Media.DATE_ADDED,
                                 MediaStore.Audio.Media.DATE_MODIFIED,
                                 MediaStore.Audio.Media.RELATIVE_PATH,
+                                MediaStore.Audio.Media.IS_PENDING,
                             ),
                         ).apply {
-                            addRow(arrayOf<Any>(currentName, backingFile.length(), 1_650_000_000L, 1_650_000_999L, "Music/"))
+                            addRow(arrayOf<Any>(currentName, backingFile.length(), 1_650_000_000L, 1_650_000_999L, "Music/", isPending))
                         }
                     }
                     return MatrixCursor(arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME))
@@ -2835,11 +2839,12 @@ class ApplyTitleToFileTest {
                     if (values == null) return 0
                     val pendingVal = values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)
                     val nameVal = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val titleVal = values.getAsString(MediaStore.Audio.Media.TITLE)
                     val addedVal = values.getAsLong(MediaStore.Audio.Media.DATE_ADDED)
                     val modVal = values.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)
                     if (pendingVal != null) isPending = pendingVal
                     if (nameVal != null) currentName = nameVal
-                    events += "update(pending=$pendingVal,name=$nameVal,added=$addedVal,mod=$modVal)"
+                    events += "update(pending=$pendingVal,title=$titleVal,name=$nameVal,added=$addedVal,mod=$modVal)"
                     return 1
                 }
                 override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -2871,9 +2876,9 @@ class ApplyTitleToFileTest {
             assertEquals(0, isPending)
             assertEquals(
                 listOf(
-                    "update(pending=1,name=after.mp3,added=1650000000,mod=1650000999)",
-                    "write(pending=1)",
-                    "update(pending=0,name=null,added=null,mod=null)",
+                    "update(pending=null,title=null,name=after.mp3,added=null,mod=null)",
+                    "update(pending=null,title=after,name=null,added=1650000000,mod=1650000999)",
+                    "write(pending=0)",
                 ),
                 events,
             )
@@ -2929,7 +2934,7 @@ class ApplyTitleToFileTest {
                         MediaStore.Audio.Media.DATA,
                     )
                     val includesPending = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, 0) == MediaStore.MATCH_INCLUDE
-                    if (isPending == 1 && includesPending) {
+                    if (currentDisplayName == "after_retry_id.mp3" && includesPending) {
                         sawPostRenamePendingQuery = true
                     }
                     // Hide pending row when caller does not request MATCH_INCLUDE.
@@ -2956,7 +2961,7 @@ class ApplyTitleToFileTest {
                 override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
                     if (!mode.contains("w")) {
                         // Fail the first post-rename readability check with a real exception
-                        if (isPending == 1 && !failedPostRenameReadOnce) {
+                        if (currentDisplayName == "after_retry_id.mp3" && !failedPostRenameReadOnce) {
                             failedPostRenameReadOnce = true
                             throw java.io.FileNotFoundException("Transient MediaProvider reopen error")
                         }
@@ -3100,7 +3105,7 @@ class ApplyTitleToFileTest {
                 }
 
                 override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-                    if (renameAttempted && isPending == 1) {
+                    if (renameAttempted) {
                         throw java.io.FileNotFoundException("Unreadable after rename")
                     }
                     val flags = if (mode.contains("w")) {
@@ -4123,7 +4128,7 @@ class ApplyTitleToFileTest {
                 renameFile = true,
                 writePermissionGranted = true,
             )
-            assertTrue("Expected Success even when post-write IS_PENDING=0 returns 0, got $res", res is AudioFileUpdateResult.Success)
+            assertTrue("Expected Success and verified DATE_MODIFIED, got $res", res is AudioFileUpdateResult.Success)
             val ok = res as AudioFileUpdateResult.Success
             assertEquals("After UBW", currentTitle)
             assertEquals("After UBW.mp3", currentName)
@@ -4133,10 +4138,9 @@ class ApplyTitleToFileTest {
             assertArrayEquals(updatedBytes, backingFile.readBytes())
             assertEquals(
                 listOf(
-                    "update(pending=1,title=After UBW,name=After UBW.mp3,mod=$originalDateModifiedSec)",
+                    "update(pending=null,title=null,name=After UBW.mp3,mod=null)",
+                    "update(pending=null,title=After UBW,name=null,mod=$originalDateModifiedSec)",
                     "write",
-                    "update(pending=0,title=null,name=null,mod=null)",
-                    "update(pending=0,title=null,name=null,mod=null)",
                     "update(pending=null,title=null,name=null,mod=$originalDateModifiedSec)",
                 ),
                 orderLog,
@@ -4474,6 +4478,138 @@ class ApplyTitleToFileTest {
             assertEquals("Updated Title", currentTitle)
             assertEquals(1_665_000_300L, currentDateMod)
             assertArrayEquals(updatedBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `rename updates DISPLAY_NAME only without IS_PENDING=1 and clears IS_PENDING=0 if any step fails`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val backingFile = File(app.cacheDir, "rename_never_pending.mp3")
+            val originalBytes = "ORIG_NEVER_PENDING".toByteArray()
+            val updatedBytes = "FAIL_AFTER_RENAME".toByteArray()
+            backingFile.writeBytes(originalBytes)
+            tempFiles.add(backingFile)
+
+            val trackId = 1000155099L
+            var currentTitle = "Before Track"
+            var currentName = "before_track.mp3"
+            var isPending = 0
+            var everSetPendingTo1 = false
+            val updateCalls = mutableListOf<ContentValues>()
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor = query(uri, projection, null, null)
+
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    queryArgs: Bundle?,
+                    cancellationSignal: CancellationSignal?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.IS_PENDING,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> trackId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> currentName
+                                MediaStore.Audio.Media.RELATIVE_PATH -> "Music/Telegram/"
+                                MediaStore.Audio.Media.TITLE -> currentTitle
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> 1_665_000_000L
+                                MediaStore.Audio.Media.DATE_MODIFIED -> 1_665_000_400L
+                                MediaStore.Audio.Media.IS_PENDING -> isPending
+                                MediaStore.Audio.Media.DATA -> backingFile.absolutePath
+                                else -> null
+                            }
+                        })
+                    }
+                }
+
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    if (values == null) return 0
+                    updateCalls += ContentValues(values)
+                    if (values.getAsInteger(MediaStore.Audio.Media.IS_PENDING) == 1) {
+                        everSetPendingTo1 = true
+                    }
+                    values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)?.let { isPending = it }
+                    values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)?.let {
+                        currentName = it
+                        // Simulate OEM provider or concurrent state leaving row pending when renamed!
+                        if (it == "After Fail.mp3") {
+                            isPending = 1
+                        }
+                    }
+                    values.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                    return 1
+                }
+
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (mode.contains("w")) {
+                        throw java.io.IOException("Simulated write failure after rename")
+                    }
+                    return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+            registerMediaStoreProvider(app, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val track = sampleMediaTrack(
+                id = trackId,
+                title = currentTitle,
+                fileName = currentName,
+                sizeBytes = originalBytes.size.toLong(),
+            ).copy(
+                folderPath = "Music/Telegram/",
+                dateAddedSec = 1_665_000_000L,
+                dateModifiedSec = 1_665_000_400L,
+            )
+
+            val res = updater.updateTitleAndFileName(
+                track = track,
+                requestedTitle = "After Fail",
+                renameFile = true,
+                writePermissionGranted = true,
+            )
+            assertTrue("Expected Failure on write I/O error, got $res", res is AudioFileUpdateResult.Failure)
+            assertFalse("App MUST NEVER send IS_PENDING=1 during rename", everSetPendingTo1)
+            val firstUpdate = updateCalls.first()
+            assertEquals("First rename update must ONLY contain DISPLAY_NAME", setOf(MediaStore.Audio.Media.DISPLAY_NAME), firstUpdate.keySet())
+            assertEquals("After Fail.mp3", firstUpdate.getAsString(MediaStore.Audio.Media.DISPLAY_NAME))
+            assertEquals("IS_PENDING MUST be cleared to 0 after failure", 0, isPending)
+            assertEquals("DISPLAY_NAME must be rolled back on failure", "before_track.mp3", currentName)
+            assertArrayEquals(originalBytes, backingFile.readBytes())
         }
 
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {

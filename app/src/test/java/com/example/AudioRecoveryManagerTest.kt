@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.ContentProvider
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -292,11 +293,206 @@ class AudioRecoveryManagerTest {
             exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
         }
 
+    @Test
+    fun `exportEditBackupsToRecoveredFolder skips duplicate and deletes backup when original track exists and is readable`(): Unit =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            context.getSharedPreferences("vplayer_backup_recovery_ledger", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+
+            val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME).apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val backupBytes = "ID3_INTACT_ORIGINAL_BACKUP".toByteArray()
+            val intactBackup = File(backupDir, "bak_90001_intact.mp3").apply {
+                writeBytes(backupBytes)
+                createdFiles.add(this)
+            }
+
+            val originalFile = File(context.cacheDir, "orig_90001_intact.mp3").apply {
+                writeBytes("ID3_INTACT_ORIGINAL_PAYLOAD".toByteArray())
+                createdFiles.add(this)
+            }
+            val exportTargetDir = File(context.noBackupFilesDir, "recovered_intact_skip_exports").apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val fakeProvider = RecoveryFakeMediaStoreProvider(
+                pendingFile = intactBackup,
+                trashedFile = intactBackup,
+                exportDir = exportTargetDir,
+                originalTracks = mutableListOf(
+                    RecoveryFakeMediaStoreProvider.OriginalTrackRecord(
+                        id = 90001L,
+                        displayName = "Original Intact.mp3",
+                        relativePath = "Music/Telegram/",
+                        file = originalFile,
+                        sizeBytes = originalFile.length(),
+                    ),
+                ),
+            )
+            val info = ProviderInfo().apply {
+                authority = MediaStore.AUTHORITY
+                exported = true
+            }
+            fakeProvider.attachInfo(context, info)
+            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, fakeProvider)
+
+            val manager = AudioRecoveryManager(
+                context = context,
+                contentResolver = context.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            val result = manager.exportEditBackupsToRecoveredFolder()
+            assertEquals("No duplicate should be exported when original is intact", 0, result.exportedCount)
+            assertEquals(0, result.failedCount)
+            assertTrue("No MediaStore record should be inserted for intact original", fakeProvider.exportedRecords.isEmpty())
+            assertTrue("Backup should be deleted after original track is verified intact", !intactBackup.exists())
+
+            exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+
+    @Test
+    fun `exportEditBackupsToRecoveredFolder auto-recovers and preserves backup when original is empty zeroed trashed pending or unreadable`(): Unit =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            context.getSharedPreferences("vplayer_backup_recovery_ledger", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+
+            val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME).apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val bakUnreadable = File(backupDir, "bak_91001_unreadable.mp3").apply {
+                writeBytes("ID3_UNREADABLE_ORIG".toByteArray())
+                createdFiles.add(this)
+            }
+            val bakZeroBytes = File(backupDir, "bak_91002_empty.mp3").apply {
+                writeBytes("ID3_EMPTY_ORIG".toByteArray())
+                createdFiles.add(this)
+            }
+            val bakAllZeroes = File(backupDir, "bak_91003_zeroed.mp3").apply {
+                writeBytes("ID3_ZEROED_ORIG".toByteArray())
+                createdFiles.add(this)
+            }
+            val bakTrashed = File(backupDir, "bak_91004_trashed.mp3").apply {
+                writeBytes("ID3_TRASHED_ORIG".toByteArray())
+                createdFiles.add(this)
+            }
+            val bakPending = File(backupDir, "bak_91005_pending.mp3").apply {
+                writeBytes("ID3_PENDING_ORIG".toByteArray())
+                createdFiles.add(this)
+            }
+
+            val emptyOrigFile = File(context.cacheDir, "orig_91002_empty.mp3").apply {
+                writeBytes(ByteArray(0))
+                createdFiles.add(this)
+            }
+            val zeroedOrigFile = File(context.cacheDir, "orig_91003_zeroed.mp3").apply {
+                writeBytes(ByteArray(64))
+                createdFiles.add(this)
+            }
+            val trashedOrigFile = File(context.cacheDir, "orig_91004_trashed.mp3").apply {
+                writeBytes("ID3_TRASHED_BYTES".toByteArray())
+                createdFiles.add(this)
+            }
+            val pendingOrigFile = File(context.cacheDir, "orig_91005_pending.mp3").apply {
+                writeBytes("ID3_PENDING_BYTES".toByteArray())
+                createdFiles.add(this)
+            }
+
+            val exportTargetDir = File(context.noBackupFilesDir, "recovered_corrupted_orig_exports").apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val fakeProvider = RecoveryFakeMediaStoreProvider(
+                pendingFile = bakPending,
+                trashedFile = bakTrashed,
+                exportDir = exportTargetDir,
+                originalTracks = mutableListOf(
+                    RecoveryFakeMediaStoreProvider.OriginalTrackRecord(
+                        id = 91001L,
+                        displayName = "unreadable.mp3",
+                        relativePath = "Music/Telegram/",
+                        file = null,
+                        sizeBytes = 1024L,
+                    ),
+                    RecoveryFakeMediaStoreProvider.OriginalTrackRecord(
+                        id = 91002L,
+                        displayName = "empty.mp3",
+                        relativePath = "Music/Telegram/",
+                        file = emptyOrigFile,
+                        sizeBytes = 0L,
+                    ),
+                    RecoveryFakeMediaStoreProvider.OriginalTrackRecord(
+                        id = 91003L,
+                        displayName = "zeroed.mp3",
+                        relativePath = "Music/Telegram/",
+                        file = zeroedOrigFile,
+                        sizeBytes = 64L,
+                    ),
+                    RecoveryFakeMediaStoreProvider.OriginalTrackRecord(
+                        id = 91004L,
+                        displayName = "trashed.mp3",
+                        relativePath = "Music/Telegram/",
+                        file = trashedOrigFile,
+                        sizeBytes = trashedOrigFile.length(),
+                        isTrashed = 1,
+                    ),
+                    RecoveryFakeMediaStoreProvider.OriginalTrackRecord(
+                        id = 91005L,
+                        displayName = "pending.mp3",
+                        relativePath = "Music/Telegram/",
+                        file = pendingOrigFile,
+                        sizeBytes = pendingOrigFile.length(),
+                        isPending = 1,
+                    ),
+                ),
+            )
+            val info = ProviderInfo().apply {
+                authority = MediaStore.AUTHORITY
+                exported = true
+            }
+            fakeProvider.attachInfo(context, info)
+            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, fakeProvider)
+
+            val manager = AudioRecoveryManager(
+                context = context,
+                contentResolver = context.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            val result = manager.exportEditBackupsToRecoveredFolder()
+            assertEquals("All 5 backups with broken/inactive originals must auto-recover", 5, result.exportedCount)
+            assertEquals(0, result.failedCount)
+            assertEquals(5, fakeProvider.exportedRecords.size)
+            assertTrue("Backup for unreadable original must be preserved", bakUnreadable.exists())
+            assertTrue("Backup for empty original must be preserved", bakZeroBytes.exists())
+            assertTrue("Backup for zero-filled original must be preserved", bakAllZeroes.exists())
+            assertTrue("Backup for trashed original must be preserved", bakTrashed.exists())
+            assertTrue("Backup for pending original must be preserved", bakPending.exists())
+
+            exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+
     private class RecoveryFakeMediaStoreProvider(
         private val pendingFile: File,
         private val trashedFile: File,
         private val exportDir: File,
+        private val originalTracks: MutableList<OriginalTrackRecord> = mutableListOf(),
     ) : ContentProvider() {
+
+        data class OriginalTrackRecord(
+            val id: Long,
+            val displayName: String,
+            val relativePath: String,
+            val file: File?,
+            val sizeBytes: Long,
+            val isPending: Int = 0,
+            val isTrashed: Int = 0,
+        )
 
         data class ExportRecord(
             val id: Long,
@@ -317,7 +513,17 @@ class AudioRecoveryManagerTest {
             selection: String?,
             selectionArgs: Array<out String>?,
             sortOrder: String?,
-        ): Cursor = query(uri, projection, null, null)
+        ): Cursor {
+            val args = if (selection != null || selectionArgs != null) {
+                Bundle().apply {
+                    selection?.let { putString(ContentResolver.QUERY_ARG_SQL_SELECTION, it) }
+                    selectionArgs?.let { putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, it) }
+                }
+            } else {
+                null
+            }
+            return query(uri, projection, args, null)
+        }
 
         override fun query(
             uri: Uri,
@@ -371,6 +577,27 @@ class AudioRecoveryManagerTest {
                     return cursor
                 }
             }
+            val requestedId = uri.lastPathSegment?.toLongOrNull()
+                ?: queryArgs?.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS)
+                    ?.firstOrNull()
+                    ?.toLongOrNull()
+            if (requestedId != null) {
+                originalTracks.firstOrNull { it.id == requestedId }?.let { rec ->
+                    cursor.addRow(
+                        arrayOf<Any>(
+                            rec.id,
+                            rec.displayName,
+                            "audio/mpeg",
+                            rec.sizeBytes,
+                            1_700_000L,
+                            120_000L,
+                            rec.relativePath,
+                            rec.isPending,
+                            rec.isTrashed,
+                        ),
+                    )
+                }
+            }
             return cursor
         }
 
@@ -396,7 +623,8 @@ class AudioRecoveryManagerTest {
             val file = when (id) {
                 7001L -> pendingFile
                 7002L -> trashedFile
-                else -> exportedRecords.firstOrNull { it.id == id }?.file
+                else -> originalTracks.firstOrNull { it.id == id }?.file
+                    ?: exportedRecords.firstOrNull { it.id == id }?.file
             } ?: throw java.io.FileNotFoundException("Missing $uri")
             val pfdMode = if (mode.contains("w")) {
                 ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE

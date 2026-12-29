@@ -173,10 +173,13 @@ class AudioRecoveryManager @Inject constructor(
     }
 
     /**
-     * Copies EVERY non-empty file inside `filesDir/vplayer_edit_backups` (including `bak_1000132375_...m4a`)
-     * into `Music/V-Player Recovered` as new files via MediaStore.
-     * - Idempotent across app launches using a persistent ledger keyed by relative path, size, and mtime.
-     * - NEVER deletes or modifies any backup file inside `filesDir/vplayer_edit_backups`.
+     * Checks backups inside `filesDir/vplayer_edit_backups` (e.g. `bak_<trackId>_...m4a`):
+     * - If the backup is already in the user-deleted ledger, skips it without re-exporting.
+     * - Otherwise, if the original MediaStore track (`<trackId>`) still exists, is active
+     *   (non-pending, non-trashed), and is fully readable, skips creating a duplicate and deletes
+     *   the backup ONLY after that intactness verification succeeds.
+     * - Only when the original track is missing or unreadable does it auto-recover the backup into
+     *   `Music/V-Player Recovered` (idempotently) while preserving the backup source file.
      */
     suspend fun exportEditBackupsToRecoveredFolder(): RecoveryExportResult = withContext(ioDispatcher) {
         val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
@@ -241,6 +244,26 @@ class AudioRecoveryManager @Inject constructor(
                 )
                 continue
             }
+
+            val originalTrackId = parseBackupOriginalTrackId(file.name)
+            if (originalTrackId != null && isOriginalTrackIntactAndReadable(originalTrackId)) {
+                var deleteError: Throwable? = null
+                val deleted = try {
+                    file.delete()
+                } catch (t: Throwable) {
+                    deleteError = t
+                    false
+                }
+                val existsAfter = runCatching { file.exists() }.getOrDefault(true)
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Original trackId=$originalTrackId verified intact and readable; skipped duplicate recovery for '$relPath' " +
+                        "(backupDeleted=$deleted existsAfter=$existsAfter)" +
+                        (deleteError?.let { " error=${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                )
+                continue
+            }
+
             if (signature in alreadyExported) {
                 continue
             }
@@ -789,6 +812,148 @@ class AudioRecoveryManager @Inject constructor(
         }.getOrNull()
     }
 
+    private fun parseBackupOriginalTrackId(fileName: String): Long? =
+        BACKUP_TRACK_ID_REGEX.matchEntire(fileName.trim())
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+
+    /**
+     * Verifies whether the original MediaStore audio track [trackId] still exists, is active
+     * (not pending and not trashed), and is fully readable with non-empty, non-zero payload.
+     */
+    private fun isOriginalTrackIntactAndReadable(trackId: Long): Boolean {
+        if (trackId <= 0L) return false
+        val collections = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            listOf(
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            )
+        } else {
+            listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        }
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.SIZE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.IS_PENDING)
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.Audio.Media.IS_TRASHED)
+            }
+        }.toTypedArray()
+
+        for (collectionUri in collections) {
+            val itemUri = ContentUris.withAppendedId(collectionUri, trackId)
+            val rowResult = queryActiveOriginalRow(
+                queryUri = itemUri,
+                projection = projection,
+                selection = null,
+                selectionArgs = null,
+                expectedId = trackId,
+            ) ?: queryActiveOriginalRow(
+                queryUri = collectionUri,
+                projection = projection,
+                selection = "${MediaStore.Audio.Media._ID} = ?",
+                selectionArgs = arrayOf(trackId.toString()),
+                expectedId = trackId,
+            )
+            if (rowResult != null) {
+                if (isUriFullyReadableAndNonZero(itemUri, expectedSizeBytes = rowResult.reportedSizeBytes)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private data class ActiveOriginalRow(
+        val reportedSizeBytes: Long,
+    )
+
+    private fun queryActiveOriginalRow(
+        queryUri: Uri,
+        projection: Array<String>,
+        selection: String?,
+        selectionArgs: Array<String>?,
+        expectedId: Long,
+    ): ActiveOriginalRow? = runCatching {
+        contentResolver.query(queryUri, projection, selection, selectionArgs, null)?.use { c ->
+            val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
+            val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.IS_PENDING)
+            } else {
+                -1
+            }
+            val trashedIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                c.getColumnIndex(MediaStore.Audio.Media.IS_TRASHED)
+            } else {
+                -1
+            }
+            val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
+            while (c.moveToNext()) {
+                if (idIdx >= 0 && !c.isNull(idIdx) && c.getLong(idIdx) != expectedId) {
+                    continue
+                }
+                if (pendingIdx >= 0 && !c.isNull(pendingIdx) && c.getInt(pendingIdx) == 1) {
+                    return@use null
+                }
+                if (trashedIdx >= 0 && !c.isNull(trashedIdx) && c.getInt(trashedIdx) == 1) {
+                    return@use null
+                }
+                if (relIdx >= 0 && !c.isNull(relIdx)) {
+                    val rel = c.getString(relIdx).orEmpty()
+                    if (rel.contains(RECOVERED_FOLDER_NAME, ignoreCase = true)) {
+                        continue
+                    }
+                }
+                val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else -1L
+                if (sizeIdx >= 0 && !c.isNull(sizeIdx) && size <= 0L) {
+                    return@use null
+                }
+                return@use ActiveOriginalRow(reportedSizeBytes = size)
+            }
+            null
+        }
+    }.getOrNull()
+
+    private fun isUriFullyReadableAndNonZero(
+        uri: Uri,
+        expectedSizeBytes: Long,
+    ): Boolean = runCatching {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            var total = 0L
+            var hasNonZero = false
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                total += read
+                if (!hasNonZero) {
+                    for (i in 0 until read) {
+                        if (buffer[i] != 0.toByte()) {
+                            hasNonZero = true
+                            break
+                        }
+                    }
+                }
+            }
+            if (total <= 0L || !hasNonZero) return@use false
+            if (expectedSizeBytes > 0L && total != expectedSizeBytes) return@use false
+            true
+        } ?: false
+    }.onFailure { t ->
+        AppErrorLog.warn(TAG, "Original track readability check failed for $uri", t)
+    }.getOrDefault(false)
+
     private fun canOpenNonEmptyUri(uri: Uri): Boolean = runCatching {
         contentResolver.openInputStream(uri)?.use { input ->
             val buf = ByteArray(16)
@@ -972,6 +1137,7 @@ class AudioRecoveryManager @Inject constructor(
 
         private val TRASHED_PREFIX_REGEX = Regex("^\\.trashed-\\d+-(.+)$")
         private val PENDING_PREFIX_REGEX = Regex("^\\.pending-\\d+-(.+)$")
+        private val BACKUP_TRACK_ID_REGEX = Regex("^bak_(\\d+)_.+$")
 
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma", "amr", "3gp", "mka", "oga", "m4b",
