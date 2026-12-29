@@ -1,14 +1,17 @@
 package com.vplayer.feature.library
 
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
-import android.os.Bundle
 import androidx.activity.result.IntentSenderRequest
 import com.vplayer.core.data.local.mediastore.AudioFileTitleUpdater
 import com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
@@ -43,6 +46,34 @@ data class SafDeleteCapability(
     val supportsTrash: Boolean = false,
     val supportsDelete: Boolean = true,
 )
+
+data class ResolvedMediaStoreDeleteTarget(
+    val track: MediaTrack,
+    val realVolumeUri: Uri,
+    val volumeName: String?,
+)
+
+sealed interface MediaStoreDeletePreparation {
+    /**
+     * - [missingTracks]: confirmed absent from MediaStore (including pending & trashed rows) and safe to remove from Recently Deleted without a delete request.
+     * - [skippedTracks]: bad/unrequestable URIs skipped after failing single-item `createDeleteRequest` (kept untouched because their file may still exist).
+     * - [batchRequest]/[batchTracks]: ready single-dialog request for all valid existing targets (when non-null).
+     * - [fallbackSingleRequests]: if the filtered multi-URI batch still throws (e.g., cross-volume restriction), sequential single-item requests to launch one by one.
+     */
+    data class Ready(
+        val missingTracks: List<MediaTrack>,
+        val skippedTracks: List<MediaTrack>,
+        val batchTracks: List<MediaTrack>,
+        val batchRequest: IntentSenderRequest?,
+        val fallbackSingleRequests: List<Pair<MediaTrack, IntentSenderRequest>>,
+    ) : MediaStoreDeletePreparation
+}
+
+sealed interface SingleUriDeletePreparation {
+    data object AlreadyMissing : SingleUriDeletePreparation
+    data class Ready(val uri: Uri, val request: IntentSenderRequest) : SingleUriDeletePreparation
+    data class Failed(val uri: Uri, val error: Throwable?) : SingleUriDeletePreparation
+}
 
 /**
  * Platform helpers for track context menu actions: share, Trash/Restore/Permanent Delete
@@ -269,6 +300,531 @@ object LibraryMediaActions {
             }
             deleted && !existsAfter
         }
+
+    /**
+     * Pre-flights MediaStore audio items on [Dispatchers.IO] before calling [MediaStore.createDeleteRequest]:
+     * 1. Queries MediaStore for each ID with [MediaStore.QUERY_ARG_MATCH_TRASHED] = [MediaStore.MATCH_INCLUDE]
+     *    and [MediaStore.QUERY_ARG_MATCH_PENDING] = [MediaStore.MATCH_INCLUDE].
+     * 2. Separates confirmed-missing entries (queries succeeded with 0 matching rows) so the UI can remove
+     *    them from Recently Deleted without a delete request, while never marking errored queries as missing.
+     * 3. Builds real-volume URIs (`content://media/<VOLUME_NAME>/.../<id>`) for all existing rows.
+     * 4. Calls batch `MediaStore.createDeleteRequest`; if the batch throws (e.g., `IllegalArgumentException`),
+     *    retries each item one by one, skipping and logging any bad URI so the rest of the batch still proceeds.
+     */
+    suspend fun prepareMediaStoreDeleteRequests(
+        context: Context,
+        tracks: List<MediaTrack>,
+        deleteRequestFactory: ((ContentResolver, List<Uri>) -> IntentSenderRequest)? = null,
+    ): MediaStoreDeletePreparation.Ready = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            AppErrorLog.info(
+                tag = TAG,
+                message = "prepareMediaStoreDeleteRequests skipped: sdk=${Build.VERSION.SDK_INT} count=${tracks.size}",
+            )
+            return@withContext MediaStoreDeletePreparation.Ready(
+                missingTracks = emptyList(),
+                skippedTracks = emptyList(),
+                batchTracks = emptyList(),
+                batchRequest = null,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val missingTracks = ArrayList<MediaTrack>()
+        val existingTargets = ArrayList<ResolvedMediaStoreDeleteTarget>()
+        val preflightSkipped = ArrayList<MediaTrack>()
+
+        for (track in tracks) {
+            when (val lookup = lookupExistingMediaStoreRow(context, track.contentUri, fallbackId = track.id)) {
+                is MediaStoreLookupResult.Found -> {
+                    existingTargets.add(
+                        ResolvedMediaStoreDeleteTarget(
+                            track = track,
+                            realVolumeUri = lookup.realVolumeUri,
+                            volumeName = lookup.volumeName,
+                        ),
+                    )
+                }
+                is MediaStoreLookupResult.Missing -> {
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Pre-flight MediaStore check MISSING -> will remove from Recently Deleted without delete request: " +
+                            "id=${track.id} mediaId=${lookup.mediaId} rawUri='${track.contentUri}'",
+                    )
+                    missingTracks.add(track)
+                }
+                is MediaStoreLookupResult.Uncertain -> {
+                    if (lookup.fallbackUri != null) {
+                        AppErrorLog.warn(
+                            tag = TAG,
+                            message = "Pre-flight MediaStore check uncertain for id=${track.id} rawUri='${track.contentUri}'; " +
+                                "keeping item for delete request (will NOT auto-clear)",
+                            throwable = lookup.error,
+                        )
+                        existingTargets.add(
+                            ResolvedMediaStoreDeleteTarget(
+                                track = track,
+                                realVolumeUri = lookup.fallbackUri,
+                                volumeName = null,
+                            ),
+                        )
+                    } else {
+                        AppErrorLog.warn(
+                            tag = TAG,
+                            message = "Pre-flight MediaStore check invalid URI for id=${track.id} rawUri='${track.contentUri}'; skipping cleanly",
+                            throwable = lookup.error,
+                        )
+                        preflightSkipped.add(track)
+                    }
+                }
+            }
+        }
+
+        if (existingTargets.isEmpty()) {
+            return@withContext MediaStoreDeletePreparation.Ready(
+                missingTracks = missingTracks,
+                skippedTracks = preflightSkipped,
+                batchTracks = emptyList(),
+                batchRequest = null,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        // First attempt batch createDeleteRequest using all existing real-volume URIs.
+        val batchUris = existingTargets.map { it.realVolumeUri }
+        AppErrorLog.info(
+            tag = TAG,
+            message = "prepareMediaStoreDeleteRequests batch attempt sdk=${Build.VERSION.SDK_INT} " +
+                "existing=${existingTargets.size} missing=${missingTracks.size} uris=$batchUris",
+        )
+        val batchResult = tryCreateDeleteRequest(context, batchUris, deleteRequestFactory)
+        if (batchResult.isSuccess) {
+            AppErrorLog.info(
+                tag = TAG,
+                message = "prepareMediaStoreDeleteRequests batch succeeded count=${existingTargets.size}",
+            )
+            return@withContext MediaStoreDeletePreparation.Ready(
+                missingTracks = missingTracks,
+                skippedTracks = preflightSkipped,
+                batchTracks = existingTargets.map { it.track },
+                batchRequest = batchResult.getOrThrow(),
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val batchError = batchResult.exceptionOrNull()
+        AppErrorLog.warn(
+            tag = TAG,
+            message = "Batch createDeleteRequest FAILED (${batchError?.javaClass?.simpleName}: ${batchError?.message}); " +
+                "retrying ${existingTargets.size} URIs one by one",
+            throwable = batchError,
+        )
+
+        // Retry one by one to isolate bad URIs and skip+log only those that throw.
+        val validItems = ArrayList<Pair<ResolvedMediaStoreDeleteTarget, IntentSenderRequest>>(existingTargets.size)
+        val skippedTracks = ArrayList<MediaTrack>(preflightSkipped)
+
+        for (target in existingTargets) {
+            val singleAttempt = tryCreateSingleDeleteRequestForTarget(
+                context = context,
+                rawUriString = target.track.contentUri,
+                realVolumeUri = target.realVolumeUri,
+                deleteRequestFactory = deleteRequestFactory,
+            )
+            if (singleAttempt.isSuccess) {
+                val (acceptedUri, request) = singleAttempt.getOrThrow()
+                validItems.add(target.copy(realVolumeUri = acceptedUri) to request)
+            } else {
+                val err = singleAttempt.exceptionOrNull()
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "Skipping bad URI after one-by-one createDeleteRequest failure: " +
+                        "id=${target.track.id} title='${target.track.title}' rawUri='${target.track.contentUri}' " +
+                        "realVolumeUri=${target.realVolumeUri} volume=${target.volumeName} " +
+                        "error=${err?.javaClass?.simpleName}: ${err?.message}",
+                    throwable = err,
+                )
+                skippedTracks.add(target.track)
+            }
+        }
+
+        if (validItems.isEmpty()) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "One-by-one retry produced 0 valid delete requests (skipped=${skippedTracks.size})",
+            )
+            return@withContext MediaStoreDeletePreparation.Ready(
+                missingTracks = missingTracks,
+                skippedTracks = skippedTracks,
+                batchTracks = emptyList(),
+                batchRequest = null,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        if (validItems.size == 1) {
+            val (onlyTarget, onlyReq) = validItems.first()
+            return@withContext MediaStoreDeletePreparation.Ready(
+                missingTracks = missingTracks,
+                skippedTracks = skippedTracks,
+                batchTracks = listOf(onlyTarget.track),
+                batchRequest = onlyReq,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        // Try one filtered batch with only the valid URIs; if that still throws (e.g., mixed volumes),
+        // fall back to sequential one-by-one IntentSender launches.
+        val filteredUris = validItems.map { it.first.realVolumeUri }
+        val filteredBatchResult = tryCreateDeleteRequest(context, filteredUris, deleteRequestFactory)
+        if (filteredBatchResult.isSuccess) {
+            AppErrorLog.info(
+                tag = TAG,
+                message = "Filtered batch createDeleteRequest succeeded for valid=${validItems.size} " +
+                    "(skipped=${skippedTracks.size}, missing=${missingTracks.size})",
+            )
+            return@withContext MediaStoreDeletePreparation.Ready(
+                missingTracks = missingTracks,
+                skippedTracks = skippedTracks,
+                batchTracks = validItems.map { it.first.track },
+                batchRequest = filteredBatchResult.getOrThrow(),
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val filteredErr = filteredBatchResult.exceptionOrNull()
+        AppErrorLog.warn(
+            tag = TAG,
+            message = "Filtered batch createDeleteRequest still threw (${filteredErr?.javaClass?.simpleName}: ${filteredErr?.message}); " +
+                "using ${validItems.size} sequential single-item delete requests",
+            throwable = filteredErr,
+        )
+        MediaStoreDeletePreparation.Ready(
+            missingTracks = missingTracks,
+            skippedTracks = skippedTracks,
+            batchTracks = emptyList(),
+            batchRequest = null,
+            fallbackSingleRequests = validItems.map { (target, req) -> target.track to req },
+        )
+    }
+
+    /**
+     * Pre-flights a single MediaStore video URI with `MATCH_TRASHED` + `MATCH_PENDING` included
+     * and resolves its real-volume URI before calling `MediaStore.createDeleteRequest`.
+     */
+    suspend fun prepareMediaStoreVideoDeleteRequest(
+        context: Context,
+        contentUri: String,
+        deleteRequestFactory: ((ContentResolver, List<Uri>) -> IntentSenderRequest)? = null,
+    ): SingleUriDeletePreparation = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return@withContext SingleUriDeletePreparation.Failed(
+                uri = runCatching { Uri.parse(contentUri) }.getOrElse { Uri.EMPTY },
+                error = UnsupportedOperationException("Requires API 30+"),
+            )
+        }
+        when (val lookup = lookupExistingMediaStoreRow(context, contentUri, fallbackId = -1L)) {
+            is MediaStoreLookupResult.Missing -> {
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Video pre-flight MediaStore check MISSING mediaId=${lookup.mediaId} rawUri='$contentUri'",
+                )
+                SingleUriDeletePreparation.AlreadyMissing
+            }
+            is MediaStoreLookupResult.Found -> {
+                val res = tryCreateSingleDeleteRequestForTarget(
+                    context = context,
+                    rawUriString = contentUri,
+                    realVolumeUri = lookup.realVolumeUri,
+                    deleteRequestFactory = deleteRequestFactory,
+                )
+                if (res.isSuccess) {
+                    val (acceptedUri, req) = res.getOrThrow()
+                    SingleUriDeletePreparation.Ready(uri = acceptedUri, request = req)
+                } else {
+                    val err = res.exceptionOrNull()
+                    AppErrorLog.warn(
+                        tag = TAG,
+                        message = "Video createDeleteRequest FAILED realUri=${lookup.realVolumeUri}: ${err?.javaClass?.simpleName}: ${err?.message}",
+                        throwable = err,
+                    )
+                    SingleUriDeletePreparation.Failed(uri = lookup.realVolumeUri, error = err)
+                }
+            }
+            is MediaStoreLookupResult.Uncertain -> {
+                val fallbackUri = lookup.fallbackUri ?: Uri.EMPTY
+                if (fallbackUri == Uri.EMPTY) {
+                    SingleUriDeletePreparation.Failed(uri = fallbackUri, error = lookup.error)
+                } else {
+                    val res = tryCreateSingleDeleteRequestForTarget(
+                        context = context,
+                        rawUriString = contentUri,
+                        realVolumeUri = fallbackUri,
+                        deleteRequestFactory = deleteRequestFactory,
+                    )
+                    if (res.isSuccess) {
+                        val (acceptedUri, req) = res.getOrThrow()
+                        SingleUriDeletePreparation.Ready(uri = acceptedUri, request = req)
+                    } else {
+                        val err = res.exceptionOrNull()
+                        AppErrorLog.warn(
+                            tag = TAG,
+                            message = "Video createDeleteRequest FAILED uncertainUri=$fallbackUri: ${err?.javaClass?.simpleName}: ${err?.message}",
+                            throwable = err,
+                        )
+                        SingleUriDeletePreparation.Failed(uri = fallbackUri, error = err)
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed interface MediaStoreLookupResult {
+        data class Found(val mediaId: Long, val realVolumeUri: Uri, val volumeName: String?) : MediaStoreLookupResult
+        data class Missing(val mediaId: Long) : MediaStoreLookupResult
+        data class Uncertain(val fallbackUri: Uri?, val error: Throwable?) : MediaStoreLookupResult
+    }
+
+    private enum class MediaStoreFamily { AUDIO, VIDEO, FILES }
+
+    private fun detectMediaStoreFamily(uri: Uri): MediaStoreFamily {
+        val segments = uri.pathSegments
+        return when {
+            segments.size >= 2 && segments[1] == "video" -> MediaStoreFamily.VIDEO
+            segments.size >= 2 && segments[1] == "file" -> MediaStoreFamily.FILES
+            else -> MediaStoreFamily.AUDIO
+        }
+    }
+
+    private fun collectionUriForFamily(family: MediaStoreFamily, volumeName: String): Uri = when (family) {
+        MediaStoreFamily.VIDEO -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Video.Media.getContentUri(volumeName)
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        MediaStoreFamily.FILES -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Files.getContentUri(volumeName)
+        } else {
+            MediaStore.Files.getContentUri("external")
+        }
+        MediaStoreFamily.AUDIO -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(volumeName)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+    }
+
+    private fun lookupExistingMediaStoreRow(
+        context: Context,
+        rawUriString: String,
+        fallbackId: Long,
+    ): MediaStoreLookupResult {
+        val rawUri = runCatching { Uri.parse(rawUriString) }.getOrNull()
+            ?: return MediaStoreLookupResult.Uncertain(null, IllegalArgumentException("Unparseable URI: $rawUriString"))
+        val mediaId = runCatching { ContentUris.parseId(rawUri) }.getOrNull()?.takeIf { it > 0L }
+            ?: fallbackId.takeIf { it > 0L }
+            ?: return MediaStoreLookupResult.Uncertain(rawUri, IllegalArgumentException("Missing MediaStore ID in $rawUri"))
+
+        val family = detectMediaStoreFamily(rawUri)
+        val externalCollection = collectionUriForFamily(family, MediaStore.VOLUME_EXTERNAL)
+        val projection = buildList {
+            add(MediaStore.MediaColumns._ID)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.VOLUME_NAME)
+            }
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            @Suppress("DEPRECATION")
+            add(MediaStore.MediaColumns.DATA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.MediaColumns.IS_TRASHED)
+                add(MediaStore.MediaColumns.IS_PENDING)
+            }
+        }.toTypedArray()
+
+        var anyQuerySucceeded = false
+        var lastError: Throwable? = null
+
+        fun inspectCursor(cursor: Cursor?, sourceLabel: String): MediaStoreLookupResult.Found? {
+            if (cursor == null) return null
+            anyQuerySucceeded = true
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                val volIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                } else {
+                    -1
+                }
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val trashedIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                } else {
+                    -1
+                }
+                val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    c.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else {
+                    -1
+                }
+                while (c.moveToNext()) {
+                    if (idIdx >= 0 && !c.isNull(idIdx)) {
+                        val rowId = c.getLong(idIdx)
+                        if (rowId > 0L && rowId != mediaId) continue
+                    }
+                    val reportedVolume = if (volIdx >= 0 && !c.isNull(volIdx)) {
+                        c.getString(volIdx)?.trim()?.takeIf { it.isNotEmpty() && it != MediaStore.VOLUME_EXTERNAL && it != "external" }
+                    } else {
+                        null
+                    }
+                    val rawVolumeSeg = rawUri.pathSegments.firstOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() && it != MediaStore.VOLUME_EXTERNAL && it != "external" }
+                    val realVolume = reportedVolume ?: rawVolumeSeg ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
+                    val realUri = ContentUris.withAppendedId(collectionUriForFamily(family, realVolume), mediaId)
+                    val displayName = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx).orEmpty() else ""
+                    val trashed = if (trashedIdx >= 0 && !c.isNull(trashedIdx)) c.getInt(trashedIdx) else -1
+                    val pending = if (pendingIdx >= 0 && !c.isNull(pendingIdx)) c.getInt(pendingIdx) else -1
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Pre-flight MediaStore check ($sourceLabel) FOUND id=$mediaId volume='$realVolume' " +
+                            "realUri=$realUri trashed=$trashed pending=$pending name='$displayName'",
+                    )
+                    return MediaStoreLookupResult.Found(
+                        mediaId = mediaId,
+                        realVolumeUri = realUri,
+                        volumeName = realVolume,
+                    )
+                }
+            }
+            return null
+        }
+
+        // 1. Query generic external collection (covers primary + SD volumes) with TRASHED & PENDING included.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val collectionArgs = Bundle().apply {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns._ID} = ?")
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(mediaId.toString()))
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            }
+            try {
+                inspectCursor(
+                    context.contentResolver.query(externalCollection, projection, collectionArgs, null),
+                    "external_collection",
+                )?.let { return it }
+            } catch (t: Throwable) {
+                lastError = t
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "Pre-flight collection query failed id=$mediaId collection=$externalCollection",
+                    throwable = t,
+                )
+            }
+
+            // 2. Query item URIs directly (primary + raw if distinct) with TRASHED & PENDING included.
+            val itemArgs = Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            }
+            val canonicalItemUri = if (family == MediaStoreFamily.AUDIO) {
+                AudioWriteRequestHelper.toCanonicalAudioUri(rawUri)
+            } else {
+                ContentUris.withAppendedId(collectionUriForFamily(family, MediaStore.VOLUME_EXTERNAL_PRIMARY), mediaId)
+            }
+            val candidateItemUris = listOf(canonicalItemUri, rawUri).distinct()
+            for (itemUri in candidateItemUris) {
+                try {
+                    inspectCursor(
+                        context.contentResolver.query(itemUri, projection, itemArgs, null),
+                        "item_uri",
+                    )?.let { return it }
+                } catch (t: Throwable) {
+                    lastError = t
+                    AppErrorLog.warn(
+                        tag = TAG,
+                        message = "Pre-flight item query failed id=$mediaId uri=$itemUri",
+                        throwable = t,
+                    )
+                }
+            }
+        } else {
+            try {
+                inspectCursor(
+                    context.contentResolver.query(rawUri, projection, null, null, null),
+                    "legacy_item",
+                )?.let { return it }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+
+        return if (anyQuerySucceeded) {
+            MediaStoreLookupResult.Missing(mediaId = mediaId)
+        } else {
+            MediaStoreLookupResult.Uncertain(
+                fallbackUri = if (family == MediaStoreFamily.AUDIO) {
+                    AudioWriteRequestHelper.toCanonicalAudioUri(rawUri)
+                } else {
+                    rawUri
+                },
+                error = lastError,
+            )
+        }
+    }
+
+    private fun tryCreateDeleteRequest(
+        context: Context,
+        uris: List<Uri>,
+        deleteRequestFactory: ((ContentResolver, List<Uri>) -> IntentSenderRequest)? = null,
+    ): Result<IntentSenderRequest> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return Result.failure(UnsupportedOperationException("createDeleteRequest requires API 30+"))
+        }
+        return try {
+            val request = if (deleteRequestFactory != null) {
+                deleteRequestFactory(context.contentResolver, uris)
+            } else {
+                val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                IntentSenderRequest.Builder(pi.intentSender).build()
+            }
+            Result.success(request)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun tryCreateSingleDeleteRequestForTarget(
+        context: Context,
+        rawUriString: String,
+        realVolumeUri: Uri,
+        deleteRequestFactory: ((ContentResolver, List<Uri>) -> IntentSenderRequest)? = null,
+    ): Result<Pair<Uri, IntentSenderRequest>> {
+        val rawUri = runCatching { Uri.parse(rawUriString) }.getOrNull()
+        val canonicalAudio = if (rawUri != null && detectMediaStoreFamily(rawUri) == MediaStoreFamily.AUDIO) {
+            AudioWriteRequestHelper.toCanonicalAudioUri(rawUri)
+        } else {
+            null
+        }
+        val candidates = listOfNotNull(realVolumeUri, canonicalAudio, rawUri).distinct()
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            val attempt = tryCreateDeleteRequest(context, listOf(candidate), deleteRequestFactory)
+            if (attempt.isSuccess) {
+                AppErrorLog.info(TAG, "Single createDeleteRequest succeeded for uri=$candidate")
+                return Result.success(candidate to attempt.getOrThrow())
+            }
+            val err = attempt.exceptionOrNull()
+            lastError = err
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "Single createDeleteRequest failed for candidateUri=$candidate: ${err?.javaClass?.simpleName}: ${err?.message}",
+                throwable = err,
+            )
+            if (err !is IllegalArgumentException) {
+                break
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("createDeleteRequest failed"))
+    }
 
     /**
      * Builds a system permanent delete confirmation request using MediaStore.createDeleteRequest on Android 11+ (API 30+).

@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,6 +113,8 @@ fun RecentlyDeletedRoute(
     var pendingRestoreTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var pendingDeleteTrackIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var pendingDeleteTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var remainingSingleDeleteQueue by remember { mutableStateOf<List<Pair<MediaTrack, IntentSenderRequest>>>(emptyList()) }
+    var sequentialDeletedCount by remember { mutableIntStateOf(0) }
     var confirmPermanentTrack by remember { mutableStateOf<Pair<MediaTrack, TrashSupport>?>(null) }
     var pendingInAppConfirmTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
 
@@ -147,6 +150,7 @@ fun RecentlyDeletedRoute(
         }
     }
 
+    lateinit var launchNextQueuedDelete: () -> Unit
     val permanentDeleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -154,10 +158,11 @@ fun RecentlyDeletedRoute(
         val tracks = pendingDeleteTracks
         pendingDeleteTrackIds = emptyList()
         pendingDeleteTracks = emptyList()
+        val remaining = remainingSingleDeleteQueue
         AppErrorLog.info(
             tag = "RecentlyDeleted",
             message = "permanentDeleteLauncher result resultCode=${result.resultCode} (OK=${Activity.RESULT_OK}) " +
-                "ids=$ids uris=${tracks.map { it.contentUri }}",
+                "ids=$ids uris=${tracks.map { it.contentUri }} remainingQueue=${remaining.size}",
         )
         if (result.resultCode == Activity.RESULT_OK && ids.isNotEmpty()) {
             val resolvedTracks = if (tracks.isNotEmpty()) tracks else trashedTracks.filter { it.id in ids }
@@ -166,21 +171,82 @@ fun RecentlyDeletedRoute(
             } else {
                 viewModel.deleteTrackRecords(ids)
             }
+            if (remaining.isNotEmpty()) {
+                sequentialDeletedCount += ids.size
+                launchNextQueuedDelete()
+            } else {
+                val totalDeleted = sequentialDeletedCount + ids.size
+                sequentialDeletedCount = 0
+                scope.launch {
+                    val message = if (totalDeleted == 1) {
+                        context.getString(DsR.string.lib_msg_deleted_permanently)
+                    } else {
+                        context.getString(DsR.string.lib_msg_deleted_many_permanently, totalDeleted)
+                    }
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        } else {
+            // Stop any remaining sequential delete queue and NEVER clear un-deleted tracks.
+            val prevCount = sequentialDeletedCount
+            remainingSingleDeleteQueue = emptyList()
+            sequentialDeletedCount = 0
+            if (result.resultCode != Activity.RESULT_CANCELED) {
+                AppErrorLog.warn(
+                    tag = "RecentlyDeleted",
+                    message = "permanentDeleteLauncher failed with resultCode=${result.resultCode} ids=$ids",
+                )
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                }
+            } else if (prevCount > 0) {
+                scope.launch {
+                    val message = if (prevCount == 1) {
+                        context.getString(DsR.string.lib_msg_deleted_permanently)
+                    } else {
+                        context.getString(DsR.string.lib_msg_deleted_many_permanently, prevCount)
+                    }
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        }
+    }
+    launchNextQueuedDelete = {
+        var queue = remainingSingleDeleteQueue
+        var launched = false
+        var hadLaunchFailure = false
+        while (queue.isNotEmpty() && !launched) {
+            val (nextTrack, nextReq) = queue.first()
+            queue = queue.drop(1)
+            remainingSingleDeleteQueue = queue
+            pendingDeleteTrackIds = listOf(nextTrack.id)
+            pendingDeleteTracks = listOf(nextTrack)
+            runCatching {
+                permanentDeleteLauncher.launch(nextReq)
+            }.onSuccess {
+                launched = true
+            }.onFailure { t ->
+                hadLaunchFailure = true
+                AppErrorLog.warn(
+                    tag = "RecentlyDeleted",
+                    message = "Sequential permanentDeleteLauncher.launch failed for id=${nextTrack.id} uri='${nextTrack.contentUri}'",
+                    throwable = t,
+                )
+                pendingDeleteTrackIds = emptyList()
+                pendingDeleteTracks = emptyList()
+            }
+        }
+        if (!launched && (hadLaunchFailure || sequentialDeletedCount > 0)) {
+            val totalDone = sequentialDeletedCount
+            sequentialDeletedCount = 0
+            remainingSingleDeleteQueue = emptyList()
             scope.launch {
-                val message = if (ids.size == 1) {
-                    context.getString(DsR.string.lib_msg_deleted_permanently)
-                } else {
-                    context.getString(DsR.string.lib_msg_deleted_many_permanently, ids.size)
+                val message = when {
+                    totalDone == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                    totalDone > 1 -> context.getString(DsR.string.lib_msg_deleted_many_permanently, totalDone)
+                    else -> context.getString(DsR.string.trash_action_failed)
                 }
                 snackbarHostState.showSnackbar(message)
-            }
-        } else if (result.resultCode != Activity.RESULT_CANCELED) {
-            AppErrorLog.warn(
-                tag = "RecentlyDeleted",
-                message = "permanentDeleteLauncher failed with resultCode=${result.resultCode} ids=$ids",
-            )
-            scope.launch {
-                snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
             }
         }
     }
@@ -332,43 +398,11 @@ fun RecentlyDeletedRoute(
                         "uris=${tracksToConfirm.map { it.contentUri }}",
                 )
 
-                if (mediaStoreTracks.isNotEmpty()) {
-                    val request = if (mediaStoreTracks.size == 1) {
-                        LibraryMediaActions.createDeleteRequest(context, mediaStoreTracks.first())
-                    } else {
-                        LibraryMediaActions.createDeleteRequestForTracks(context, mediaStoreTracks)
-                    }
-                    if (request != null) {
-                        pendingDeleteTrackIds = mediaStoreTracks.map { it.id }
-                        pendingDeleteTracks = mediaStoreTracks
-                        runCatching {
-                            permanentDeleteLauncher.launch(request)
-                        }.onFailure { t ->
-                            pendingDeleteTrackIds = emptyList()
-                            pendingDeleteTracks = emptyList()
-                            AppErrorLog.warn(
-                                tag = "RecentlyDeleted",
-                                message = "permanentDeleteLauncher.launch failed for ids=${mediaStoreTracks.map { it.id }}",
-                                throwable = t,
-                            )
-                            scope.launch {
-                                snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
-                            }
-                        }
-                    } else {
-                        AppErrorLog.warn(
-                            tag = "RecentlyDeleted",
-                            message = "createDeleteRequest returned null for uris=${mediaStoreTracks.map { it.contentUri }}",
-                        )
-                        scope.launch {
-                            snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
-                        }
-                    }
-                }
+                scope.launch {
+                    var immediateRemovedCount = 0
 
-                if (otherTracks.isNotEmpty()) {
-                    scope.launch {
-                        val deletedIds = mutableListOf<Long>()
+                    if (otherTracks.isNotEmpty()) {
+                        val deletedOtherIds = mutableListOf<Long>()
                         otherTracks.forEach { track ->
                             val isBackup = LibraryMediaActions.isAppBackupTrack(context, track)
                             val support = LibraryMediaActions.checkTrashSupport(track)
@@ -380,7 +414,9 @@ fun RecentlyDeletedRoute(
                             val deleted = when {
                                 isBackup -> {
                                     val fileDeleted = LibraryMediaActions.deleteAppBackupFile(context, track)
-                                    viewModel.onAppBackupDeleted(track)
+                                    if (fileDeleted) {
+                                        viewModel.onAppBackupDeleted(track)
+                                    }
                                     fileDeleted
                                 }
                                 support == TrashSupport.UNSUPPORTED_SAF -> {
@@ -390,22 +426,76 @@ fun RecentlyDeletedRoute(
                                     LibraryMediaActions.deleteTrackLegacy(context, track)
                                 }
                             }
-                            if (deleted) deletedIds.add(track.id)
+                            if (deleted) {
+                                deletedOtherIds.add(track.id)
+                            }
                         }
                         val nonBackupDeletedIds = otherTracks
-                            .filter { !LibraryMediaActions.isAppBackupTrack(context, it) && it.id in deletedIds }
+                            .filter { !LibraryMediaActions.isAppBackupTrack(context, it) && it.id in deletedOtherIds }
                             .map { it.id }
                         if (nonBackupDeletedIds.isNotEmpty()) {
                             viewModel.deleteTrackRecords(nonBackupDeletedIds)
                         }
-                        if (mediaStoreTracks.isEmpty()) {
-                            val message = when {
-                                deletedIds.isEmpty() -> context.getString(DsR.string.lib_msg_delete_failed)
-                                deletedIds.size == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
-                                else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, deletedIds.size)
-                            }
-                            snackbarHostState.showSnackbar(message)
+                        immediateRemovedCount += deletedOtherIds.size
+                    }
+
+                    if (mediaStoreTracks.isNotEmpty()) {
+                        val prep = LibraryMediaActions.prepareMediaStoreDeleteRequests(
+                            context = context,
+                            tracks = mediaStoreTracks,
+                        )
+                        if (prep.missingTracks.isNotEmpty()) {
+                            AppErrorLog.info(
+                                tag = "RecentlyDeleted",
+                                message = "Removing ${prep.missingTracks.size} already-missing MediaStore rows from Recently Deleted without delete request: " +
+                                    "ids=${prep.missingTracks.map { it.id }}",
+                            )
+                            viewModel.onPermanentDeleteCompleted(prep.missingTracks)
+                            immediateRemovedCount += prep.missingTracks.size
                         }
+
+                        when {
+                            prep.batchRequest != null -> {
+                                remainingSingleDeleteQueue = emptyList()
+                                sequentialDeletedCount = immediateRemovedCount
+                                pendingDeleteTrackIds = prep.batchTracks.map { it.id }
+                                pendingDeleteTracks = prep.batchTracks
+                                runCatching {
+                                    permanentDeleteLauncher.launch(prep.batchRequest)
+                                }.onFailure { t ->
+                                    pendingDeleteTrackIds = emptyList()
+                                    pendingDeleteTracks = emptyList()
+                                    sequentialDeletedCount = 0
+                                    AppErrorLog.warn(
+                                        tag = "RecentlyDeleted",
+                                        message = "permanentDeleteLauncher.launch failed for ids=${prep.batchTracks.map { it.id }}",
+                                        throwable = t,
+                                    )
+                                    snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                                }
+                            }
+                            prep.fallbackSingleRequests.isNotEmpty() -> {
+                                remainingSingleDeleteQueue = prep.fallbackSingleRequests
+                                sequentialDeletedCount = immediateRemovedCount
+                                launchNextQueuedDelete()
+                            }
+                            else -> {
+                                val message = when {
+                                    prep.skippedTracks.isNotEmpty() -> context.getString(DsR.string.trash_action_failed)
+                                    immediateRemovedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                                    immediateRemovedCount > 1 -> context.getString(DsR.string.lib_msg_deleted_many_permanently, immediateRemovedCount)
+                                    else -> context.getString(DsR.string.trash_action_failed)
+                                }
+                                snackbarHostState.showSnackbar(message)
+                            }
+                        }
+                    } else {
+                        val message = when {
+                            immediateRemovedCount == 0 -> context.getString(DsR.string.lib_msg_delete_failed)
+                            immediateRemovedCount == 1 -> context.getString(DsR.string.lib_msg_deleted_permanently)
+                            else -> context.getString(DsR.string.lib_msg_deleted_many_permanently, immediateRemovedCount)
+                        }
+                        snackbarHostState.showSnackbar(message)
                     }
                 }
             },
@@ -420,41 +510,44 @@ fun RecentlyDeletedRoute(
             dialogTestTag = "trash_video_permanent_confirm_dialog",
             onConfirm = {
                 confirmPermanentVideo = null
-                val rawUri = runCatching { Uri.parse(targetVideo.video.contentUri) }.getOrNull()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && rawUri != null) {
-                    val uri = AudioWriteRequestHelper.toCanonicalAudioUri(rawUri)
-                    AppErrorLog.info(
-                        tag = "RecentlyDeleted",
-                        message = "confirmPermanentVideo key='${targetVideo.video.stableKey}' rawUri=$rawUri canonicalUri=$uri",
-                    )
-                    val sender = try {
-                        MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
-                    } catch (t: Throwable) {
-                        AppErrorLog.warn(
-                            tag = "RecentlyDeleted",
-                            message = "createDeleteRequest FAILED for video uri=$uri: ${t.javaClass.simpleName}: ${t.message}",
-                            throwable = t,
-                        )
-                        null
-                    }
-                    if (sender != null) {
-                        pendingDeleteVideoKeys = listOf(targetVideo.video.stableKey)
-                        runCatching {
-                            permanentDeleteVideoLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                        }.onFailure { t ->
-                            pendingDeleteVideoKeys = emptyList()
-                            AppErrorLog.warn(
-                                tag = "RecentlyDeleted",
-                                message = "permanentDeleteVideoLauncher.launch FAILED for video uri=$uri",
-                                throwable = t,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    scope.launch {
+                        when (
+                            val prep = LibraryMediaActions.prepareMediaStoreVideoDeleteRequest(
+                                context = context,
+                                contentUri = targetVideo.video.contentUri,
                             )
-                            scope.launch {
+                        ) {
+                            SingleUriDeletePreparation.AlreadyMissing -> {
+                                AppErrorLog.info(
+                                    tag = "RecentlyDeleted",
+                                    message = "Video already missing from MediaStore; clearing from Recently Deleted key='${targetVideo.video.stableKey}'",
+                                )
+                                videoStore.removeTrashedVideosByKeys(listOf(targetVideo.video.stableKey))
+                                snackbarHostState.showSnackbar(context.getString(DsR.string.video_deleted_forever_done))
+                            }
+                            is SingleUriDeletePreparation.Ready -> {
+                                pendingDeleteVideoKeys = listOf(targetVideo.video.stableKey)
+                                runCatching {
+                                    permanentDeleteVideoLauncher.launch(prep.request)
+                                }.onFailure { t ->
+                                    pendingDeleteVideoKeys = emptyList()
+                                    AppErrorLog.warn(
+                                        tag = "RecentlyDeleted",
+                                        message = "permanentDeleteVideoLauncher.launch FAILED for video uri=${prep.uri}",
+                                        throwable = t,
+                                    )
+                                    snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
+                                }
+                            }
+                            is SingleUriDeletePreparation.Failed -> {
+                                AppErrorLog.warn(
+                                    tag = "RecentlyDeleted",
+                                    message = "Video delete request preparation failed for key='${targetVideo.video.stableKey}' uri=${prep.uri}; keeping entry",
+                                    throwable = prep.error,
+                                )
                                 snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
                             }
-                        }
-                    } else {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(context.getString(DsR.string.trash_action_failed))
                         }
                     }
                 } else {
@@ -486,7 +579,9 @@ fun RecentlyDeletedRoute(
                     val deleted = when {
                         isBackup -> {
                             val fileDeleted = LibraryMediaActions.deleteAppBackupFile(context, track)
-                            viewModel.onAppBackupDeleted(track)
+                            if (fileDeleted) {
+                                viewModel.onAppBackupDeleted(track)
+                            }
                             fileDeleted
                         }
                         support == TrashSupport.UNSUPPORTED_SAF -> {

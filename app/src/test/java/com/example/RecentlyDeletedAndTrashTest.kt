@@ -2,9 +2,11 @@ package com.example
 
 import android.Manifest
 import android.app.Application
+import android.app.PendingIntent
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -13,6 +15,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -30,6 +33,7 @@ import com.vplayer.core.data.local.db.VPlayerDatabase
 import com.vplayer.core.data.local.db.toDomain
 import com.vplayer.core.data.local.mediastore.AudioScanner
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.LibrarySyncResult
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
@@ -42,6 +46,7 @@ import com.vplayer.feature.library.LibraryMediaActions
 import com.vplayer.feature.library.PermanentDeleteWarningDialog
 import com.vplayer.feature.library.RecentlyDeletedScreen
 import com.vplayer.feature.library.SettingsScreen
+import com.vplayer.feature.library.SingleUriDeletePreparation
 import com.vplayer.feature.library.TrashSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -601,6 +606,283 @@ class RecentlyDeletedAndTrashTest {
         )
     }
 
+    @Test
+    fun `prepareMediaStoreDeleteRequests preflights trashed and pending rows on real volume and removes missing`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            val provider = FakeMediaStoreTrashProvider(
+                rows = mutableListOf(
+                    FakeMediaRow(
+                        id = 1001L,
+                        displayName = ".trashed-song.mp3",
+                        title = "Trashed Primary",
+                        artist = "A",
+                        album = "B",
+                        relativePath = "Music/",
+                        durationMs = 120_000L,
+                        sizeBytes = 2_000_000L,
+                        isTrashed = true,
+                        dateExpiresSec = 2_000_000_000L,
+                        volumeName = MediaStore.VOLUME_EXTERNAL_PRIMARY,
+                        isPending = false,
+                    ),
+                    FakeMediaRow(
+                        id = 1002L,
+                        displayName = ".pending-song.mp3",
+                        title = "Pending SD Card",
+                        artist = "A",
+                        album = "B",
+                        relativePath = "Music/",
+                        durationMs = 120_000L,
+                        sizeBytes = 2_000_000L,
+                        isTrashed = false,
+                        dateExpiresSec = 0L,
+                        volumeName = "1234-5678",
+                        isPending = true,
+                    ),
+                ),
+            )
+            registerFakeMediaProvider(provider)
+
+            val trashedTrack = sampleTrack(1001L, "content://media/external/audio/media/1001", MediaTrackSource.MEDIASTORE, isTrashed = true)
+            val pendingTrack = sampleTrack(1002L, "content://media/external/audio/media/1002", MediaTrackSource.MEDIASTORE, isTrashed = true)
+            val missingTrack = sampleTrack(9999L, "content://media/external_primary/audio/media/9999", MediaTrackSource.MEDIASTORE, isTrashed = true)
+
+            val requestedBatches = mutableListOf<List<Uri>>()
+            val prep = LibraryMediaActions.prepareMediaStoreDeleteRequests(
+                context = app,
+                tracks = listOf(trashedTrack, pendingTrack, missingTrack),
+                deleteRequestFactory = { _, uris ->
+                    requestedBatches.add(uris)
+                    dummyIntentSenderRequest(app, requestedBatches.size)
+                },
+            )
+
+            // Verify pre-flight queries included both trashed and pending rows.
+            assertTrue(
+                provider.recordedQueryArgs.any { bundle ->
+                    bundle != null &&
+                        bundle.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED) == MediaStore.MATCH_INCLUDE &&
+                        bundle.getInt(MediaStore.QUERY_ARG_MATCH_PENDING) == MediaStore.MATCH_INCLUDE
+                },
+            )
+            // Missing ID is separated without being sent to createDeleteRequest.
+            assertEquals(listOf(9999L), prep.missingTracks.map { it.id })
+            assertTrue(prep.skippedTracks.isEmpty())
+            assertEquals(listOf(1001L, 1002L), prep.batchTracks.map { it.id })
+            assertTrue(prep.batchRequest != null)
+            assertEquals(
+                listOf(
+                    listOf(
+                        Uri.parse("content://media/external_primary/audio/media/1001"),
+                        Uri.parse("content://media/1234-5678/audio/media/1002"),
+                    ),
+                ),
+                requestedBatches,
+            )
+        }
+
+    @Test
+    fun `prepareMediaStoreDeleteRequests isolates bad uri 1000132923 in batch of 25 without clearing it`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            val badId = 1000132923L
+            val allIds = (1000132901L..1000132925L).toList()
+            val rows = allIds.map { id ->
+                FakeMediaRow(
+                    id = id,
+                    displayName = "song_$id.mp3",
+                    title = "Song $id",
+                    artist = "A",
+                    album = "B",
+                    relativePath = "Music/",
+                    durationMs = 150_000L,
+                    sizeBytes = 3_000_000L,
+                    isTrashed = true,
+                    dateExpiresSec = 2_000_000_000L,
+                    volumeName = MediaStore.VOLUME_EXTERNAL_PRIMARY,
+                )
+            }.toMutableList()
+            registerFakeMediaProvider(FakeMediaStoreTrashProvider(rows))
+
+            val tracks = allIds.map { id ->
+                sampleTrack(
+                    id = id,
+                    contentUri = "content://media/external/audio/media/$id",
+                    source = MediaTrackSource.MEDIASTORE,
+                    isTrashed = true,
+                )
+            }
+
+            var seq = 0
+            val prep = LibraryMediaActions.prepareMediaStoreDeleteRequests(
+                context = app,
+                tracks = tracks,
+                deleteRequestFactory = { _, uris ->
+                    if (uris.any { it.lastPathSegment == badId.toString() }) {
+                        throw IllegalArgumentException("Invalid Uri")
+                    }
+                    dummyIntentSenderRequest(app, ++seq)
+                },
+            )
+
+            // Batch initially threw -> retried 1-by-1 -> skipped only 1000132923 -> rebuilt valid batch of 24.
+            assertTrue(prep.missingTracks.isEmpty())
+            assertEquals(listOf(badId), prep.skippedTracks.map { it.id })
+            assertEquals(24, prep.batchTracks.size)
+            assertFalse(prep.batchTracks.any { it.id == badId })
+            assertTrue(prep.batchRequest != null)
+            assertTrue(prep.fallbackSingleRequests.isEmpty())
+        }
+
+    @Test
+    fun `prepareMediaStoreDeleteRequests falls back to sequential requests if filtered batch throws and never marks query error missing`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            val provider = FakeMediaStoreTrashProvider(
+                rows = mutableListOf(
+                    FakeMediaRow(
+                        id = 701L,
+                        displayName = "song_701.mp3",
+                        title = "Song 701",
+                        artist = "A",
+                        album = "B",
+                        relativePath = "Music/",
+                        durationMs = 150_000L,
+                        sizeBytes = 3_000_000L,
+                        isTrashed = true,
+                        dateExpiresSec = 2_000_000_000L,
+                        volumeName = MediaStore.VOLUME_EXTERNAL_PRIMARY,
+                    ),
+                    FakeMediaRow(
+                        id = 702L,
+                        displayName = "song_702.mp3",
+                        title = "Song 702",
+                        artist = "A",
+                        album = "B",
+                        relativePath = "Music/",
+                        durationMs = 150_000L,
+                        sizeBytes = 3_000_000L,
+                        isTrashed = true,
+                        dateExpiresSec = 2_000_000_000L,
+                        volumeName = "9999-0001",
+                    ),
+                ),
+            )
+            registerFakeMediaProvider(provider)
+
+            val track1 = sampleTrack(701L, "content://media/external/audio/media/701", MediaTrackSource.MEDIASTORE, isTrashed = true)
+            val track2 = sampleTrack(702L, "content://media/external/audio/media/702", MediaTrackSource.MEDIASTORE, isTrashed = true)
+
+            var seq = 0
+            val prep = LibraryMediaActions.prepareMediaStoreDeleteRequests(
+                context = app,
+                tracks = listOf(track1, track2),
+                deleteRequestFactory = { _, uris ->
+                    if (uris.size > 1) {
+                        throw IllegalArgumentException("Cross-volume batch rejected")
+                    }
+                    dummyIntentSenderRequest(app, ++seq)
+                },
+            )
+
+            assertTrue(prep.missingTracks.isEmpty())
+            assertTrue(prep.skippedTracks.isEmpty())
+            assertNull(prep.batchRequest)
+            assertEquals(listOf(701L, 702L), prep.fallbackSingleRequests.map { it.first.id })
+
+            // When all MediaStore queries throw, item must NOT be marked missing (would risk clearing existing file).
+            provider.throwOnQuery = RuntimeException("MediaProvider IPC error")
+            val uncertainPrep = LibraryMediaActions.prepareMediaStoreDeleteRequests(
+                context = app,
+                tracks = listOf(track1),
+                deleteRequestFactory = { _, _ -> dummyIntentSenderRequest(app, ++seq) },
+            )
+            assertTrue(uncertainPrep.missingTracks.isEmpty())
+            assertEquals(listOf(701L), uncertainPrep.batchTracks.map { it.id })
+        }
+
+    @Test
+    fun `prepareMediaStoreVideoDeleteRequest handles missing real-volume and invalid uri cleanly`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            val provider = FakeMediaStoreTrashProvider(
+                rows = mutableListOf(
+                    FakeMediaRow(
+                        id = 8801L,
+                        displayName = ".trashed-clip.mp4",
+                        title = "Clip",
+                        artist = "",
+                        album = "",
+                        relativePath = "Movies/",
+                        durationMs = 10_000L,
+                        sizeBytes = 5_000_000L,
+                        isTrashed = true,
+                        dateExpiresSec = 2_000_000_000L,
+                        volumeName = "ABCD-EF01",
+                    ),
+                ),
+            )
+            registerFakeMediaProvider(provider)
+
+            val readyPrep = LibraryMediaActions.prepareMediaStoreVideoDeleteRequest(
+                context = app,
+                contentUri = "content://media/external/video/media/8801",
+                deleteRequestFactory = { _, _ -> dummyIntentSenderRequest(app, 1) },
+            )
+            assertTrue(readyPrep is SingleUriDeletePreparation.Ready)
+            assertEquals(
+                Uri.parse("content://media/ABCD-EF01/video/media/8801"),
+                (readyPrep as SingleUriDeletePreparation.Ready).uri,
+            )
+
+            val missingPrep = LibraryMediaActions.prepareMediaStoreVideoDeleteRequest(
+                context = app,
+                contentUri = "content://media/external/video/media/8899",
+                deleteRequestFactory = { _, _ -> dummyIntentSenderRequest(app, 2) },
+            )
+            assertTrue(missingPrep is SingleUriDeletePreparation.AlreadyMissing)
+
+            val failedPrep = LibraryMediaActions.prepareMediaStoreVideoDeleteRequest(
+                context = app,
+                contentUri = "content://media/external/video/media/8801",
+                deleteRequestFactory = { _, _ -> throw IllegalArgumentException("Invalid Uri") },
+            )
+            assertTrue(failedPrep is SingleUriDeletePreparation.Failed)
+        }
+
+    @Test
+    fun `deleteAppBackupFile refuses files outside filesDir and deletes files inside filesDir`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            val outsideFile = java.io.File(app.noBackupFilesDir, "outside_song.mp3").apply {
+                parentFile?.mkdirs()
+                writeText("keep")
+            }
+            val insideDir = java.io.File(app.filesDir, "vplayer_edit_backups").apply { mkdirs() }
+            val insideFile = java.io.File(insideDir, "backup_song.mp3").apply { writeText("backup") }
+
+            val outsideTrack = sampleTrack(1L, outsideFile.absolutePath, MediaTrackSource.SAF_HIDDEN, isTrashed = true)
+            val insideTrack = sampleTrack(2L, insideFile.absolutePath, MediaTrackSource.SAF_HIDDEN, isTrashed = true)
+
+            assertFalse(LibraryMediaActions.deleteAppBackupFile(app, outsideTrack))
+            assertTrue(outsideFile.exists())
+
+            assertTrue(LibraryMediaActions.deleteAppBackupFile(app, insideTrack))
+            assertFalse(insideFile.exists())
+            outsideFile.delete()
+        }
+
+    private fun dummyIntentSenderRequest(context: Context, requestCode: Int): IntentSenderRequest {
+        val pi = PendingIntent.getActivity(
+            context,
+            requestCode,
+            Intent("com.vplayer.TEST_DELETE_CONFIRM"),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return IntentSenderRequest.Builder(pi.intentSender).build()
+    }
+
     private fun registerFakeMediaProvider(provider: FakeMediaStoreTrashProvider) {
         val info = ProviderInfo().apply {
             authority = MediaStore.AUTHORITY
@@ -621,11 +903,16 @@ class RecentlyDeletedAndTrashTest {
         val sizeBytes: Long,
         val isTrashed: Boolean,
         val dateExpiresSec: Long,
+        val volumeName: String = MediaStore.VOLUME_EXTERNAL_PRIMARY,
+        val isPending: Boolean = false,
     )
 
     private class FakeMediaStoreTrashProvider(
         val rows: MutableList<FakeMediaRow>,
     ) : ContentProvider() {
+        val recordedQueryArgs = mutableListOf<Bundle?>()
+        var throwOnQuery: Throwable? = null
+
         override fun onCreate(): Boolean = true
 
         override fun query(
@@ -642,15 +929,28 @@ class RecentlyDeletedAndTrashTest {
             queryArgs: Bundle?,
             cancellationSignal: CancellationSignal?,
         ): Cursor {
+            throwOnQuery?.let { throw it }
+            recordedQueryArgs.add(queryArgs)
             val matchTrashed = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_EXCLUDE)
                 ?: MediaStore.MATCH_EXCLUDE
-            val filtered = when (matchTrashed) {
-                MediaStore.MATCH_ONLY -> rows.filter { it.isTrashed }
-                MediaStore.MATCH_INCLUDE -> rows
-                else -> rows.filter { !it.isTrashed }
+            val matchPending = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_EXCLUDE)
+                ?: MediaStore.MATCH_EXCLUDE
+            val filtered = rows.filter { row ->
+                val trashedOk = when (matchTrashed) {
+                    MediaStore.MATCH_ONLY -> row.isTrashed
+                    MediaStore.MATCH_INCLUDE -> true
+                    else -> !row.isTrashed
+                }
+                val pendingOk = when (matchPending) {
+                    MediaStore.MATCH_ONLY -> row.isPending
+                    MediaStore.MATCH_INCLUDE -> true
+                    else -> !row.isPending
+                }
+                trashedOk && pendingOk
             }
             val cols = projection ?: arrayOf(
                 MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.VOLUME_NAME,
                 MediaStore.Audio.Media.DISPLAY_NAME,
                 MediaStore.Audio.Media.TITLE,
                 MediaStore.Audio.Media.ARTIST,
@@ -662,6 +962,7 @@ class RecentlyDeletedAndTrashTest {
                 MediaStore.Audio.Media.DATE_MODIFIED,
                 MediaStore.Audio.Media.DATE_EXPIRES,
                 MediaStore.Audio.Media.IS_TRASHED,
+                MediaStore.Audio.Media.IS_PENDING,
                 MediaStore.Audio.Media.IS_MUSIC,
                 MediaStore.Audio.Media.IS_RINGTONE,
                 MediaStore.Audio.Media.IS_NOTIFICATION,
@@ -673,6 +974,7 @@ class RecentlyDeletedAndTrashTest {
                 val values = Array<Any?>(cols.size) { index ->
                     when (cols[index]) {
                         MediaStore.Audio.Media._ID -> row.id
+                        MediaStore.Audio.Media.VOLUME_NAME -> row.volumeName
                         MediaStore.Audio.Media.DISPLAY_NAME -> row.displayName
                         MediaStore.Audio.Media.TITLE -> row.title
                         MediaStore.Audio.Media.ARTIST -> row.artist
@@ -684,6 +986,7 @@ class RecentlyDeletedAndTrashTest {
                         MediaStore.Audio.Media.DATE_MODIFIED -> 1_700_000_100L
                         MediaStore.Audio.Media.DATE_EXPIRES -> row.dateExpiresSec
                         MediaStore.Audio.Media.IS_TRASHED -> if (row.isTrashed) 1 else 0
+                        MediaStore.Audio.Media.IS_PENDING -> if (row.isPending) 1 else 0
                         MediaStore.Audio.Media.IS_MUSIC -> 1
                         MediaStore.Audio.Media.IS_RINGTONE -> 0
                         MediaStore.Audio.Media.IS_NOTIFICATION -> 0
