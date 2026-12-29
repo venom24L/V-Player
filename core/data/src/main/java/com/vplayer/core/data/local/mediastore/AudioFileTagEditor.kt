@@ -9,10 +9,116 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.kyant.taglib.Picture
 import com.kyant.taglib.TagLib
+import com.vplayer.core.data.logging.AppErrorLog
+import org.json.JSONObject
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
+
+@androidx.annotation.VisibleForTesting
+data class UpdatedPropertyMapResult(
+    val propertyMap: HashMap<String, Array<String>>,
+    val updatedCustom1Key: String? = null,
+    val updatedCustom1Json: String? = null,
+    val metaLastModifiedMs: Long = 0L,
+)
+
+/**
+ * Updates an existing `apple.iTunes:CUSTOM1` (or equivalent `com.apple.iTunes:CUSTOM1` /
+ * `----:*:CUSTOM1`) JSON freeform tag with updated modification timestamps while preserving every
+ * other JSON key and audio tag. Never adds the tag when missing.
+ */
+@androidx.annotation.VisibleForTesting
+object Custom1JsonTagUpdater {
+    private const val TAG = "Custom1JsonTagUpdater"
+    private const val KEY_META_LAST_MODIFIED = "metaLastModified"
+    private const val KEY_META_COVER_LAST_MODIFIED = "metaCoverLastModified"
+
+    private val CUSTOM1_KEY_CANDIDATES = setOf(
+        "apple.itunes:custom1",
+        "com.apple.itunes:custom1",
+        "----:apple.itunes:custom1",
+        "----:com.apple.itunes:custom1",
+    )
+
+    fun findKey(propertyMap: Map<String, Array<String>>?): String? {
+        if (propertyMap.isNullOrEmpty()) return null
+        return propertyMap.keys.firstOrNull { key ->
+            key.trim().lowercase() in CUSTOM1_KEY_CANDIDATES
+        }
+    }
+
+    fun updateJson(
+        rawJson: String,
+        nowMs: Long,
+        coverChanged: Boolean,
+    ): String? {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            val json = JSONObject(trimmed)
+            json.put(KEY_META_LAST_MODIFIED, nowMs)
+            if (coverChanged) {
+                json.put(KEY_META_COVER_LAST_MODIFIED, nowMs)
+            }
+            json.toString()
+        } catch (t: Throwable) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "Existing apple.iTunes:CUSTOM1 tag is not valid JSON; leaving tag untouched",
+                throwable = t,
+            )
+            null
+        }
+    }
+
+    fun buildUpdatedPropertyMap(
+        existingMap: Map<String, Array<String>>?,
+        newTitle: String?,
+        coverChanged: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): UpdatedPropertyMapResult? {
+        if (newTitle == null && !coverChanged) {
+            return null
+        }
+        val custom1Key = findKey(existingMap)
+        val existingCustom1Values = custom1Key?.let { existingMap?.get(it) }
+        val updatedCustom1Json = existingCustom1Values
+            ?.firstOrNull()
+            ?.let { raw -> updateJson(rawJson = raw, nowMs = nowMs, coverChanged = coverChanged) }
+
+        if (newTitle == null && updatedCustom1Json == null) {
+            return null
+        }
+
+        val updatedMap = HashMap<String, Array<String>>((existingMap?.size ?: 0) + 1)
+        if (existingMap != null) {
+            for ((key, values) in existingMap) {
+                if (newTitle != null && key.equals("TITLE", ignoreCase = true)) {
+                    continue
+                }
+                if (custom1Key != null && updatedCustom1Json != null && key == custom1Key) {
+                    continue
+                }
+                updatedMap[key] = values
+            }
+        }
+        if (newTitle != null) {
+            updatedMap["TITLE"] = arrayOf(newTitle)
+        }
+        if (custom1Key != null && updatedCustom1Json != null) {
+            val trailingValues = existingCustom1Values.drop(1).toTypedArray()
+            updatedMap[custom1Key] = arrayOf(updatedCustom1Json, *trailingValues)
+        }
+        return UpdatedPropertyMapResult(
+            propertyMap = updatedMap,
+            updatedCustom1Key = custom1Key?.takeIf { updatedCustom1Json != null },
+            updatedCustom1Json = updatedCustom1Json,
+            metaLastModifiedMs = nowMs,
+        )
+    }
+}
 
 /**
  * Desired embedded artwork operation when editing an audio file.
@@ -334,30 +440,35 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                 .filter { it.data.isNotEmpty() }
                 .toTypedArray()
 
-            // 1. Save updated TITLE tag while preserving every other metadata property.
-            if (cleanTitle != null) {
-                val updatedMap = HashMap<String, Array<String>>((existingMap?.size ?: 0) + 1)
-                if (existingMap != null) {
-                    for ((key, values) in existingMap) {
-                        if (!key.equals("TITLE", ignoreCase = true)) {
-                            updatedMap[key] = values
-                        }
-                    }
-                }
-                updatedMap["TITLE"] = arrayOf(cleanTitle)
+            val coverChanged = coverEdit !is AudioCoverEdit.Keep
+            val nowMs = System.currentTimeMillis()
+            val propertyUpdate = Custom1JsonTagUpdater.buildUpdatedPropertyMap(
+                existingMap = existingMap,
+                newTitle = cleanTitle,
+                coverChanged = coverChanged,
+                nowMs = nowMs,
+            )
 
+            // 1. Save updated TITLE and/or existing apple.iTunes:CUSTOM1 JSON while preserving all other tags.
+            if (propertyUpdate != null) {
                 val savedProps = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
-                    TagLib.savePropertyMap(rwPfd.dup().detachFd(), updatedMap)
+                    TagLib.savePropertyMap(rwPfd.dup().detachFd(), propertyUpdate.propertyMap)
                 }
                 if (!savedProps) {
                     return TagEditResult.Failure(reason = "TagLib.savePropertyMap returned false")
+                }
+                if (propertyUpdate.updatedCustom1Key != null) {
+                    AppErrorLog.info(
+                        tag = "TagLibAudioFileTagEditor",
+                        message = "Updated existing '${propertyUpdate.updatedCustom1Key}' JSON: metaLastModified=$nowMs coverChanged=$coverChanged",
+                    )
                 }
             }
 
             // 2. Apply cover picture change (or restore existing pictures if savePropertyMap dropped them).
             val targetPictures: Array<Picture>? = when (coverEdit) {
                 AudioCoverEdit.Keep -> {
-                    if (existingPictures.isNotEmpty() && cleanTitle != null) {
+                    if (existingPictures.isNotEmpty() && propertyUpdate != null) {
                         val afterPropsPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
                             TagLib.getPictures(roPfd.dup().detachFd()).orEmpty().filter { it.data.isNotEmpty() }
                         }
@@ -412,6 +523,22 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                 if (readBackTitle != cleanTitle) {
                     return TagEditResult.Failure(
                         reason = "Tag verification mismatch: expected='$cleanTitle' actual='$readBackTitle'",
+                    )
+                }
+            }
+
+            if (propertyUpdate?.updatedCustom1Key != null) {
+                val updatedKey = propertyUpdate.updatedCustom1Key
+                val readBackKey = Custom1JsonTagUpdater.findKey(readBackMetadata?.propertyMap) ?: updatedKey
+                val readBackCustom1 = readBackMetadata
+                    ?.propertyMap
+                    ?.get(readBackKey)
+                    ?.firstOrNull()
+                    ?.trim()
+                if (readBackCustom1.isNullOrEmpty() || !readBackCustom1.contains(nowMs.toString())) {
+                    AppErrorLog.warn(
+                        tag = "TagLibAudioFileTagEditor",
+                        message = "Read-back check for '$updatedKey' did not reflect metaLastModified=$nowMs (actual='${readBackCustom1.orEmpty()}')",
                     )
                 }
             }
