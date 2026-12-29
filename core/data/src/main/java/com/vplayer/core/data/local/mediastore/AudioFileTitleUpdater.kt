@@ -9,6 +9,7 @@ import android.content.IntentSender
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -1542,37 +1543,52 @@ class AudioFileTitleUpdater @Inject constructor(
     ): Uri? {
         var firstReadableCandidate: Uri? = null
         // 1 & 2. Poll briefly for MediaProvider to commit/index the renamed row (including pending rows).
-        for (delayMs in POST_RENAME_RETRY_DELAYS_MS) {
+        for ((attempt, delayMs) in POST_RENAME_RETRY_DELAYS_MS.withIndex()) {
             if (delayMs > 0L) delay(delayMs)
 
-            if (isUriReadable(oldUri)) {
-                val checkSnap = queryTrackFileSnapshotOrNull(oldUri)
-                if (checkSnap != null &&
-                    checkSnap.displayName.equals(targetDisplayName, ignoreCase = true)
-                ) {
-                    val oldSizeMatches = expectedSizeBytes <= 0L ||
-                        checkSnap.sizeBytes <= 0L ||
-                        checkSnap.sizeBytes == expectedSizeBytes ||
-                        readUriByteCount(oldUri) == expectedSizeBytes
-                    if (oldSizeMatches) {
-                        return oldUri
-                    }
-                    if (firstReadableCandidate == null) {
-                        firstReadableCandidate = oldUri
-                    }
-                } else if ((checkSnap == null || checkSnap.displayName.isBlank()) && firstReadableCandidate == null) {
-                    firstReadableCandidate = oldUri
-                }
-                if (delayMs == 0L) {
+            // Re-query the same URI by ID first (including IS_PENDING=1 rows) before checking stream readability.
+            val checkSnap = queryTrackFileSnapshotOrNull(oldUri, includePending = true)
+                ?: queryRowByIdFallback(oldUri, includePending = true)
+            val oldReadable = isUriReadable(oldUri)
+            AppErrorLog.info(
+                tag = TAG,
+                message = "Post-rename check attempt=${attempt + 1}/${POST_RENAME_RETRY_DELAYS_MS.size} delayMs=$delayMs " +
+                    "uri=$oldUri found=${checkSnap != null} readable=$oldReadable " +
+                    "displayName='${checkSnap?.displayName}' data='${checkSnap?.dataPath}' " +
+                    "size=${checkSnap?.sizeBytes} target='$targetDisplayName'",
+            )
+
+            if (checkSnap != null &&
+                checkSnap.displayName.equals(targetDisplayName, ignoreCase = true)
+            ) {
+                val oldSizeMatches = expectedSizeBytes <= 0L ||
+                    checkSnap.sizeBytes <= 0L ||
+                    checkSnap.sizeBytes == expectedSizeBytes ||
+                    (oldReadable && readUriByteCount(oldUri) == expectedSizeBytes)
+                if (oldReadable && oldSizeMatches) {
                     AppErrorLog.info(
                         tag = TAG,
-                        message = "Old URI $oldUri still readable with name='${checkSnap?.displayName}' != '$targetDisplayName'; querying folder",
+                        message = "Resolved renamed file on same URI: uri=$oldUri " +
+                            "displayName='${checkSnap.displayName}' data='${checkSnap.dataPath}' size=${checkSnap.sizeBytes}",
                     )
+                    return oldUri
                 }
-            } else if (delayMs == 0L) {
+                if (oldReadable && firstReadableCandidate == null) {
+                    firstReadableCandidate = oldUri
+                }
+            } else if (oldReadable && (checkSnap == null || checkSnap.displayName.isBlank()) && firstReadableCandidate == null) {
+                firstReadableCandidate = oldUri
+            }
+
+            if (checkSnap == null && !oldReadable && attempt == 0) {
                 AppErrorLog.warn(
                     tag = TAG,
-                    message = "Old URI $oldUri vanished/unreadable after rename to '$targetDisplayName'; resolving via RELATIVE_PATH + DISPLAY_NAME",
+                    message = "Old URI $oldUri not yet visible/readable after rename to '$targetDisplayName'; will retry by ID and query folder",
+                )
+            } else if (checkSnap != null && !checkSnap.displayName.equals(targetDisplayName, ignoreCase = true) && attempt == 0) {
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Old URI $oldUri still has DISPLAY_NAME='${checkSnap.displayName}' DATA='${checkSnap.dataPath}' != '$targetDisplayName'; retrying and querying folder",
                 )
             }
 
@@ -1586,8 +1602,13 @@ class AudioFileTitleUpdater @Inject constructor(
             )
             if (queried != null && isUriReadable(queried)) {
                 val qSize = readUriByteCount(queried)
+                val qSnap = queryTrackFileSnapshotOrNull(queried, includePending = true)
                 if (expectedSizeBytes <= 0L || qSize == expectedSizeBytes) {
-                    AppErrorLog.info(tag = TAG, message = "Resolved renamed file via MediaStore query: $queried (size=$qSize)")
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Resolved renamed file via MediaStore query: uri=$queried " +
+                            "displayName='${qSnap?.displayName}' data='${qSnap?.dataPath}' size=$qSize",
+                    )
                     return queried
                 }
                 if (firstReadableCandidate == null) {
@@ -1604,7 +1625,13 @@ class AudioFileTitleUpdater @Inject constructor(
             AppErrorLog.info(tag = TAG, message = "MediaScannerConnection.scanFile result uri=$scannedUri for '$candidatePath'")
             if (scannedUri != null && isUriReadable(scannedUri)) {
                 val scannedSize = readUriByteCount(scannedUri)
+                val scannedSnap = queryTrackFileSnapshotOrNull(scannedUri, includePending = true)
                 if (expectedSizeBytes <= 0L || scannedSize == expectedSizeBytes) {
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Resolved renamed file via scanFile: uri=$scannedUri " +
+                            "displayName='${scannedSnap?.displayName}' data='${scannedSnap?.dataPath}' size=$scannedSize",
+                    )
                     return scannedUri
                 }
                 if (firstReadableCandidate == null) {
@@ -1623,13 +1650,33 @@ class AudioFileTitleUpdater @Inject constructor(
             expectedSizeBytes = expectedSizeBytes,
         )
         if (reQueried != null && isUriReadable(reQueried)) {
-            AppErrorLog.info(tag = TAG, message = "Resolved renamed file via post-scan MediaStore query: $reQueried")
+            val rqSnap = queryTrackFileSnapshotOrNull(reQueried, includePending = true)
+            AppErrorLog.info(
+                tag = TAG,
+                message = "Resolved renamed file via post-scan MediaStore query: uri=$reQueried " +
+                    "displayName='${rqSnap?.displayName}' data='${rqSnap?.dataPath}'",
+            )
             return reQueried
         }
 
         if (firstReadableCandidate != null) {
+            val candSnap = queryTrackFileSnapshotOrNull(firstReadableCandidate, includePending = true)
+            AppErrorLog.info(
+                tag = TAG,
+                message = "Using first readable candidate after rename: uri=$firstReadableCandidate " +
+                    "displayName='${candSnap?.displayName}' data='${candSnap?.dataPath}'",
+            )
             return firstReadableCandidate
         }
+
+        // Final ID re-query log right before declaring renamed file missing.
+        val finalOldSnap = queryTrackFileSnapshotOrNull(oldUri, includePending = true)
+            ?: queryRowByIdFallback(oldUri, includePending = true)
+        AppErrorLog.warn(
+            tag = TAG,
+            message = "Post-rename resolution exhausted retries for oldUri=$oldUri target='$targetDisplayName': " +
+                "finalRowFound=${finalOldSnap != null} displayName='${finalOldSnap?.displayName}' data='${finalOldSnap?.dataPath}'",
+        )
 
         // 5. Only recreate via MediaStore.insert if caller explicitly requested it AND no matching
         // MediaStore row or physical file exists on disk (never create duplicates).
@@ -1869,12 +1916,37 @@ class AudioFileTitleUpdater @Inject constructor(
         }
     }
 
-    private fun isUriReadable(uri: Uri): Boolean = runCatching {
-        contentResolver.openInputStream(uri)?.use { input ->
-            val buf = ByteArray(16)
-            input.read(buf) >= 0
-        } ?: false
-    }.getOrDefault(false)
+    private fun isUriReadable(uri: Uri): Boolean = try {
+        val stream = contentResolver.openInputStream(uri)
+        if (stream == null) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "isUriReadable failed for $uri: openInputStream returned null",
+            )
+            false
+        } else {
+            stream.use { input ->
+                val buf = ByteArray(16)
+                val read = input.read(buf)
+                if (read < 0) {
+                    AppErrorLog.warn(
+                        tag = TAG,
+                        message = "isUriReadable failed for $uri: input.read returned $read (EOF)",
+                    )
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+    } catch (t: Throwable) {
+        AppErrorLog.warn(
+            tag = TAG,
+            message = "isUriReadable threw for $uri: ${t.javaClass.simpleName}: ${t.message}",
+            throwable = t,
+        )
+        false
+    }
 
     private fun copyUriToTempFiles(
         sourceUri: Uri,
@@ -2040,6 +2112,15 @@ class AudioFileTitleUpdater @Inject constructor(
                 } else if (clearPending) {
                     clearMediaStorePendingBestEffort(targetUri, volumeName = savedVolumeName, snapshot = snapshot, displayName = originalFileName)
                 }
+                val afterRollbackSnap = queryTrackFileSnapshotOrNull(targetUri, includePending = true)
+                    ?: queryRowByIdFallback(targetUri, includePending = true)
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "AFTER rollback row state (metadata-only) uri=$targetUri " +
+                        "found=${afterRollbackSnap != null} displayName='${afterRollbackSnap?.displayName}' " +
+                        "data='${afterRollbackSnap?.dataPath}' size=${afterRollbackSnap?.sizeBytes} " +
+                        "dateMod=${afterRollbackSnap?.dateModifiedSec}",
+                )
             }
             return RestoreOutcome(restoredUri = currentUri)
         }
@@ -2177,6 +2258,15 @@ class AudioFileTitleUpdater @Inject constructor(
             if (clearPending && revertOutcome != MetadataUpdateOutcome.Updated && revertOutcome != MetadataUpdateOutcome.UpdatedWithoutPending) {
                 clearMediaStorePendingBestEffort(restoredTargetUri, volumeName = savedVolumeName, snapshot = snapshot, displayName = originalFileName)
             }
+            val afterRollbackSnap = queryTrackFileSnapshotOrNull(restoredTargetUri, includePending = true)
+                ?: queryRowByIdFallback(restoredTargetUri, includePending = true)
+            AppErrorLog.info(
+                tag = TAG,
+                message = "AFTER rollback row state uri=$restoredTargetUri " +
+                    "found=${afterRollbackSnap != null} displayName='${afterRollbackSnap?.displayName}' " +
+                    "data='${afterRollbackSnap?.dataPath}' size=${afterRollbackSnap?.sizeBytes} " +
+                    "dateMod=${afterRollbackSnap?.dateModifiedSec}",
+            )
         }
         AppErrorLog.info(TAG, "Backup restored successfully to $restoredTargetUri (backup retained at ${backupFile.absolutePath})")
         return RestoreOutcome(restoredUri = restoredTargetUri)
@@ -2805,7 +2895,10 @@ class AudioFileTitleUpdater @Inject constructor(
         val volumeName: String? = null,
     )
 
-    private fun queryTrackFileSnapshotOrNull(uri: Uri): FileSnapshot? {
+    private fun queryTrackFileSnapshotOrNull(
+        uri: Uri,
+        includePending: Boolean = false,
+    ): FileSnapshot? {
         val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             arrayOf(
                 MediaStore.Audio.Media.DISPLAY_NAME,
@@ -2826,20 +2919,111 @@ class AudioFileTitleUpdater @Inject constructor(
                 MediaStore.Audio.Media.DATA,
             )
         }
-        return runCatching {
-            contentResolver.query(uri, projection, null, null, null)?.use { c ->
-                if (!c.moveToFirst()) return@use null
-                val nameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
-                val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
-                val modIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
-                val addedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
-                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-                } else {
-                    -1
+        fun parseSnapshot(c: android.database.Cursor): FileSnapshot? {
+            if (!c.moveToFirst()) return null
+            val nameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val modIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val addedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
+            @Suppress("DEPRECATION")
+            val dataIdx = c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val rawRel = if (relIdx >= 0 && !c.isNull(relIdx)) c.getString(relIdx) else null
+            val rawData = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else null
+            val folderVal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                rawRel
+            } else {
+                rawData?.substringBeforeLast('/', "")?.takeIf { it.isNotBlank() }
+            }
+            return FileSnapshot(
+                displayName = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx).orEmpty() else "",
+                sizeBytes = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L,
+                dateModifiedSec = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L,
+                dateAddedSec = if (addedIdx >= 0 && !c.isNull(addedIdx)) c.getLong(addedIdx) else 0L,
+                folderColumnValue = folderVal,
+                relativePath = normalizeRelativePath(rawRel),
+                dataPath = rawData?.takeIf { it.isNotBlank() },
+                volumeName = resolveVolumeName(uri),
+            )
+        }
+        if (includePending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val bundle = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
                 }
+                val snap = contentResolver.query(uri, projection, bundle, null)?.use(::parseSnapshot)
+                if (snap != null) return snap
+            } catch (t: Throwable) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "queryTrackFileSnapshotOrNull(MATCH_PENDING) failed for $uri",
+                    throwable = t,
+                )
+            }
+        }
+        return try {
+            contentResolver.query(uri, projection, null, null, null)?.use(::parseSnapshot)
+        } catch (t: Throwable) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "queryTrackFileSnapshotOrNull failed for $uri",
+                throwable = t,
+            )
+            null
+        }
+    }
+
+    private fun queryRowByIdFallback(
+        uri: Uri,
+        includePending: Boolean = true,
+    ): FileSnapshot? {
+        if (!isMediaStoreUri(uri)) return null
+        val id = parseMediaStoreId(uri) ?: return null
+        val collectionUri = mediaStoreCollectionUri(resolveVolumeName(uri))
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.RELATIVE_PATH,
                 @Suppress("DEPRECATION")
-                val dataIdx = c.getColumnIndex(MediaStore.Audio.Media.DATA)
+                MediaStore.Audio.Media.DATA,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.DATA,
+            )
+        }
+        fun parseSnapshot(c: android.database.Cursor): FileSnapshot? {
+            val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
+            val nameIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val sizeIdx = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val modIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val addedIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
+            @Suppress("DEPRECATION")
+            val dataIdx = c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            while (c.moveToNext()) {
+                if (idIdx >= 0 && !c.isNull(idIdx)) {
+                    val rowId = c.getLong(idIdx)
+                    if (rowId > 0L && rowId != id) continue
+                }
                 val rawRel = if (relIdx >= 0 && !c.isNull(relIdx)) c.getString(relIdx) else null
                 val rawData = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx) else null
                 val folderVal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -2847,7 +3031,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 } else {
                     rawData?.substringBeforeLast('/', "")?.takeIf { it.isNotBlank() }
                 }
-                FileSnapshot(
+                return FileSnapshot(
                     displayName = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx).orEmpty() else "",
                     sizeBytes = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L,
                     dateModifiedSec = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L,
@@ -2858,7 +3042,37 @@ class AudioFileTitleUpdater @Inject constructor(
                     volumeName = resolveVolumeName(uri),
                 )
             }
-        }.getOrNull()
+            return null
+        }
+        val selection = "${MediaStore.Audio.Media._ID} = ?"
+        val selectionArgs = arrayOf(id.toString())
+        if (includePending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val bundle = Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                }
+                val snap = contentResolver.query(collectionUri, projection, bundle, null)?.use(::parseSnapshot)
+                if (snap != null) return snap
+            } catch (t: Throwable) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "queryRowByIdFallback(MATCH_PENDING) failed for id=$id collection=$collectionUri",
+                    throwable = t,
+                )
+            }
+        }
+        return try {
+            contentResolver.query(collectionUri, projection, selection, selectionArgs, null)?.use(::parseSnapshot)
+        } catch (t: Throwable) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "queryRowByIdFallback failed for id=$id collection=$collectionUri",
+                throwable = t,
+            )
+            null
+        }
     }
 
     private fun queryTrackFileSnapshot(
@@ -2993,6 +3207,6 @@ class AudioFileTitleUpdater @Inject constructor(
         const val BACKUP_DIR_NAME = "vplayer_edit_backups"
         private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val MEDIA_SCAN_TIMEOUT_MS = 8_000L
-        private val POST_RENAME_RETRY_DELAYS_MS = longArrayOf(0L, 150L, 350L)
+        private val POST_RENAME_RETRY_DELAYS_MS = longArrayOf(0L, 150L, 350L, 700L)
     }
 }

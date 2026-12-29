@@ -196,6 +196,102 @@ class AudioRecoveryManagerTest {
             exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
         }
 
+    @Test
+    fun `deleting app backup or its exported copy removes filesDir backup and prevents re-export or re-scan`(): Unit =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            context.getSharedPreferences("vplayer_backup_recovery_ledger", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+
+            val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME).apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val directBak = File(backupDir, "bak_20001_direct.mp3").apply {
+                writeBytes("DIRECT_BACKUP_AUDIO".toByteArray())
+                createdFiles.add(this)
+            }
+            val exportedBak = File(backupDir, "bak_20002_exported.mp3").apply {
+                writeBytes("EXPORTED_BACKUP_AUDIO".toByteArray())
+                createdFiles.add(this)
+            }
+
+            val exportTargetDir = File(context.noBackupFilesDir, "recovered_delete_ledger_exports").apply {
+                mkdirs()
+                listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            val fakeProvider = RecoveryFakeMediaStoreProvider(
+                pendingFile = directBak,
+                trashedFile = exportedBak,
+                exportDir = exportTargetDir,
+            )
+            val info = ProviderInfo().apply {
+                authority = MediaStore.AUTHORITY
+                exported = true
+            }
+            fakeProvider.attachInfo(context, info)
+            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, fakeProvider)
+
+            val manager = AudioRecoveryManager(
+                context = context,
+                contentResolver = context.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            // Export both backups first
+            val firstExport = manager.exportEditBackupsToRecoveredFolder()
+            assertEquals(2, firstExport.exportedCount)
+            assertTrue(directBak.exists())
+            assertTrue(exportedBak.exists())
+
+            // 1. Delete the direct app backup file in filesDir
+            val directDeleted = manager.markBackupDeletedAndRemoveFile(
+                pathOrUri = "file://${directBak.absolutePath}",
+                displayName = "bak_20001_direct.mp3",
+            )
+            assertTrue("Expected direct backup to be deleted from filesDir", directDeleted)
+            assertTrue(!directBak.exists())
+
+            // 2. Delete the exported MediaStore copy of the second backup
+            val exportedRec = fakeProvider.exportedRecords.first { it.displayName.contains("bak_20002_exported") }
+            val exportedUri = ContentUris.withAppendedId(
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                exportedRec.id,
+            ).toString()
+            manager.markMediaStoreDeletesForBackupLedger(
+                listOf(
+                    com.vplayer.core.data.model.MediaTrack(
+                        id = exportedRec.id,
+                        title = exportedRec.displayName.substringBeforeLast('.'),
+                        artist = "",
+                        album = "",
+                        folderName = AudioRecoveryManager.RECOVERED_FOLDER_NAME,
+                        folderPath = AudioRecoveryManager.RECOVERED_RELATIVE_PATH,
+                        durationMs = 10_000L,
+                        sizeBytes = exportedBak.length(),
+                        mimeType = "audio/mpeg",
+                        dateAddedSec = 100L,
+                        contentUri = exportedUri,
+                        albumArtUri = null,
+                    ),
+                ),
+            )
+            assertTrue("Expected source backup file in filesDir to be deleted when exported copy is permanently deleted", !exportedBak.exists())
+
+            // Simulate backup files reappearing (e.g., same name/contents) and verify neither scan nor export recovers them.
+            directBak.writeBytes("DIRECT_BACKUP_AUDIO".toByteArray())
+            exportedBak.writeBytes("EXPORTED_BACKUP_AUDIO".toByteArray())
+            val reScan = manager.scanRecoverableAudio()
+            assertTrue(
+                "Deleted backups must never reappear in scanRecoverableAudio()",
+                reScan.none { it.displayName.contains("bak_20001_direct") || it.displayName.contains("bak_20002_exported") },
+            )
+            val reExport = manager.exportEditBackupsToRecoveredFolder()
+            assertEquals("Deleted backups must never be re-exported", 0, reExport.exportedCount)
+
+            exportTargetDir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+
     private class RecoveryFakeMediaStoreProvider(
         private val pendingFile: File,
         private val trashedFile: File,

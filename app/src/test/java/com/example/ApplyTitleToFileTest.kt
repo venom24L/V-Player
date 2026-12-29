@@ -15,6 +15,8 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import com.vplayer.core.data.model.LibrarySyncResult
@@ -2876,6 +2878,304 @@ class ApplyTitleToFileTest {
                 events,
             )
             assertArrayEquals(updatedBytes, backingFile.readBytes())
+        }
+
+    @Test
+    fun `post-rename retries same URI by ID with MATCH_PENDING logs isUriReadable exception and logs DISPLAY_NAME and DATA`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            com.vplayer.core.data.logging.AppErrorLog.init(app)
+            com.vplayer.core.data.logging.AppErrorLog.clear()
+
+            val trackId = 1000440077L
+            val originalBytes = "ORIG_POST_RENAME_AUDIO".toByteArray()
+            val updatedBytes = "UPDATED_POST_RENAME_AUDIO".toByteArray()
+            val backingFile = File(app.cacheDir, "before_retry_id.mp3").apply {
+                writeBytes(originalBytes)
+                tempFiles.add(this)
+            }
+            var currentDisplayName = "before_retry_id.mp3"
+            var currentTitle = "before_retry_id"
+            var currentDataPath = backingFile.absolutePath
+            var isPending = 0
+            var failedPostRenameReadOnce = false
+            var sawPostRenamePendingQuery = false
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor = query(uri, projection, null, null)
+
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    queryArgs: Bundle?,
+                    cancellationSignal: CancellationSignal?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    val includesPending = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, 0) == MediaStore.MATCH_INCLUDE
+                    if (isPending == 1 && includesPending) {
+                        sawPostRenamePendingQuery = true
+                    }
+                    // Hide pending row when caller does not request MATCH_INCLUDE.
+                    if (isPending == 1 && !includesPending) {
+                        return MatrixCursor(cols)
+                    }
+                    return MatrixCursor(cols).apply {
+                        addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> trackId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> currentDisplayName
+                                MediaStore.Audio.Media.RELATIVE_PATH -> "Music/Telegram/"
+                                MediaStore.Audio.Media.TITLE -> currentTitle
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> 1_650_000_000L
+                                MediaStore.Audio.Media.DATE_MODIFIED -> 1_650_000_999L
+                                MediaStore.Audio.Media.DATA -> currentDataPath
+                                else -> null
+                            }
+                        })
+                    }
+                }
+
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (!mode.contains("w")) {
+                        // Fail the first post-rename readability check with a real exception
+                        if (isPending == 1 && !failedPostRenameReadOnce) {
+                            failedPostRenameReadOnce = true
+                            throw java.io.FileNotFoundException("Transient MediaProvider reopen error")
+                        }
+                        return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    }
+                    val flags = if (mode.contains("t")) {
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_WRITE
+                    }
+                    return ParcelFileDescriptor.open(backingFile, flags)
+                }
+
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    if (values == null) return 0
+                    values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)?.let {
+                        currentDisplayName = it
+                        currentDataPath = File(backingFile.parentFile, it).absolutePath
+                    }
+                    values.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                    values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)?.let { isPending = it }
+                    return 1
+                }
+
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+
+            val info = ProviderInfo().apply {
+                authority = MediaStore.AUTHORITY
+                exported = true
+            }
+            provider.attachInfo(app, info)
+            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
+                mediaScannerOverride = { _, _ -> null }
+            }
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "before_retry_id",
+                    originalTitle = "before_retry_id",
+                    fileName = "before_retry_id.mp3",
+                    sizeBytes = originalBytes.size.toLong(),
+                ),
+                requestedTitle = "after_retry_id",
+                renameFile = true,
+            )
+
+            assertTrue("Expected Success after post-rename retry, got $result", result is AudioFileUpdateResult.Success)
+            assertTrue("Expected post-rename query to include MATCH_PENDING", sawPostRenamePendingQuery)
+            var logText = ""
+            for (i in 0 until 40) {
+                logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
+                if (logText.contains("Transient MediaProvider reopen error") &&
+                    logText.contains("displayName='after_retry_id.mp3'")
+                ) {
+                    break
+                }
+                kotlinx.coroutines.delay(25L)
+            }
+            assertTrue("Expected actual isUriReadable exception in log, got:\n$logText", logText.contains("Transient MediaProvider reopen error"))
+            assertTrue("Expected DISPLAY_NAME='after_retry_id.mp3' in post-rename log, got:\n$logText", logText.contains("displayName='after_retry_id.mp3'"))
+            assertTrue("Expected DATA path in post-rename log, got:\n$logText", logText.contains("after_retry_id.mp3"))
+        }
+
+    @Test
+    fun `post-rename rollback logs DISPLAY_NAME and DATA after reverting metadata`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            com.vplayer.core.data.logging.AppErrorLog.init(app)
+            com.vplayer.core.data.logging.AppErrorLog.clear()
+
+            val trackId = 1000440088L
+            val originalBytes = "ORIG_ROLLBACK_LOG_AUDIO".toByteArray()
+            val updatedBytes = "UPDATED_ROLLBACK_LOG_AUDIO".toByteArray()
+            val backingFile = File(app.cacheDir, "rollback_orig.mp3").apply {
+                writeBytes(originalBytes)
+                tempFiles.add(this)
+            }
+            var currentDisplayName = "rollback_orig.mp3"
+            var currentTitle = "rollback_orig"
+            var currentDataPath = backingFile.absolutePath
+            var isPending = 0
+            var renameAttempted = false
+
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor = query(uri, projection, null, null)
+
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    queryArgs: Bundle?,
+                    cancellationSignal: CancellationSignal?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> trackId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> currentDisplayName
+                                MediaStore.Audio.Media.RELATIVE_PATH -> "Music/Telegram/"
+                                MediaStore.Audio.Media.TITLE -> currentTitle
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> 1_650_000_000L
+                                MediaStore.Audio.Media.DATE_MODIFIED -> 1_650_000_999L
+                                MediaStore.Audio.Media.DATA -> currentDataPath
+                                else -> null
+                            }
+                        })
+                    }
+                }
+
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (renameAttempted && isPending == 1) {
+                        throw java.io.FileNotFoundException("Unreadable after rename")
+                    }
+                    val flags = if (mode.contains("w")) {
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, flags)
+                }
+
+                override fun update(
+                    uri: Uri,
+                    values: ContentValues?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                ): Int {
+                    if (values == null) return 0
+                    values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)?.let {
+                        currentDisplayName = it
+                        currentDataPath = File(backingFile.parentFile, it).absolutePath
+                        if (it == "rollback_new.mp3") renameAttempted = true
+                    }
+                    values.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
+                    values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)?.let { isPending = it }
+                    return 1
+                }
+
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+
+            val info = ProviderInfo().apply {
+                authority = MediaStore.AUTHORITY
+                exported = true
+            }
+            provider.attachInfo(app, info)
+            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, provider)
+
+            val fakeTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult {
+                    tempFile.writeBytes(updatedBytes)
+                    return TagEditResult.Success(newTitle)
+                }
+            }
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
+                mediaScannerOverride = { _, _ -> null }
+            }
+            val result = updater.updateTitleAndFileName(
+                track = sampleMediaTrack(
+                    id = trackId,
+                    title = "rollback_orig",
+                    originalTitle = "rollback_orig",
+                    fileName = "rollback_orig.mp3",
+                    sizeBytes = originalBytes.size.toLong(),
+                ),
+                requestedTitle = "rollback_new",
+                renameFile = true,
+            )
+
+            assertTrue("Expected Failure after unreadable post-rename, got $result", result is AudioFileUpdateResult.Failure)
+            var logText = ""
+            for (i in 0 until 40) {
+                logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
+                if (logText.contains("AFTER rollback row state") &&
+                    logText.contains("displayName='rollback_orig.mp3'") &&
+                    logText.contains("Unreadable after rename")
+                ) {
+                    break
+                }
+                kotlinx.coroutines.delay(25L)
+            }
+            assertTrue("Expected 'AFTER rollback row state' log, got:\n$logText", logText.contains("AFTER rollback row state"))
+            assertTrue("Expected rollback DISPLAY_NAME in log, got:\n$logText", logText.contains("displayName='rollback_orig.mp3'"))
+            assertTrue("Expected rollback DATA in log, got:\n$logText", logText.contains("rollback_orig.mp3"))
+            assertTrue("Expected actual exception 'Unreadable after rename' in log, got:\n$logText", logText.contains("Unreadable after rename"))
         }
 
     @Test

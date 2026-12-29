@@ -14,6 +14,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.vplayer.core.data.di.IoDispatcher
 import com.vplayer.core.data.logging.AppErrorLog
+import com.vplayer.core.data.model.MediaTrack
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -123,6 +124,13 @@ class AudioRecoveryManager @Inject constructor(
         val exportedUris = ArrayList<String>(candidates.size)
         var failedCount = 0
 
+        val prefs = context.getSharedPreferences(BACKUP_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
+        val exportedMappings = prefs.getStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
+        var mappingsChanged = false
+
         for (candidate in candidates) {
             val exportedUri = exportSingleCandidate(
                 candidate = candidate,
@@ -130,6 +138,16 @@ class AudioRecoveryManager @Inject constructor(
             )
             if (exportedUri != null) {
                 exportedUris.add(exportedUri.toString())
+                if (candidate.source == RecoveryCandidateSource.FILES_DIR_BACKUP) {
+                    val file = File(candidate.sourceUriOrPath)
+                    if (isInsideDir(file, backupDir)) {
+                        val relPath = runCatching { file.relativeTo(backupDir).path }.getOrDefault(file.name)
+                        val signature = "$relPath|${candidate.sizeBytes}|${candidate.modifiedAtMs}"
+                        val canonicalUri = AudioWriteRequestHelper.toCanonicalAudioUri(exportedUri.toString())
+                        exportedMappings.add("$canonicalUri||$relPath||$signature||${candidate.displayName}")
+                        mappingsChanged = true
+                    }
+                }
                 AppErrorLog.info(
                     tag = TAG,
                     message = "Recovered candidate id=${candidate.id} source=${candidate.source} -> $exportedUri (source preserved)",
@@ -141,6 +159,10 @@ class AudioRecoveryManager @Inject constructor(
                     message = "Failed recovering candidate id=${candidate.id} source=${candidate.source} uriOrPath=${candidate.sourceUriOrPath}",
                 )
             }
+        }
+
+        if (mappingsChanged) {
+            prefs.edit().putStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, exportedMappings).commit()
         }
 
         RecoveryExportResult(
@@ -188,6 +210,11 @@ class AudioRecoveryManager @Inject constructor(
         val alreadyExported = prefs.getStringSet(KEY_EXPORTED_BACKUP_SIGNATURES, emptySet())
             ?.toMutableSet()
             ?: mutableSetOf()
+        val deletedSignatures = prefs.getStringSet(KEY_DELETED_BACKUP_SIGNATURES, emptySet()).orEmpty()
+        val deletedNames = prefs.getStringSet(KEY_DELETED_BACKUP_NAMES, emptySet()).orEmpty()
+        val exportedMappings = prefs.getStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
         val existingRecoveredNames = queryExistingRecoveredNames().toMutableSet()
         val exportedUris = ArrayList<String>()
         var failedCount = 0
@@ -199,15 +226,25 @@ class AudioRecoveryManager @Inject constructor(
             val sizeBytes = runCatching { file.length() }.getOrDefault(0L)
             val modifiedMs = runCatching { file.lastModified() }.getOrDefault(0L)
             val signature = "$relPath|$sizeBytes|$modifiedMs"
-            if (signature in alreadyExported) {
-                continue
-            }
-
+            val rawLower = file.name.lowercase(Locale.ROOT)
             val detectedMime = resolveMimeType(
                 fileName = file.name,
                 rawMime = sniffAudioHeaderMime(file).orEmpty(),
             )
             val displayName = sanitizeBackupExportFileName(rawName = file.name, mimeType = detectedMime)
+            val displayLower = displayName.lowercase(Locale.ROOT)
+
+            if (signature in deletedSignatures || rawLower in deletedNames || displayLower in deletedNames) {
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Skipping auto-recovery for user-deleted backup '$relPath' (displayName='$displayName')",
+                )
+                continue
+            }
+            if (signature in alreadyExported) {
+                continue
+            }
+
             val candidate = RecoveryCandidate(
                 id = "backup:$relPath",
                 displayName = displayName,
@@ -223,8 +260,10 @@ class AudioRecoveryManager @Inject constructor(
                 existingNames = existingRecoveredNames,
             )
             if (exportedUri != null) {
+                val canonicalUri = AudioWriteRequestHelper.toCanonicalAudioUri(exportedUri.toString())
                 exportedUris.add(exportedUri.toString())
                 alreadyExported.add(signature)
+                exportedMappings.add("$canonicalUri||$relPath||$signature||$displayName")
                 ledgerChanged = true
                 AppErrorLog.info(
                     tag = TAG,
@@ -240,7 +279,10 @@ class AudioRecoveryManager @Inject constructor(
         }
 
         if (ledgerChanged) {
-            prefs.edit().putStringSet(KEY_EXPORTED_BACKUP_SIGNATURES, alreadyExported).apply()
+            prefs.edit()
+                .putStringSet(KEY_EXPORTED_BACKUP_SIGNATURES, alreadyExported)
+                .putStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, exportedMappings)
+                .commit()
         }
 
         RecoveryExportResult(
@@ -249,6 +291,232 @@ class AudioRecoveryManager @Inject constructor(
             exportedUris = exportedUris,
         )
     }
+
+    /**
+     * Permanently marks a backup (and optional exported MediaStore URI) as deleted by the user,
+     * deletes any matching file(s) inside `filesDir/vplayer_edit_backups`, and ensures neither
+     * `scanRecoverableAudio()` nor `exportEditBackupsToRecoveredFolder()` will ever recover it again.
+     */
+    suspend fun markBackupDeletedAndRemoveFile(
+        pathOrUri: String,
+        displayName: String = "",
+        exportedUri: String = "",
+    ): Boolean = withContext(ioDispatcher) {
+        val prefs = context.getSharedPreferences(BACKUP_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
+        val deletedSignatures = prefs.getStringSet(KEY_DELETED_BACKUP_SIGNATURES, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        val deletedNames = prefs.getStringSet(KEY_DELETED_BACKUP_NAMES, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        val deletedExportedUris = prefs.getStringSet(KEY_DELETED_EXPORTED_URIS, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        val exportedMappings = prefs.getStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, emptySet())
+            ?.toMutableSet()
+            ?: mutableSetOf()
+
+        val canonicalExported = exportedUri.takeIf { it.isNotBlank() }
+            ?.let(AudioWriteRequestHelper::toCanonicalAudioUri)
+        if (!canonicalExported.isNullOrBlank()) {
+            deletedExportedUris.add(canonicalExported)
+            deletedExportedUris.add(exportedUri)
+        }
+        val normalizedDisplay = displayName.trim().lowercase(Locale.ROOT)
+        if (normalizedDisplay.isNotBlank()) {
+            deletedNames.add(normalizedDisplay)
+        }
+
+        val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
+        val resolvedInputFile = resolveLocalFileIfInsideFilesDir(pathOrUri)
+        val matchedFiles = LinkedHashSet<File>()
+        val targetRelPaths = LinkedHashSet<String>()
+
+        if (resolvedInputFile != null) {
+            matchedFiles.add(resolvedInputFile)
+            if (isInsideDir(resolvedInputFile, backupDir)) {
+                runCatching { resolvedInputFile.relativeTo(backupDir).path }.getOrNull()?.let(targetRelPaths::add)
+            }
+            deletedNames.add(resolvedInputFile.name.lowercase(Locale.ROOT))
+        } else if (pathOrUri.isNotBlank()) {
+            val fileNameHint = pathOrUri.substringAfterLast('/').trim().lowercase(Locale.ROOT)
+            if (fileNameHint.isNotBlank() && !pathOrUri.startsWith("content://")) {
+                deletedNames.add(fileNameHint)
+            }
+        }
+
+        val mappingsIterator = exportedMappings.iterator()
+        while (mappingsIterator.hasNext()) {
+            val entry = mappingsIterator.next()
+            val parts = entry.split("||")
+            if (parts.size < 4) continue
+            val mapUri = parts[0]
+            val mapRelPath = parts[1]
+            val mapSig = parts[2]
+            val mapDisplay = parts[3]
+            val matchesUri = !canonicalExported.isNullOrBlank() &&
+                (mapUri == canonicalExported || mapUri == exportedUri)
+            val matchesName = normalizedDisplay.isNotBlank() &&
+                mapDisplay.equals(normalizedDisplay, ignoreCase = true)
+            val matchesRel = mapRelPath in targetRelPaths
+            if (matchesUri || matchesName || matchesRel) {
+                deletedSignatures.add(mapSig)
+                deletedNames.add(mapDisplay.lowercase(Locale.ROOT))
+                deletedNames.add(mapRelPath.substringAfterLast('/').lowercase(Locale.ROOT))
+                deletedExportedUris.add(mapUri)
+                targetRelPaths.add(mapRelPath)
+                if (backupDir.exists()) {
+                    matchedFiles.add(File(backupDir, mapRelPath))
+                }
+                mappingsIterator.remove()
+            }
+        }
+
+        // Also locate any backup files inside filesDir/vplayer_edit_backups matching deleted names.
+        if (backupDir.exists() && backupDir.isDirectory) {
+            val stack = ArrayDeque<File>()
+            stack.addLast(backupDir)
+            while (stack.isNotEmpty()) {
+                val dir = stack.removeFirst()
+                val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        stack.addLast(child)
+                    } else if (child.isFile) {
+                        val relPath = runCatching { child.relativeTo(backupDir).path }.getOrDefault(child.name)
+                        val rawLower = child.name.lowercase(Locale.ROOT)
+                        val sanitizedLower = sanitizeBackupExportFileName(
+                            rawName = child.name,
+                            mimeType = resolveMimeType(child.name, ""),
+                        ).lowercase(Locale.ROOT)
+                        val sanitizedStem = sanitizedLower.substringBeforeLast('.')
+                        val inputStem = normalizedDisplay.substringBeforeLast('.')
+                        val matchesByName = rawLower in deletedNames ||
+                            sanitizedLower in deletedNames ||
+                            (inputStem.isNotBlank() && inputStem == sanitizedStem && isRecoveredBackupStem(inputStem))
+                        if (relPath in targetRelPaths || matchesByName) {
+                            matchedFiles.add(child)
+                        }
+                    }
+                }
+            }
+        }
+
+        var anyDeleted = false
+        for (file in matchedFiles) {
+            val existsBefore = runCatching { file.exists() }.getOrDefault(false)
+            if (existsBefore) {
+                val sizeBytes = runCatching { file.length() }.getOrDefault(0L)
+                val modifiedMs = runCatching { file.lastModified() }.getOrDefault(0L)
+                val relPath = if (isInsideDir(file, backupDir)) {
+                    runCatching { file.relativeTo(backupDir).path }.getOrDefault(file.name)
+                } else {
+                    file.name
+                }
+                deletedSignatures.add("$relPath|$sizeBytes|$modifiedMs")
+                deletedNames.add(file.name.lowercase(Locale.ROOT))
+                deletedNames.add(
+                    sanitizeBackupExportFileName(
+                        rawName = file.name,
+                        mimeType = resolveMimeType(file.name, ""),
+                    ).lowercase(Locale.ROOT),
+                )
+            }
+            var deleteError: Throwable? = null
+            val deleted = if (existsBefore) {
+                try {
+                    file.delete()
+                } catch (t: Throwable) {
+                    deleteError = t
+                    false
+                }
+            } else {
+                false
+            }
+            val existsAfter = runCatching { file.exists() }.getOrDefault(false)
+            if (deleted && !existsAfter) anyDeleted = true
+            AppErrorLog.info(
+                tag = TAG,
+                message = "markBackupDeletedAndRemoveFile path='${file.absolutePath}' " +
+                    "existsBefore=$existsBefore deleted=$deleted existsAfter=$existsAfter" +
+                    (deleteError?.let { " error=${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+            )
+            if (deleteError != null) {
+                AppErrorLog.warn(TAG, "Failed deleting backup file '${file.absolutePath}'", deleteError)
+            }
+        }
+
+        prefs.edit()
+            .putStringSet(KEY_DELETED_BACKUP_SIGNATURES, deletedSignatures)
+            .putStringSet(KEY_DELETED_BACKUP_NAMES, deletedNames)
+            .putStringSet(KEY_DELETED_EXPORTED_URIS, deletedExportedUris)
+            .putStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, exportedMappings)
+            .commit()
+
+        anyDeleted
+    }
+
+    /**
+     * Records permanently deleted MediaStore tracks in the backup ledger and removes any matching
+     * source backup files inside `filesDir/vplayer_edit_backups` so deleted recovered copies are
+     * never auto-recovered or re-exported on future launches.
+     */
+    suspend fun markMediaStoreDeletesForBackupLedger(tracks: List<MediaTrack>) = withContext(ioDispatcher) {
+        if (tracks.isEmpty()) return@withContext
+        val prefs = context.getSharedPreferences(BACKUP_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
+        val exportedMappings = prefs.getStringSet(KEY_EXPORTED_BACKUP_MAPPINGS, emptySet()).orEmpty()
+
+        for (track in tracks) {
+            val canonicalUri = AudioWriteRequestHelper.toCanonicalAudioUri(track.contentUri)
+            val isMappedExport = exportedMappings.any { entry ->
+                val parts = entry.split("||")
+                parts.size >= 4 && (parts[0] == canonicalUri || parts[0] == track.contentUri)
+            }
+            val isRecoveredFolder = track.folderName.equals(RECOVERED_FOLDER_NAME, ignoreCase = true) ||
+                track.folderPath.contains(RECOVERED_FOLDER_NAME, ignoreCase = true)
+            if (isMappedExport || isRecoveredFolder) {
+                val fileNameHint = if (isMappedExport) {
+                    exportedMappings.firstOrNull { entry ->
+                        val parts = entry.split("||")
+                        parts.size >= 4 && (parts[0] == canonicalUri || parts[0] == track.contentUri)
+                    }?.split("||")?.getOrNull(3).orEmpty()
+                } else {
+                    track.title
+                }
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Recording permanently deleted MediaStore track in backup ledger: " +
+                        "id=${track.id} uri=$canonicalUri folder='${track.folderName}' title='${track.title}' mapped=$isMappedExport",
+                )
+                markBackupDeletedAndRemoveFile(
+                    pathOrUri = "",
+                    displayName = fileNameHint,
+                    exportedUri = canonicalUri,
+                )
+            }
+        }
+    }
+
+    private fun resolveLocalFileIfInsideFilesDir(pathOrUri: String): File? {
+        if (pathOrUri.isBlank()) return null
+        val rawPath: String = if (pathOrUri.startsWith("file://", ignoreCase = true)) {
+            runCatching { Uri.parse(pathOrUri).path }.getOrNull() ?: return null
+        } else if (!pathOrUri.startsWith("content://", ignoreCase = true)) {
+            pathOrUri
+        } else {
+            return null
+        }
+        val candidate = File(rawPath)
+        return if (isInsideDir(candidate, context.filesDir)) candidate else null
+    }
+
+    private fun isInsideDir(file: File, dir: File): Boolean = runCatching {
+        val dirPath = dir.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+        file.canonicalPath.startsWith(dirPath)
+    }.getOrDefault(false)
+
+    private fun isRecoveredBackupStem(stem: String): Boolean =
+        stem.startsWith("bak_") || stem.startsWith("vplayer_tag_")
 
     private fun sanitizeBackupExportFileName(rawName: String, mimeType: String): String {
         val trimmed = rawName.trim()
@@ -270,6 +538,11 @@ class AudioRecoveryManager @Inject constructor(
         if (root == null || !root.exists() || !root.isDirectory) return
         val stack = ArrayDeque<File>()
         stack.addLast(root)
+        val prefs = context.getSharedPreferences(BACKUP_EXPORT_PREFS_NAME, Context.MODE_PRIVATE)
+        val deletedSignatures = prefs.getStringSet(KEY_DELETED_BACKUP_SIGNATURES, emptySet()).orEmpty()
+        val deletedNames = prefs.getStringSet(KEY_DELETED_BACKUP_NAMES, emptySet()).orEmpty()
+        val backupDir = File(context.filesDir, AudioFileTitleUpdater.BACKUP_DIR_NAME)
+
         while (stack.isNotEmpty()) {
             val dir = stack.removeFirst()
             val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
@@ -289,6 +562,18 @@ class AudioRecoveryManager @Inject constructor(
                     child.name.endsWith(".preferences_pb", ignoreCase = true)
                 ) {
                     continue
+                }
+                if (source == RecoveryCandidateSource.FILES_DIR_BACKUP && isInsideDir(child, backupDir)) {
+                    val relPath = runCatching { child.relativeTo(backupDir).path }.getOrDefault(child.name)
+                    val signature = "$relPath|$sizeBytes|${child.lastModified()}"
+                    val rawLower = child.name.lowercase(Locale.ROOT)
+                    val sanitizedLower = sanitizeBackupExportFileName(
+                        rawName = child.name,
+                        mimeType = resolveMimeType(child.name, ""),
+                    ).lowercase(Locale.ROOT)
+                    if (signature in deletedSignatures || rawLower in deletedNames || sanitizedLower in deletedNames) {
+                        continue
+                    }
                 }
 
                 val isTagTempOrBackup = child.name.startsWith("vplayer_tag_") ||
@@ -679,6 +964,10 @@ class AudioRecoveryManager @Inject constructor(
         const val RECOVERED_RELATIVE_PATH = "Music/$RECOVERED_FOLDER_NAME/"
         private const val BACKUP_EXPORT_PREFS_NAME = "vplayer_backup_recovery_ledger"
         private const val KEY_EXPORTED_BACKUP_SIGNATURES = "exported_backup_signatures"
+        private const val KEY_DELETED_BACKUP_SIGNATURES = "deleted_backup_signatures"
+        private const val KEY_DELETED_BACKUP_NAMES = "deleted_backup_names"
+        private const val KEY_DELETED_EXPORTED_URIS = "deleted_exported_uris"
+        private const val KEY_EXPORTED_BACKUP_MAPPINGS = "exported_backup_mappings"
         private const val COPY_BUFFER_BYTES = 32 * 1024
 
         private val TRASHED_PREFIX_REGEX = Regex("^\\.trashed-\\d+-(.+)$")

@@ -1883,6 +1883,53 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun onPermanentDeleteCompleted(tracks: List<MediaTrack>) {
+        if (tracks.isEmpty()) return
+        val uniqueIds = tracks.mapTo(HashSet(tracks.size)) { it.id }
+        playerController.removeTracksFromQueue(uniqueIds)
+        viewModelScope.launch {
+            AppErrorLog.info(
+                tag = "LibraryViewModel.delete",
+                message = "onPermanentDeleteCompleted count=${tracks.size} ids=$uniqueIds uris=${tracks.map { it.contentUri }}",
+            )
+            runCatching {
+                audioRecoveryManager.markMediaStoreDeletesForBackupLedger(tracks)
+            }.onFailure { t ->
+                AppErrorLog.warn(
+                    tag = "LibraryViewModel.delete",
+                    message = "Failed updating backup ledger after permanent MediaStore delete",
+                    throwable = t,
+                )
+            }
+            uniqueIds.forEach { trackId ->
+                mediaLibraryRepository.deleteTrackRecord(trackId)
+            }
+        }
+    }
+
+    fun onAppBackupDeleted(track: MediaTrack) {
+        playerController.removeTracksFromQueue(setOf(track.id))
+        viewModelScope.launch {
+            AppErrorLog.info(
+                tag = "LibraryViewModel.delete",
+                message = "onAppBackupDeleted id=${track.id} uri='${track.contentUri}' title='${track.title}'",
+            )
+            runCatching {
+                audioRecoveryManager.markBackupDeletedAndRemoveFile(
+                    pathOrUri = track.contentUri,
+                    displayName = track.title,
+                )
+            }.onFailure { t ->
+                AppErrorLog.warn(
+                    tag = "LibraryViewModel.delete",
+                    message = "Failed updating backup ledger for app backup id=${track.id} uri='${track.contentUri}'",
+                    throwable = t,
+                )
+            }
+            mediaLibraryRepository.deleteTrackRecord(track.id)
+        }
+    }
+
     fun refreshTrashedMetadata() {
         viewModelScope.launch {
             mediaLibraryRepository.refreshTrashedMetadata()

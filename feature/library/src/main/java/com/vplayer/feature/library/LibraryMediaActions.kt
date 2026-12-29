@@ -10,11 +10,15 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.os.Bundle
 import androidx.activity.result.IntentSenderRequest
+import com.vplayer.core.data.local.mediastore.AudioFileTitleUpdater
+import com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
+import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
 import com.vplayer.core.designsystem.R as DsR
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.ceil
 
 sealed interface RingtoneActionResult {
@@ -46,6 +50,7 @@ data class SafDeleteCapability(
  */
 object LibraryMediaActions {
 
+    private const val TAG = "LibraryMediaActions"
     const val DAY_MS = 24L * 60L * 60L * 1_000L
     const val DEFAULT_TRASH_RETENTION_DAYS = 30
     const val DEFAULT_TRASH_RETENTION_MS = DEFAULT_TRASH_RETENTION_DAYS * DAY_MS
@@ -186,16 +191,146 @@ object LibraryMediaActions {
     }
 
     /**
+     * Returns true when [track] points to a local file inside the app's `filesDir`
+     * (such as `filesDir/vplayer_edit_backups`).
+     */
+    fun isAppBackupTrack(context: Context, track: MediaTrack): Boolean {
+        val raw = track.contentUri.trim()
+        if (raw.isBlank()) return false
+        val path = when {
+            raw.startsWith("file://", ignoreCase = true) -> runCatching { Uri.parse(raw).path }.getOrNull()
+            raw.startsWith("content://", ignoreCase = true) -> null
+            raw.startsWith("/") -> raw
+            else -> null
+        } ?: return false
+        val file = File(path)
+        return runCatching {
+            val filesDirCanonical = context.filesDir.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+            val fileCanonical = file.canonicalPath
+            fileCanonical.startsWith(filesDirCanonical) ||
+                fileCanonical.contains("${File.separatorChar}${AudioFileTitleUpdater.BACKUP_DIR_NAME}${File.separatorChar}")
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Deletes an app backup file located inside `filesDir` on Dispatchers.IO with detailed logging.
+     */
+    suspend fun deleteAppBackupFile(context: Context, track: MediaTrack): Boolean =
+        withContext(Dispatchers.IO) {
+            val raw = track.contentUri.trim()
+            val path = when {
+                raw.startsWith("file://", ignoreCase = true) -> runCatching { Uri.parse(raw).path }.getOrNull()
+                raw.startsWith("/") -> raw
+                else -> null
+            }
+            if (path.isNullOrBlank()) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "deleteAppBackupFile failed: invalid path for id=${track.id} uri='${track.contentUri}'",
+                )
+                return@withContext false
+            }
+            val file = File(path)
+            val isAllowed = runCatching {
+                val filesDirCanonical = context.filesDir.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+                file.canonicalPath.startsWith(filesDirCanonical)
+            }.getOrDefault(false)
+            if (!isAllowed) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "deleteAppBackupFile refused: path outside filesDir id=${track.id} path='${file.absolutePath}'",
+                )
+                return@withContext false
+            }
+            val existsBefore = runCatching { file.exists() }.getOrDefault(false)
+            if (!existsBefore) {
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "deleteAppBackupFile: file already absent id=${track.id} path='${file.absolutePath}'",
+                )
+                return@withContext true
+            }
+            var error: Throwable? = null
+            val deleted = try {
+                file.delete()
+            } catch (t: Throwable) {
+                error = t
+                false
+            }
+            val existsAfter = runCatching { file.exists() }.getOrDefault(false)
+            AppErrorLog.info(
+                tag = TAG,
+                message = "deleteAppBackupFile id=${track.id} path='${file.absolutePath}' " +
+                    "existsBefore=$existsBefore deleted=$deleted existsAfter=$existsAfter" +
+                    (error?.let { " error=${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+            )
+            if (error != null) {
+                AppErrorLog.warn(TAG, "deleteAppBackupFile threw for '${file.absolutePath}'", error)
+            }
+            deleted && !existsAfter
+        }
+
+    /**
      * Builds a system permanent delete confirmation request using MediaStore.createDeleteRequest on Android 11+ (API 30+).
      */
     fun createDeleteRequest(context: Context, track: MediaTrack): IntentSenderRequest? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        if (!isMediaStoreUri(track.contentUri)) return null
-        val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: return null
-        return runCatching {
-            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            AppErrorLog.info(
+                tag = TAG,
+                message = "createDeleteRequest skipped: sdk=${Build.VERSION.SDK_INT} < 30 id=${track.id} uri='${track.contentUri}'",
+            )
+            return null
+        }
+        if (!isMediaStoreUri(track.contentUri)) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "createDeleteRequest skipped: non-MediaStore URI id=${track.id} uri='${track.contentUri}'",
+            )
+            return null
+        }
+        val rawUri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: run {
+            AppErrorLog.warn(TAG, "createDeleteRequest failed: unparseable URI id=${track.id} raw='${track.contentUri}'")
+            return null
+        }
+        val canonicalUri = AudioWriteRequestHelper.toCanonicalAudioUri(rawUri)
+        AppErrorLog.info(
+            tag = TAG,
+            message = "createDeleteRequest sdk=${Build.VERSION.SDK_INT} id=${track.id} rawUri=$rawUri canonicalUri=$canonicalUri",
+        )
+        return try {
+            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, listOf(canonicalUri))
+            AppErrorLog.info(TAG, "createDeleteRequest succeeded for canonicalUri=$canonicalUri")
             IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-        }.getOrNull()
+        } catch (t: IllegalArgumentException) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "createDeleteRequest IllegalArgumentException for canonicalUri=$canonicalUri; retrying with rawUri=$rawUri",
+                throwable = t,
+            )
+            if (canonicalUri != rawUri) {
+                try {
+                    val fallbackPi = MediaStore.createDeleteRequest(context.contentResolver, listOf(rawUri))
+                    AppErrorLog.info(TAG, "createDeleteRequest fallback succeeded for rawUri=$rawUri")
+                    IntentSenderRequest.Builder(fallbackPi.intentSender).build()
+                } catch (fallbackErr: Throwable) {
+                    AppErrorLog.warn(
+                        tag = TAG,
+                        message = "createDeleteRequest fallback FAILED for rawUri=$rawUri: ${fallbackErr.javaClass.simpleName}: ${fallbackErr.message}",
+                        throwable = fallbackErr,
+                    )
+                    null
+                }
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "createDeleteRequest FAILED for canonicalUri=$canonicalUri: ${t.javaClass.simpleName}: ${t.message}",
+                throwable = t,
+            )
+            null
+        }
     }
 
     /**
@@ -206,15 +341,60 @@ object LibraryMediaActions {
         tracks: List<MediaTrack>,
     ): IntentSenderRequest? {
         if (tracks.isEmpty()) return null
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val uris = tracks
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            AppErrorLog.info(
+                tag = TAG,
+                message = "createDeleteRequestForTracks skipped: sdk=${Build.VERSION.SDK_INT} < 30 count=${tracks.size}",
+            )
+            return null
+        }
+        val rawUris = tracks
             .filter { isMediaStoreUri(it.contentUri) }
             .mapNotNull { runCatching { Uri.parse(it.contentUri) }.getOrNull() }
-        if (uris.isEmpty()) return null
-        return runCatching {
-            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, uris)
+        if (rawUris.isEmpty()) {
+            AppErrorLog.warn(TAG, "createDeleteRequestForTracks skipped: no MediaStore URIs in count=${tracks.size}")
+            return null
+        }
+        val canonicalUris = rawUris.map(AudioWriteRequestHelper::toCanonicalAudioUri)
+        AppErrorLog.info(
+            tag = TAG,
+            message = "createDeleteRequestForTracks sdk=${Build.VERSION.SDK_INT} count=${canonicalUris.size} " +
+                "rawUris=$rawUris canonicalUris=$canonicalUris",
+        )
+        return try {
+            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, canonicalUris)
+            AppErrorLog.info(TAG, "createDeleteRequestForTracks succeeded for count=${canonicalUris.size}")
             IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-        }.getOrNull()
+        } catch (t: IllegalArgumentException) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "createDeleteRequestForTracks IllegalArgumentException for canonicalUris=$canonicalUris; retrying with rawUris=$rawUris",
+                throwable = t,
+            )
+            if (canonicalUris != rawUris) {
+                try {
+                    val fallbackPi = MediaStore.createDeleteRequest(context.contentResolver, rawUris)
+                    AppErrorLog.info(TAG, "createDeleteRequestForTracks fallback succeeded for count=${rawUris.size}")
+                    IntentSenderRequest.Builder(fallbackPi.intentSender).build()
+                } catch (fallbackErr: Throwable) {
+                    AppErrorLog.warn(
+                        tag = TAG,
+                        message = "createDeleteRequestForTracks fallback FAILED for rawUris=$rawUris: ${fallbackErr.javaClass.simpleName}: ${fallbackErr.message}",
+                        throwable = fallbackErr,
+                    )
+                    null
+                }
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            AppErrorLog.warn(
+                tag = TAG,
+                message = "createDeleteRequestForTracks FAILED for canonicalUris=$canonicalUris: ${t.javaClass.simpleName}: ${t.message}",
+                throwable = t,
+            )
+            null
+        }
     }
 
     /**
@@ -222,10 +402,23 @@ object LibraryMediaActions {
      */
     suspend fun deleteSafDocument(context: Context, track: MediaTrack): Boolean =
         withContext(Dispatchers.IO) {
-            val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: return@withContext false
-            runCatching {
-                DocumentsContract.deleteDocument(context.contentResolver, uri)
-            }.getOrDefault(false)
+            val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: run {
+                AppErrorLog.warn(TAG, "deleteSafDocument failed: unparseable URI id=${track.id} raw='${track.contentUri}'")
+                return@withContext false
+            }
+            AppErrorLog.info(TAG, "deleteSafDocument start id=${track.id} uri=$uri")
+            try {
+                val deleted = DocumentsContract.deleteDocument(context.contentResolver, uri)
+                AppErrorLog.info(TAG, "deleteSafDocument result id=${track.id} uri=$uri deleted=$deleted")
+                deleted
+            } catch (t: Throwable) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "deleteSafDocument FAILED id=${track.id} uri=$uri: ${t.javaClass.simpleName}: ${t.message}",
+                    throwable = t,
+                )
+                false
+            }
         }
 
     /**
@@ -233,10 +426,24 @@ object LibraryMediaActions {
      */
     suspend fun deleteTrackLegacy(context: Context, track: MediaTrack): Boolean =
         withContext(Dispatchers.IO) {
-            val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: return@withContext false
-            runCatching {
-                context.contentResolver.delete(uri, null, null) > 0
-            }.getOrDefault(false)
+            val rawUri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: run {
+                AppErrorLog.warn(TAG, "deleteTrackLegacy failed: unparseable URI id=${track.id} raw='${track.contentUri}'")
+                return@withContext false
+            }
+            val uri = AudioWriteRequestHelper.toCanonicalAudioUri(rawUri)
+            AppErrorLog.info(TAG, "deleteTrackLegacy start id=${track.id} rawUri=$rawUri canonicalUri=$uri")
+            try {
+                val rows = context.contentResolver.delete(uri, null, null)
+                AppErrorLog.info(TAG, "deleteTrackLegacy result id=${track.id} uri=$uri rows=$rows")
+                rows > 0
+            } catch (t: Throwable) {
+                AppErrorLog.warn(
+                    tag = TAG,
+                    message = "deleteTrackLegacy FAILED id=${track.id} uri=$uri: ${t.javaClass.simpleName}: ${t.message}",
+                    throwable = t,
+                )
+                false
+            }
         }
 
     /**
