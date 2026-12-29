@@ -309,7 +309,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 mimeType = track.mimeType,
                 coverEdit = coverEdit,
             )
-            when (tagResult) {
+            val verifiedTagTitle = when (tagResult) {
                 is TagEditResult.Failure -> {
                     AppErrorLog.warn(
                         tag = TAG,
@@ -327,7 +327,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     )
                 }
 
-                is TagEditResult.Success -> Unit
+                is TagEditResult.Success -> tagResult.verifiedTitle
             }
             val expectedWorkingSize = workingFile.length()
             AppErrorLog.info(
@@ -387,101 +387,13 @@ class AudioFileTitleUpdater @Inject constructor(
                 ).distinct()
 
                 if (!shouldRename) {
-                    when (
-                        val titleOnlyResult = resolveTitleOnlyUpdateUri(
-                            sourceUri = sourceUri,
-                            effectiveTitle = effectiveTitle,
-                            originalDateAddedSec = beforeDateAddedSec,
-                            originalDateModifiedSec = 0L,
-                            clearPending = false,
-                            dataPaths = candidatePaths,
-                            volumeName = savedVolumeName,
-                        )
-                    ) {
-                        is TitleOnlyUpdateResult.Updated -> {
-                            finalUri = titleOnlyResult.uri
-                            metadataUpdatedBeforeWrite = true
-                            AppErrorLog.info(
-                                tag = TAG,
-                                message = "Step 5 OK (update-before-write): TITLE-only updated on $finalUri title='$effectiveTitle'",
-                            )
-                        }
-                        is TitleOnlyUpdateResult.PermissionDenied -> {
-                            val deniedUri = titleOnlyResult.targetUri
-                            AppErrorLog.warn(
-                                tag = TAG,
-                                message = "Step 5 (update-before-write) hit fallback SecurityException on $deniedUri; file NOT written",
-                                throwable = titleOnlyResult.error,
-                            )
-                            val sender = extractRecoverableIntentSender(titleOnlyResult.error, deniedUri)
-                            keepPendingArtifactsForRetry = true
-                            keepArtifactsOnFailure = true
-                            onRollbackAfterPrepare()
-                            return@withContext AudioFileUpdateResult.Failure(
-                                kind = AudioFileEditFailureKind.PERMISSION_DENIED,
-                                message = titleOnlyResult.error.localizedMessage ?: "Write permission denied",
-                                cause = titleOnlyResult.error,
-                                recoverableIntentSender = sender,
-                                permissionTargetUri = deniedUri.toString(),
-                                backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
-                                pendingMetadataValues = ContentValues(titleOnlyResult.pendingValues),
-                                pendingDateModifiedSec = beforeDateModifiedSec,
-                                pendingDateAddedSec = beforeDateAddedSec,
-                                pendingExpectedTitle = effectiveTitle,
-                                pendingExpectedFileName = currentFileName,
-                                pendingExpectedSizeBytes = expectedWorkingSize,
-                                pendingClearIsPending = false,
-                                pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
-                                pendingBeforeLastModifiedMs = beforeLastModifiedMs,
-                                pendingCandidatePaths = candidatePaths,
-                                pendingWriteBeforeCommit = true,
-                            )
-                        }
-                        is TitleOnlyUpdateResult.Failed -> {
-                            AppErrorLog.warn(
-                                tag = TAG,
-                                message = "Step 5 (update-before-write) FAILED on $sourceUri (${titleOnlyResult.reason}); file NOT written",
-                            )
-                            keepArtifactsOnFailure = true
-                            onRollbackAfterPrepare()
-                            val retryConsentSender = if (!writePermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                writeRequestIntentSenderOverride?.invoke(sourceUri)
-                                    ?: AudioWriteRequestHelper.createWritePendingIntent(context, sourceUri)?.intentSender
-                            } else {
-                                null
-                            }
-                            if (retryConsentSender != null) {
-                                val retryValues = ContentValues().apply {
-                                    if (effectiveTitle.isNotBlank()) put(MediaStore.Audio.Media.TITLE, effectiveTitle)
-                                    if (beforeDateAddedSec > 0L) put(MediaStore.Audio.Media.DATE_ADDED, beforeDateAddedSec)
-                                }
-                                return@withContext AudioFileUpdateResult.Failure(
-                                    kind = AudioFileEditFailureKind.PERMISSION_DENIED,
-                                    message = titleOnlyResult.reason,
-                                    recoverableIntentSender = retryConsentSender,
-                                    permissionTargetUri = sourceUri.toString(),
-                                    backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
-                                    pendingMetadataValues = retryValues,
-                                    pendingDateModifiedSec = beforeDateModifiedSec,
-                                    pendingDateAddedSec = beforeDateAddedSec,
-                                    pendingExpectedTitle = effectiveTitle,
-                                    pendingExpectedFileName = currentFileName,
-                                    pendingExpectedSizeBytes = expectedWorkingSize,
-                                    pendingClearIsPending = false,
-                                    pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
-                                    pendingBeforeLastModifiedMs = beforeLastModifiedMs,
-                                    pendingCandidatePaths = candidatePaths,
-                                    pendingWriteBeforeCommit = true,
-                                )
-                            }
-                            return@withContext AudioFileUpdateResult.Failure(
-                                kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
-                                message = titleOnlyResult.reason,
-                                backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
-                                pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
-                            )
-                        }
-                    }
+                    // For renameFile=false: never touch IS_PENDING and never pre-update MediaStore.
+                    // Write bytes in place to the same URI, fsync+close, set lastModified=now,
+                    // scanFile on the real path, then verify MediaStore TITLE matches the file tag.
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Step 5 (in-place, no IS_PENDING): skipping pre-write MediaStore update for trackId=${track.id} uri=$sourceUri renameFile=$renameFile",
+                    )
                 } else {
                     // Rename updates DISPLAY_NAME only and NEVER puts an existing (or non-owned) file into IS_PENDING=1.
                     val updateOutcome = updateDisplayNameOnlyOutcome(
@@ -763,35 +675,44 @@ class AudioFileTitleUpdater @Inject constructor(
                         message = "Step 6 write failed trackId=${track.id} uri=$finalUri written=$writtenBytes expected=$expectedWorkingSize opened=${writeOutcome.openedForWrite}; rolling back metadata & backup",
                         throwable = writeOutcome.failure,
                     )
-                    val restoreOutcome = restoreAndRevertMetadata(
-                        backupFile = backupFile,
-                        currentUri = finalUri,
-                        originalFileName = currentFileName,
-                        attemptedFileName = if (shouldRename) uniqueFileName else currentFileName,
-                        originalTitle = track.originalTitle.ifBlank { track.title },
-                        isSafTrack = isSafTrack,
-                        snapshot = snapshot,
-                        savedVolumeName = savedVolumeName,
-                        mimeType = track.mimeType,
-                        fallbackOriginalUri = sourceUri,
-                        allowInsertFallback = false,
-                        renameCommitted = renameCommitted,
-                        originalDateAddedSec = beforeDateAddedSec,
-                        originalDateModifiedSec = beforeDateModifiedSec,
-                        clearPending = markedPending || isMediaStoreRowPending(finalUri),
-                        restoreBytes = originalPossiblyModified,
-                    )
-                    clearPendingIfRowPending(finalUri)
-                    clearPendingIfRowPending(sourceUri)
+                    val needsRollback = originalPossiblyModified || renameCommitted || metadataUpdatedBeforeWrite
+                    val restoreOutcome = if (needsRollback) {
+                        restoreAndRevertMetadata(
+                            backupFile = backupFile,
+                            currentUri = finalUri,
+                            originalFileName = currentFileName,
+                            attemptedFileName = if (shouldRename) uniqueFileName else currentFileName,
+                            originalTitle = track.originalTitle.ifBlank { track.title },
+                            isSafTrack = isSafTrack,
+                            snapshot = snapshot,
+                            savedVolumeName = savedVolumeName,
+                            mimeType = track.mimeType,
+                            fallbackOriginalUri = sourceUri,
+                            allowInsertFallback = false,
+                            renameCommitted = renameCommitted,
+                            originalDateAddedSec = beforeDateAddedSec,
+                            originalDateModifiedSec = beforeDateModifiedSec,
+                            clearPending = shouldRename && (markedPending || isMediaStoreRowPending(finalUri)),
+                            restoreBytes = originalPossiblyModified,
+                        )
+                    } else {
+                        null
+                    }
+                    if (shouldRename || markedPending) {
+                        clearPendingIfRowPending(finalUri)
+                        clearPendingIfRowPending(sourceUri)
+                    }
                     markedPending = false
+                    val directSec = writeOutcome.failure as? SecurityException
+                    val preWritePermissionFailure = directSec != null && !originalPossiblyModified && !renameCommitted
+                    keepPendingArtifactsForRetry = preWritePermissionFailure
                     keepArtifactsOnFailure = true
                     onRollbackAfterPrepare()
-                    val directSec = writeOutcome.failure as? SecurityException
-                    val effectiveSec = directSec ?: restoreOutcome.securityException
-                    val permissionUri = if (directSec != null) finalUri else restoreOutcome.permissionTargetUri
+                    val effectiveSec = directSec ?: restoreOutcome?.securityException
+                    val permissionUri = if (directSec != null) finalUri else restoreOutcome?.permissionTargetUri
                     val recoverableSender = when {
                         directSec != null -> extractRecoverableIntentSender(directSec, finalUri)
-                        restoreOutcome.recoverableIntentSender != null -> restoreOutcome.recoverableIntentSender
+                        restoreOutcome?.recoverableIntentSender != null -> restoreOutcome.recoverableIntentSender
                         effectiveSec != null -> extractRecoverableIntentSender(effectiveSec, permissionUri)
                         else -> null
                     }
@@ -808,13 +729,14 @@ class AudioFileTitleUpdater @Inject constructor(
                         permissionTargetUri = permissionUri?.toString(),
                         backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
                         pendingWorkingFilePath = if (workingFile.exists()) workingFile.absolutePath else null,
+                        pendingWriteBeforeCommit = preWritePermissionFailure,
                     )
                 }
                 AppErrorLog.info(tag = TAG, message = "Step 6 OK: wrote $writtenBytes bytes to URI $finalUri")
             }
 
-            // Clear IS_PENDING=0 after writing only if we marked it or MediaProvider put the row into IS_PENDING=1.
-            if (!isSafTrack && (markedPending || isMediaStoreRowPending(finalUri))) {
+            // Clear IS_PENDING=0 after writing only on rename paths if we marked it or MediaProvider set IS_PENDING=1.
+            if (!isSafTrack && shouldRename && (markedPending || isMediaStoreRowPending(finalUri))) {
                 clearMediaStorePendingBestEffort(
                     uri = finalUri,
                     volumeName = savedVolumeName,
@@ -904,11 +826,13 @@ class AudioFileTitleUpdater @Inject constructor(
                     renameCommitted = renameCommitted,
                     originalDateAddedSec = beforeDateAddedSec,
                     originalDateModifiedSec = beforeDateModifiedSec,
-                    clearPending = markedPending || isMediaStoreRowPending(finalUri),
+                    clearPending = shouldRename && (markedPending || isMediaStoreRowPending(finalUri)),
                     restoreBytes = originalPossiblyModified,
                 )
-                clearPendingIfRowPending(finalUri)
-                clearPendingIfRowPending(sourceUri)
+                if (shouldRename || markedPending) {
+                    clearPendingIfRowPending(finalUri)
+                    clearPendingIfRowPending(sourceUri)
+                }
                 markedPending = false
                 onRollbackAfterPrepare()
                 val hasRecoverablePermission = restoreOutcome.securityException != null &&
@@ -935,7 +859,6 @@ class AudioFileTitleUpdater @Inject constructor(
                 )
             }
 
-            postWriteVerified = true
             val preScanSnapshot = if (isSafTrack) null else queryTrackFileSnapshotOrNull(finalUri)
             val candidateDisplayNameForPath = preScanSnapshot?.displayName?.ifBlank { null } ?: uniqueFileName
             val scanPath = if (isSafTrack) {
@@ -949,6 +872,36 @@ class AudioFileTitleUpdater @Inject constructor(
                     beforeFilePath,
                 ).firstOrNull { it.isNotBlank() }
             }
+
+            // For renameFile=false: set lastModified to now before scanFile so MediaScanner re-reads the file.
+            // Never restore the old lastModified afterwards.
+            val touchStatus = if (!isSafTrack && !shouldRename) {
+                val nowMsForTouch = System.currentTimeMillis()
+                val result = if (!scanPath.isNullOrBlank()) {
+                    val realFile = File(scanPath)
+                    if (runCatching { realFile.exists() }.getOrDefault(false)) {
+                        val touched = runCatching { realFile.setLastModified(nowMsForTouch) }
+                        if (touched.getOrDefault(false)) {
+                            "updated(${realFile.lastModified()}ms)"
+                        } else {
+                            "failed(${touched.exceptionOrNull()?.javaClass?.simpleName ?: "returned_false"})"
+                        }
+                    } else {
+                        "missing_file"
+                    }
+                } else {
+                    "no_path"
+                }
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Step 7 setLastModified(now=$nowMsForTouch) path='${scanPath.orEmpty()}' result=$result",
+                )
+                result
+            } else {
+                "skipped"
+            }
+
+            var scannedCanonicalUri: Uri? = null
             val scanStatus = if (isSafTrack) {
                 "skipped_saf"
             } else if (scanPath.isNullOrBlank()) {
@@ -960,7 +913,15 @@ class AudioFileTitleUpdater @Inject constructor(
                 )
                 if (scannedUri != null && scannedUri != Uri.EMPTY && isMediaStoreUri(scannedUri)) {
                     val canonicalScanned = AudioWriteRequestHelper.toCanonicalAudioUri(scannedUri)
-                    if (canonicalScanned != finalUri && isUriReadable(canonicalScanned)) {
+                    scannedCanonicalUri = canonicalScanned
+                    if (shouldRename) {
+                        if (canonicalScanned != finalUri && isUriReadable(canonicalScanned)) {
+                            finalUri = canonicalScanned
+                            if (finalUri != sourceUri) {
+                                renamedUri = finalUri
+                            }
+                        }
+                    } else if (canonicalScanned != finalUri && !isUriReadable(finalUri) && isUriReadable(canonicalScanned)) {
                         finalUri = canonicalScanned
                         if (finalUri != sourceUri) {
                             renamedUri = finalUri
@@ -970,6 +931,52 @@ class AudioFileTitleUpdater @Inject constructor(
                 "scanned:${scannedUri ?: "null"}"
             }
 
+            var postScanRow: PostScanMediaStoreRow? = if (!isSafTrack) {
+                queryPostScanMediaStoreRow(finalUri)
+                    ?: scannedCanonicalUri?.takeIf { it != finalUri }?.let(::queryPostScanMediaStoreRow)
+            } else {
+                null
+            }
+
+            if (!isSafTrack && !shouldRename) {
+                val expectedTagTitle = cleanTitle.ifBlank {
+                    verifiedTagTitle.ifBlank { tagEditor.readEmbeddedTitle(workingFile).orEmpty() }
+                }.trim()
+                AppErrorLog.info(
+                    tag = TAG,
+                    message = "Step 7 post-scan MediaStore row uri=$finalUri " +
+                        "TITLE='${postScanRow?.title}' ALBUM_ID=${postScanRow?.albumId} " +
+                        "DATE_MODIFIED=${postScanRow?.dateModifiedSec} " +
+                        "GENERATION_MODIFIED=${postScanRow?.generationModified} " +
+                        "expectedTagTitle='$expectedTagTitle' scan=$scanStatus touch=$touchStatus",
+                )
+                if (expectedTagTitle.isNotEmpty()) {
+                    val actualMediaStoreTitle = postScanRow?.title?.trim()
+                    if (postScanRow == null || actualMediaStoreTitle != expectedTagTitle) {
+                        val mismatchMsg = if (postScanRow == null) {
+                            "MediaStore row missing after scanFile for $finalUri (expected TITLE='$expectedTagTitle')"
+                        } else {
+                            "MediaStore TITLE mismatch after scanFile (mediaStore='${postScanRow.title.orEmpty()}', fileTag='$expectedTagTitle')"
+                        }
+                        AppErrorLog.record(
+                            tag = TAG,
+                            message = "Step 7 FAILED: $mismatchMsg uri=$finalUri " +
+                                "TITLE='${postScanRow?.title}' ALBUM_ID=${postScanRow?.albumId} " +
+                                "DATE_MODIFIED=${postScanRow?.dateModifiedSec} " +
+                                "GENERATION_MODIFIED=${postScanRow?.generationModified}",
+                        )
+                        keepArtifactsOnFailure = true
+                        onRollbackAfterPrepare()
+                        return@withContext AudioFileUpdateResult.Failure(
+                            kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                            message = mismatchMsg,
+                            backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                        )
+                    }
+                }
+            }
+
+            postWriteVerified = true
             var updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
             if (!isSafTrack && beforeDateAddedSec > 0L && updatedSnapshot.dateAddedSec > 0L &&
                 updatedSnapshot.dateAddedSec != beforeDateAddedSec
@@ -979,6 +986,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 }
                 runCatching { contentResolver.update(finalUri, keepAddedValues, null, null) }
                 updatedSnapshot = queryTrackFileSnapshot(finalUri, track, isSafTrack)
+                postScanRow = queryPostScanMediaStoreRow(finalUri) ?: postScanRow
             }
             val resolvedFileName = updatedSnapshot.displayName.ifBlank { uniqueFileName }
             val resolvedSize = expectedWorkingSize.takeIf { it > 0L }
@@ -1025,7 +1033,9 @@ class AudioFileTitleUpdater @Inject constructor(
             AppErrorLog.info(
                 tag = TAG,
                 message = "Step 7 OK: post-write verify passed oldTrackId=${track.id} newTrackId=$resolvedTrackId " +
-                    "finalName='$resolvedFileName' size=$resolvedSize dateMod=$effectiveDateModified scan=$scanStatus uri=$finalUri",
+                    "finalName='$resolvedFileName' size=$resolvedSize dateMod=$effectiveDateModified " +
+                    "TITLE='${postScanRow?.title}' ALBUM_ID=${postScanRow?.albumId} " +
+                    "GENERATION_MODIFIED=${postScanRow?.generationModified} scan=$scanStatus uri=$finalUri",
             )
             AppErrorLog.info(
                 tag = TAG,
@@ -1033,7 +1043,7 @@ class AudioFileTitleUpdater @Inject constructor(
                     "beforeDateAddedSec=$beforeDateAddedSec afterDateAddedSec=$afterDateAddedSec " +
                     "beforeDateModifiedSec=$beforeDateModifiedSec afterDateModifiedSec=$effectiveDateModified " +
                     "beforeFileLastModifiedMs=$beforeLastModifiedMs afterFileLastModifiedMs=$loggedAfterLastModifiedMs " +
-                    "scanFile=$scanStatus oldName='$currentFileName' newName='$resolvedFileName' renameFile=$renameFile",
+                    "scanFile=$scanStatus touch=$touchStatus oldName='$currentFileName' newName='$resolvedFileName' renameFile=$renameFile",
             )
 
             AudioFileUpdateResult.Success(
@@ -1147,8 +1157,8 @@ class AudioFileTitleUpdater @Inject constructor(
                 },
             )
         } finally {
-            if (!postWriteVerified && !isSafTrack) {
-                // On ANY failure, always make sure IS_PENDING is never left as 1 (even if preserving artifacts).
+            if (!postWriteVerified && !isSafTrack && (shouldRename || markedPending)) {
+                // On rename failures, always make sure IS_PENDING is never left as 1 (even if preserving artifacts).
                 val urisToCheck = listOfNotNull(renamedUri, sourceUri).distinct()
                 val candidateNames = listOf(attemptedFileName, currentFileName)
                     .filter { it.isNotBlank() }
@@ -2189,6 +2199,9 @@ class AudioFileTitleUpdater @Inject constructor(
                             }
                             out.flush()
                             runCatching { descriptor.fileDescriptor.sync() }
+                                .onFailure { t ->
+                                    AppErrorLog.warn(TAG, "fsync failed for $destUri", t)
+                                }
                         }
                     }
                 }
@@ -2501,6 +2514,43 @@ class AudioFileTitleUpdater @Inject constructor(
         }
         return null
     }
+
+    private data class PostScanMediaStoreRow(
+        val title: String?,
+        val albumId: Long?,
+        val dateModifiedSec: Long?,
+        val generationModified: Long?,
+    )
+
+    private fun queryPostScanMediaStoreRow(uri: Uri): PostScanMediaStoreRow? = runCatching {
+        val projection = buildList {
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.DATE_MODIFIED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.MediaColumns.GENERATION_MODIFIED)
+            }
+        }.toTypedArray()
+        contentResolver.query(uri, projection, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            val titleIdx = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
+            val albumIdx = c.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+            val modIdx = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val genIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                c.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED)
+            } else {
+                -1
+            }
+            PostScanMediaStoreRow(
+                title = if (titleIdx >= 0 && !c.isNull(titleIdx)) c.getString(titleIdx) else null,
+                albumId = if (albumIdx >= 0 && !c.isNull(albumIdx)) c.getLong(albumIdx) else null,
+                dateModifiedSec = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else null,
+                generationModified = if (genIdx >= 0 && !c.isNull(genIdx)) c.getLong(genIdx) else null,
+            )
+        }
+    }.onFailure { t ->
+        AppErrorLog.warn(TAG, "queryPostScanMediaStoreRow failed for $uri", t)
+    }.getOrNull()
 
     private fun queryMediaStoreTitle(uri: Uri): String? = runCatching {
         contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.TITLE), null, null, null)?.use { c ->

@@ -466,7 +466,12 @@ class ApplyTitleToFileTest {
                     }
                 },
                 ioDispatcher = Dispatchers.Unconfined,
-            )
+            ).apply {
+                mediaScannerOverride = { _, _ ->
+                    provider.titleMetadata = "Updated Live Track"
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
+                }
+            }
             val repo = LocalMediaLibraryRepository(
                 context = context,
                 trackDao = db.trackDao(),
@@ -726,7 +731,12 @@ class ApplyTitleToFileTest {
                 contentResolver = context.contentResolver,
                 tagEditor = tagEditor,
                 ioDispatcher = Dispatchers.Unconfined,
-            )
+            ).apply {
+                mediaScannerOverride = { _, _ ->
+                    provider.titleMetadata = "Verified 507"
+                    Uri.parse("content://media/external_primary/audio/media/507")
+                }
+            }
 
             val result = updater.updateTitleAndFileName(
                 track = sampleMediaTrack(id = 507L, title = "track_507", fileName = "track_507.mp3"),
@@ -803,7 +813,12 @@ class ApplyTitleToFileTest {
                         }
                     },
                     ioDispatcher = Dispatchers.Unconfined,
-                ),
+                ).apply {
+                    mediaScannerOverride = { _, _ ->
+                        emptyScanProvider.titleMetadata = "Protected Renamed"
+                        Uri.parse("content://media/external_primary/audio/media/$trackId")
+                    }
+                },
             )
 
             // Trigger file edit (adds trackId to recentEditExpiryByTrackId grace window on completion)
@@ -835,11 +850,21 @@ class ApplyTitleToFileTest {
         initialName: String,
     ) : ContentProvider() {
         var displayName: String = initialName
+        var titleMetadata: String = initialName.substringBeforeLast('.')
         override fun onCreate(): Boolean = true
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
             return if (uri.lastPathSegment == trackId.toString()) {
-                MatrixCursor(arrayOf(MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED, MediaStore.Audio.Media.RELATIVE_PATH)).apply {
-                    addRow(arrayOf<Any>(displayName, backingFile.length(), 1_700_000_500L, "Music/"))
+                MatrixCursor(
+                    arrayOf(
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ALBUM_ID,
+                    ),
+                ).apply {
+                    addRow(arrayOf<Any>(displayName, backingFile.length(), 1_700_000_500L, "Music/", titleMetadata, 12L))
                 }
             } else {
                 // Empty collection cursor simulating MediaStore temporarily omitting item mid-edit
@@ -858,6 +883,7 @@ class ApplyTitleToFileTest {
         }
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
             values?.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)?.let { displayName = it }
+            values?.getAsString(MediaStore.Audio.Media.TITLE)?.let { titleMetadata = it }
             return 1
         }
         override fun getType(uri: Uri): String = "audio/mpeg"
@@ -933,9 +959,11 @@ class ApplyTitleToFileTest {
                         MediaStore.Audio.Media.SIZE,
                         MediaStore.Audio.Media.DATE_MODIFIED,
                         MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ALBUM_ID,
                     ),
                 ).apply {
-                    addRow(arrayOf<Any>(displayName, backingFile.length(), 1_700_000_123L, "Music/"))
+                    addRow(arrayOf<Any>(displayName, backingFile.length(), 1_700_000_123L, "Music/", titleMetadata, 42L))
                 }
             } else {
                 MatrixCursor(
@@ -1338,7 +1366,12 @@ class ApplyTitleToFileTest {
                     return TagEditResult.Success(newTitle)
                 }
             }
-            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined)
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined).apply {
+                mediaScannerOverride = { _, _ ->
+                    provider.titleMetadata = "Lock Track Renamed"
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
+                }
+            }
             val repo = LocalMediaLibraryRepository(
                 context = app,
                 trackDao = db.trackDao(),
@@ -1594,7 +1627,7 @@ class ApplyTitleToFileTest {
                 AudioFileEditFailureKind.PERMISSION_DENIED,
                 (result as AudioFileUpdateResult.Failure).kind,
             )
-            assertTrue("Update-before-write ran before openFile(w)", updateCalled)
+            assertFalse("No pre-write update or IS_PENDING should run before openFile(w) when renameFile=false", updateCalled)
             assertTrue(rollbackNotified)
             assertArrayEquals(originalBytes, backingFile.readBytes())
         }
@@ -2426,7 +2459,11 @@ class ApplyTitleToFileTest {
 
             var sentDisplayName: String? = null
             var sentTitle: String? = null
+            var sentPending: Int? = null
+            var currentTitle = "Original Track"
             var currentDateMod = originalDateModifiedSec
+            val albumIdValue = 777L
+            val generationModifiedValue = 42L
             val provider = object : ContentProvider() {
                 override fun onCreate(): Boolean = true
                 override fun query(
@@ -2446,6 +2483,8 @@ class ApplyTitleToFileTest {
                         @Suppress("DEPRECATION")
                         MediaStore.Audio.Media.DATA,
                         MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ALBUM_ID,
+                        MediaStore.MediaColumns.GENERATION_MODIFIED,
                     )
                     return MatrixCursor(cols).apply {
                         addRow(
@@ -2457,7 +2496,9 @@ class ApplyTitleToFileTest {
                                 currentDateMod,
                                 "Music/",
                                 backingFile.absolutePath,
-                                sentTitle ?: "Original Track",
+                                currentTitle,
+                                albumIdValue,
+                                generationModifiedValue,
                             ),
                         )
                     }
@@ -2466,6 +2507,9 @@ class ApplyTitleToFileTest {
                 override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
                     if (values?.containsKey(MediaStore.Audio.Media.DISPLAY_NAME) == true) {
                         sentDisplayName = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
+                    }
+                    if (values?.containsKey(MediaStore.Audio.Media.IS_PENDING) == true) {
+                        sentPending = values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)
                     }
                     values?.getAsString(MediaStore.Audio.Media.TITLE)?.let { sentTitle = it }
                     return 1
@@ -2515,10 +2559,13 @@ class ApplyTitleToFileTest {
                 }
             }
             var scannedPath: String? = null
+            var fileLastModifiedAtScanMs = 0L
             val updater = AudioFileTitleUpdater(app, app.contentResolver, tagEditor, Dispatchers.Unconfined).apply {
                 mediaScannerOverride = { path, _ ->
                     scannedPath = path
-                    null
+                    fileLastModifiedAtScanMs = File(path).lastModified()
+                    currentTitle = "New Embedded Title"
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
                 }
             }
             val repo = LocalMediaLibraryRepository(
@@ -2552,11 +2599,13 @@ class ApplyTitleToFileTest {
             assertTrue("Expected Success but got $res", res is AudioFileUpdateResult.Success)
             val ok = res as AudioFileUpdateResult.Success
             assertNull("DISPLAY_NAME must NOT be passed when renameFile=false", sentDisplayName)
-            assertEquals("New Embedded Title", sentTitle)
+            assertNull("IS_PENDING must NEVER be set when renameFile=false", sentPending)
+            assertNull("Pre-write TITLE update must NOT be called when renameFile=false", sentTitle)
             assertEquals("original_track.mp3", ok.newFileName)
             assertEquals(trackId, ok.newTrackId)
             assertEquals("content://media/external_primary/audio/media/$trackId", ok.newContentUri)
             assertEquals(backingFile.absolutePath, scannedPath)
+            assertTrue("lastModified must be updated to now before scanFile", fileLastModifiedAtScanMs > originalLastModifiedMs)
             assertEquals(originalDateModifiedSec + 600L, ok.newDateModifiedSec)
 
             val dbTrack = db.trackDao().getTrackById(trackId)!!
@@ -2569,7 +2618,7 @@ class ApplyTitleToFileTest {
             val logDeadlineMs = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < logDeadlineMs) {
                 val snapshot = com.vplayer.core.data.logging.AppErrorLog.logText.value
-                if (snapshot.contains("BEFORE edit") && snapshot.contains("AFTER edit")) break
+                if (snapshot.contains("BEFORE edit") && snapshot.contains("AFTER edit") && snapshot.contains("GENERATION_MODIFIED")) break
                 Thread.sleep(10L)
             }
             val logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
@@ -2577,6 +2626,10 @@ class ApplyTitleToFileTest {
             assertTrue(logText.contains("mediaStoreId=$trackId"))
             assertTrue(logText.contains("dateAddedSec=$originalDateAddedSec"))
             assertTrue(logText.contains("beforeFileLastModifiedMs=$originalLastModifiedMs"))
+            assertTrue("Expected post-scan MediaStore row log with TITLE, ALBUM_ID, DATE_MODIFIED, GENERATION_MODIFIED, was:\n$logText", logText.contains("TITLE='New Embedded Title'"))
+            assertTrue(logText.contains("ALBUM_ID=$albumIdValue"))
+            assertTrue(logText.contains("DATE_MODIFIED=${originalDateModifiedSec + 600L}"))
+            assertTrue(logText.contains("GENERATION_MODIFIED=$generationModifiedValue"))
             assertTrue("Expected AFTER edit log with ID, dates, and scan status", logText.contains("AFTER edit"))
             assertTrue(logText.contains("oldMediaStoreId=$trackId newMediaStoreId=$trackId"))
             assertTrue(logText.contains("beforeDateAddedSec=$originalDateAddedSec afterDateAddedSec=$originalDateAddedSec"))
@@ -3295,7 +3348,13 @@ class ApplyTitleToFileTest {
                     return TagEditResult.Success(newTitle)
                 }
             }
-            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
+                mediaScannerOverride = { _, _ ->
+                    currentTitle = "Telegram New"
+                    currentDateMod = originalDateModifiedSec + 600L
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
+                }
+            }
             val track = sampleMediaTrack(
                 id = trackId,
                 title = "Telegram Old",
@@ -3385,6 +3444,19 @@ class ApplyTitleToFileTest {
                     }
                 }
                 override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    if (mode.contains("w") && !grantConsent) {
+                        val action = android.app.RemoteAction(
+                            android.graphics.drawable.Icon.createWithContentUri(uri),
+                            "Allow",
+                            "Allow write",
+                            consentIntent,
+                        )
+                        throw android.app.RecoverableSecurityException(
+                            SecurityException("No access to $uri"),
+                            "Allow edit",
+                            action,
+                        )
+                    }
                     val flags = when {
                         mode.contains("w") && mode.contains("t") ->
                             ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
@@ -3403,21 +3475,7 @@ class ApplyTitleToFileTest {
                     selectionArgs: Array<out String>?,
                 ): Int {
                     updateUris += uri.toString()
-                    if (!grantConsent) {
-                        val action = android.app.RemoteAction(
-                            android.graphics.drawable.Icon.createWithContentUri(uri),
-                            "Allow",
-                            "Allow write",
-                            consentIntent,
-                        )
-                        throw android.app.RecoverableSecurityException(
-                            SecurityException("No access to $uri"),
-                            "Allow edit",
-                            action,
-                        )
-                    }
                     values?.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
-                    // Simulate MediaProvider updating DATE_MODIFIED when row metadata is saved.
                     currentDateMod = originalDateModifiedSec + 99_999L
                     return 1
                 }
@@ -3435,7 +3493,9 @@ class ApplyTitleToFileTest {
             val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
                 mediaScannerOverride = { _, _ ->
                     scanCalled = true
-                    null
+                    currentTitle = "New Pending"
+                    currentDateMod = originalDateModifiedSec + 99_999L
+                    Uri.parse(canonicalUri)
                 }
             }
             val track = sampleMediaTrack(
@@ -3454,35 +3514,22 @@ class ApplyTitleToFileTest {
             assertTrue("Expected pending Failure, got $firstResult", firstResult is AudioFileUpdateResult.Failure)
             val failure = firstResult as AudioFileUpdateResult.Failure
             assertEquals(AudioFileEditFailureKind.PERMISSION_DENIED, failure.kind)
+            assertTrue("Must mark pendingWriteBeforeCommit=true on pre-write SecurityException", failure.pendingWriteBeforeCommit)
             assertFalse("Must NOT fall back to MediaScannerConnection.scanFile on SecurityException", scanCalled)
+            assertTrue("Must NOT call contentResolver.update when renameFile=false", updateUris.isEmpty())
             assertEquals(canonicalUri, failure.permissionTargetUri)
             assertNotNull("Must expose RecoverableSecurityException IntentSender", failure.recoverableIntentSender)
-            assertNotNull("Must retain pendingMetadataValues", failure.pendingMetadataValues)
-            assertFalse(
-                "pendingMetadataValues must NOT force DATE_MODIFIED",
-                failure.pendingMetadataValues!!.containsKey(MediaStore.Audio.Media.DATE_MODIFIED),
-            )
             val backupPath = failure.backupFilePath
             assertNotNull("Backup file must be retained while pending consent", backupPath)
             assertTrue(File(backupPath!!).exists())
 
-            // Simulate user clicking "Allow" in system dialog and retrying directly on saved URI + ContentValues.
+            // Simulate user clicking "Allow" in system dialog and retrying in-place write.
             grantConsent = true
-            val retryResult = updater.retryPendingMetadataUpdate(
-                targetUriString = failure.permissionTargetUri!!,
-                pendingValues = failure.pendingMetadataValues!!,
-                originalDateAddedSec = failure.pendingDateAddedSec,
-                originalDateModifiedSec = failure.pendingDateModifiedSec,
-                clearPending = failure.pendingClearIsPending,
-                expectedTitle = failure.pendingExpectedTitle,
-                expectedFileName = failure.pendingExpectedFileName,
-                expectedSizeBytes = failure.pendingExpectedSizeBytes,
-                backupFilePath = failure.backupFilePath,
-                workingFilePath = failure.pendingWorkingFilePath,
-                beforeLastModifiedMs = failure.pendingBeforeLastModifiedMs,
-                candidatePaths = failure.pendingCandidatePaths,
-                fallbackTrackId = trackId,
-                mimeType = track.mimeType,
+            val retryResult = updater.updateTitleAndFileName(
+                track = track.copy(contentUri = failure.permissionTargetUri!!),
+                requestedTitle = "New Pending",
+                renameFile = false,
+                writePermissionGranted = true,
             )
             assertTrue("Expected Success after retry, got $retryResult", retryResult is AudioFileUpdateResult.Success)
             val ok = retryResult as AudioFileUpdateResult.Success
@@ -3490,13 +3537,9 @@ class ApplyTitleToFileTest {
             assertEquals("New Pending", currentTitle)
             assertEquals(originalDateModifiedSec + 99_999L, currentDateMod)
             assertEquals(originalDateModifiedSec + 99_999L, ok.newDateModifiedSec)
-            assertFalse("Backup must be deleted after verified retry success", File(backupPath).exists())
-            assertFalse("Working file must be deleted after verified retry success", failure.pendingWorkingFilePath?.let { File(it).exists() } == true)
+            assertTrue("lastModified must NOT be restored on success", backingFile.lastModified() > originalLastModifiedMs)
             assertTrue("Expected post-edit MediaScannerConnection.scanFile call", scanCalled)
-            assertTrue(
-                "All update URIs must be canonical external_primary, got: $updateUris",
-                updateUris.all { it == canonicalUri },
-            )
+            assertTrue("Must never set IS_PENDING or pre-update MediaStore on renameFile=false", updateUris.isEmpty())
         }
 
     @Test
@@ -3597,7 +3640,9 @@ class ApplyTitleToFileTest {
             val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
                 mediaScannerOverride = { _, _ ->
                     scanCalled = true
-                    null
+                    currentTitle = "New Date"
+                    currentDateMod = originalDateModifiedSec + 50_000L
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
                 }
             }
             val track = sampleMediaTrack(
@@ -3620,13 +3665,7 @@ class ApplyTitleToFileTest {
             assertEquals(originalDateModifiedSec + 50_000L, ok.newDateModifiedSec)
             assertTrue("lastModified must NOT be restored after success", backingFile.lastModified() > originalLastModifiedMs)
             assertTrue("MediaScannerConnection.scanFile must be called", scanCalled)
-            assertEquals(
-                listOf(
-                    originalDateAddedSec to null,
-                    null to null,
-                ),
-                recordedUpdates,
-            )
+            assertTrue("No pre-write contentResolver.update should be issued on renameFile=false", recordedUpdates.isEmpty())
         }
 
     @Test
@@ -3737,7 +3776,9 @@ class ApplyTitleToFileTest {
                 }
                 mediaScannerOverride = { _, _ ->
                     scanCalled = true
-                    null
+                    currentTitle = "MONTAGEM TENTA CLEAN"
+                    currentDateMod = originalDateModifiedSec + 44_444L
+                    Uri.parse(canonicalUri)
                 }
             }
             val track = sampleMediaTrack(
@@ -3784,7 +3825,7 @@ class ApplyTitleToFileTest {
             assertTrue("Expected Success after RESULT_OK, got $approved", approved is AudioFileUpdateResult.Success)
             val ok = approved as AudioFileUpdateResult.Success
             assertTrue(writeOpened)
-            assertTrue(updateCalled)
+            assertFalse("renameFile=false must not pre-update MediaStore before/after in-place write", updateCalled)
             assertTrue(scanCalled)
             assertEquals("MONTAGEM TENTA CLEAN", currentTitle)
             assertEquals(originalDateModifiedSec + 44_444L, currentDateMod)
@@ -4173,17 +4214,24 @@ class ApplyTitleToFileTest {
         }
 
     @Test
-    fun `update-before-write returning 0 rows never opens file for write and preserves backup and working copy`(): Unit =
+    fun `renameFile=false fails and logs diagnostics when post-scan MediaStore TITLE does not match file tag`(): Unit =
         runBlocking {
             val app = ApplicationProvider.getApplicationContext<Application>()
+            com.vplayer.core.data.logging.AppErrorLog.init(app)
+            com.vplayer.core.data.logging.AppErrorLog.clear()
             val trackId = 1000552200L
-            val originalBytes = "ORIG_NO_WRITE".toByteArray()
-            val updatedBytes = "UPDATED_NO_WRITE".toByteArray()
-            val backingFile = File(app.cacheDir, "ubw_zero.mp3").apply {
+            val originalBytes = "ORIG_TITLE_MISMATCH".toByteArray()
+            val updatedBytes = "UPDATED_TITLE_MISMATCH".toByteArray()
+            val originalLastModifiedMs = 1_670_000_500_000L
+            val backingFile = File(app.cacheDir, "post_scan_mismatch.mp3").apply {
                 writeBytes(originalBytes)
+                setLastModified(originalLastModifiedMs)
                 tempFiles.add(this)
             }
             var writeOpened = false
+            var sentPending: Int? = null
+            var updateCount = 0
+            var scanCalled = false
 
             val provider = object : ContentProvider() {
                 override fun onCreate(): Boolean = true
@@ -4195,42 +4243,56 @@ class ApplyTitleToFileTest {
                     selectionArgs: Array<out String>?,
                     sortOrder: String?,
                 ): Cursor {
-                    val cols = projection ?: arrayOf(
+                    val cols = arrayOf(
                         MediaStore.Audio.Media._ID,
                         MediaStore.Audio.Media.DISPLAY_NAME,
                         MediaStore.Audio.Media.RELATIVE_PATH,
                         MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ALBUM_ID,
                         MediaStore.Audio.Media.SIZE,
                         MediaStore.Audio.Media.DATE_ADDED,
                         MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.MediaColumns.GENERATION_MODIFIED,
                         MediaStore.Audio.Media.DATA,
                     )
                     return MatrixCursor(cols).apply {
-                        addRow(cols.map { col ->
-                            when (col) {
-                                MediaStore.Audio.Media._ID -> trackId
-                                MediaStore.Audio.Media.DISPLAY_NAME -> "ubw_zero.mp3"
-                                MediaStore.Audio.Media.RELATIVE_PATH -> "Music/Telegram/"
-                                MediaStore.Audio.Media.TITLE -> "Original"
-                                MediaStore.Audio.Media.SIZE -> backingFile.length()
-                                MediaStore.Audio.Media.DATE_ADDED -> 1_670_000_000L
-                                MediaStore.Audio.Media.DATE_MODIFIED -> 1_670_000_500L
-                                MediaStore.Audio.Media.DATA -> backingFile.absolutePath
-                                else -> null
-                            }
-                        })
+                        addRow(
+                            arrayOf<Any?>(
+                                trackId,
+                                "post_scan_mismatch.mp3",
+                                "Music/Telegram/",
+                                "Stale MediaStore Title",
+                                88L,
+                                backingFile.length(),
+                                1_670_000_000L,
+                                1_670_000_500L,
+                                19L,
+                                backingFile.absolutePath,
+                            ),
+                        )
                     }
                 }
                 override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-                    if (mode.contains("w")) writeOpened = true
-                    return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val flags = if (mode.contains("w")) {
+                        writeOpened = true
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, flags)
                 }
                 override fun update(
                     uri: Uri,
                     values: ContentValues?,
                     selection: String?,
                     selectionArgs: Array<out String>?,
-                ): Int = 0
+                ): Int {
+                    updateCount++
+                    if (values?.containsKey(MediaStore.Audio.Media.IS_PENDING) == true) {
+                        sentPending = values.getAsInteger(MediaStore.Audio.Media.IS_PENDING)
+                    }
+                    return 1
+                }
                 override fun insert(uri: Uri, values: ContentValues?): Uri? = null
                 override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
             }
@@ -4242,11 +4304,17 @@ class ApplyTitleToFileTest {
                     return TagEditResult.Success(newTitle)
                 }
             }
-            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
+                mediaScannerOverride = { _, _ ->
+                    scanCalled = true
+                    // Simulate MediaScanner NOT updating TITLE on Android 15.
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
+                }
+            }
             val track = sampleMediaTrack(
                 id = trackId,
-                title = "Original",
-                fileName = "ubw_zero.mp3",
+                title = "Stale MediaStore Title",
+                fileName = "post_scan_mismatch.mp3",
                 sizeBytes = originalBytes.size.toLong(),
             ).copy(
                 folderPath = "Music/Telegram/",
@@ -4256,18 +4324,36 @@ class ApplyTitleToFileTest {
 
             val res = updater.updateTitleAndFileName(
                 track = track,
-                requestedTitle = "Never Written",
+                requestedTitle = "Expected File Tag Title",
                 renameFile = false,
                 writePermissionGranted = true,
             )
-            assertTrue("Expected Failure when update-before-write returns 0 rows, got $res", res is AudioFileUpdateResult.Failure)
+            assertTrue("Expected Failure when post-scan MediaStore TITLE mismatches file tag, got $res", res is AudioFileUpdateResult.Failure)
             val failure = res as AudioFileUpdateResult.Failure
-            assertFalse("File MUST NOT be opened for write when update-before-write returned 0 rows", writeOpened)
-            assertArrayEquals(originalBytes, backingFile.readBytes())
+            assertEquals(AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED, failure.kind)
+            assertTrue("Expected in-place write to happen before scanFile", writeOpened)
+            assertTrue("Expected scanFile to run", scanCalled)
+            assertEquals("Must NEVER call contentResolver.update or set IS_PENDING on renameFile=false", 0, updateCount)
+            assertNull("IS_PENDING must NEVER be set", sentPending)
+            assertTrue("lastModified must NOT be restored to old value", backingFile.lastModified() > originalLastModifiedMs)
+            assertTrue(
+                "Failure message should explain TITLE mismatch, was: ${failure.message}",
+                failure.message.contains("TITLE mismatch", ignoreCase = true),
+            )
             assertNotNull("Backup file must be preserved on failure", failure.backupFilePath)
             assertTrue(File(failure.backupFilePath!!).exists())
-            assertNotNull("Working copy must be preserved on failure", failure.pendingWorkingFilePath)
-            assertTrue(File(failure.pendingWorkingFilePath!!).exists())
+
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                val txt = com.vplayer.core.data.logging.AppErrorLog.logText.value
+                if (txt.contains("GENERATION_MODIFIED=19") && txt.contains("Step 7 FAILED")) break
+                Thread.sleep(10L)
+            }
+            val logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
+            assertTrue(logText.contains("TITLE='Stale MediaStore Title'"))
+            assertTrue(logText.contains("ALBUM_ID=88"))
+            assertTrue(logText.contains("DATE_MODIFIED=1670000500"))
+            assertTrue(logText.contains("GENERATION_MODIFIED=19"))
         }
 
     @Test
@@ -4393,20 +4479,22 @@ class ApplyTitleToFileTest {
         }
 
     @Test
-    fun `title-only update returning 0 rows falls back to same DISPLAY_NAME on existing row`(): Unit =
+    fun `renameFile=false writes in place without pre-write update or IS_PENDING and updates via scanFile`(): Unit =
         runBlocking {
             val app = ApplicationProvider.getApplicationContext<Application>()
-            val backingFile = File(app.cacheDir, "fallback_same_name.mp3")
+            val backingFile = File(app.cacheDir, "in_place_scan_only.mp3")
             val originalBytes = ByteArray(1024) { (it % 43).toByte() }
             val updatedBytes = ByteArray(1080) { ((it + 5) % 43).toByte() }
             backingFile.writeBytes(originalBytes)
+            tempFiles.add(backingFile)
 
             val trackId = 1000155002L
             var currentTitle = "Original Title"
             val currentName = "telegram_audio.mp3"
             var currentDateMod = 1_665_000_300L
             val currentDateAdded = 1_665_000_000L
-            var sawSameNameFallback = false
+            var updateCalls = 0
+            var scanCalled = false
 
             val provider = object : ContentProvider() {
                 override fun onCreate(): Boolean = true
@@ -4420,22 +4508,26 @@ class ApplyTitleToFileTest {
                     val cols = arrayOf(
                         MediaStore.Audio.Media._ID,
                         MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ALBUM_ID,
                         MediaStore.Audio.Media.DISPLAY_NAME,
                         MediaStore.Audio.Media.SIZE,
                         MediaStore.Audio.Media.DATE_ADDED,
                         MediaStore.Audio.Media.DATE_MODIFIED,
                         MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.DATA,
                     )
                     return MatrixCursor(cols).apply {
                         addRow(
                             arrayOf<Any>(
                                 trackId,
                                 currentTitle,
+                                55L,
                                 currentName,
                                 backingFile.length(),
                                 currentDateAdded,
                                 currentDateMod,
                                 "Music/Telegram/",
+                                backingFile.absolutePath,
                             ),
                         )
                     }
@@ -4450,16 +4542,7 @@ class ApplyTitleToFileTest {
                     selection: String?,
                     selectionArgs: Array<out String>?,
                 ): Int {
-                    if (values == null) return 0
-                    val name = values.getAsString(MediaStore.Audio.Media.DISPLAY_NAME)
-                    // Simulate provider returning 0 rows when DISPLAY_NAME is omitted, but succeeding when kept.
-                    if (name == null) return 0
-                    if (name == currentName) {
-                        sawSameNameFallback = true
-                        values.getAsString(MediaStore.Audio.Media.TITLE)?.let { currentTitle = it }
-                        values.getAsLong(MediaStore.Audio.Media.DATE_MODIFIED)?.let { currentDateMod = it }
-                        return 1
-                    }
+                    updateCalls++
                     return 0
                 }
 
@@ -4480,7 +4563,14 @@ class ApplyTitleToFileTest {
                     return TagEditResult.Success(newTitle)
                 }
             }
-            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined)
+            val updater = AudioFileTitleUpdater(app, app.contentResolver, fakeTagEditor, Dispatchers.Unconfined).apply {
+                mediaScannerOverride = { _, _ ->
+                    scanCalled = true
+                    currentTitle = "Updated Title"
+                    currentDateMod = 1_665_000_999L
+                    Uri.parse("content://media/external_primary/audio/media/$trackId")
+                }
+            }
             val track = sampleMediaTrack(
                 id = trackId,
                 title = "Original Title",
@@ -4498,10 +4588,11 @@ class ApplyTitleToFileTest {
                 renameFile = false,
                 writePermissionGranted = true,
             )
-            assertTrue("Expected Success via same-DISPLAY_NAME fallback, got $res", res is AudioFileUpdateResult.Success)
-            assertTrue("Expected same-DISPLAY_NAME fallback to run", sawSameNameFallback)
+            assertTrue("Expected Success via in-place write + scanFile, got $res", res is AudioFileUpdateResult.Success)
+            assertEquals("Must never call contentResolver.update on renameFile=false", 0, updateCalls)
+            assertTrue("scanFile must run and be awaited", scanCalled)
             assertEquals("Updated Title", currentTitle)
-            assertEquals(1_665_000_300L, currentDateMod)
+            assertEquals(1_665_000_999L, currentDateMod)
             assertArrayEquals(updatedBytes, backingFile.readBytes())
         }
 
@@ -4657,6 +4748,7 @@ class ApplyTitleToFileTest {
             assertTrue(backingFile.setLastModified(initialDateModifiedSec * 1_000L))
 
             var currentDateMod = initialDateModifiedSec
+            var currentTitle = "Older Track"
             val provider = object : ContentProvider() {
                 override fun onCreate(): Boolean = true
                 override fun getType(uri: Uri): String = "audio/mpeg"
@@ -4670,6 +4762,7 @@ class ApplyTitleToFileTest {
                     val cols = projection ?: arrayOf(
                         MediaStore.Audio.Media._ID,
                         MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.TITLE,
                         MediaStore.Audio.Media.SIZE,
                         MediaStore.Audio.Media.DATE_ADDED,
                         MediaStore.Audio.Media.DATE_MODIFIED,
@@ -4681,6 +4774,7 @@ class ApplyTitleToFileTest {
                             when (col) {
                                 MediaStore.Audio.Media._ID -> olderTrackId
                                 MediaStore.Audio.Media.DISPLAY_NAME -> "older_added.mp3"
+                                MediaStore.Audio.Media.TITLE -> currentTitle
                                 MediaStore.Audio.Media.SIZE -> backingFile.length()
                                 MediaStore.Audio.Media.DATE_ADDED -> olderDateAddedSec
                                 MediaStore.Audio.Media.DATE_MODIFIED -> currentDateMod
@@ -4762,7 +4856,12 @@ class ApplyTitleToFileTest {
                         }
                     },
                     Dispatchers.Unconfined,
-                )
+                ).apply {
+                    mediaScannerOverride = { _, _ ->
+                        currentTitle = "Edited Older Track"
+                        Uri.parse("content://media/external_primary/audio/media/$olderTrackId")
+                    }
+                }
                 val repo = LocalMediaLibraryRepository(
                     context = app,
                     trackDao = db.trackDao(),

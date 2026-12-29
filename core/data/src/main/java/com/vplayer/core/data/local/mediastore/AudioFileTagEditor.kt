@@ -110,6 +110,11 @@ interface AudioFileTagEditor {
         expectedTitle = expectedTitle.orEmpty(),
         mimeType = mimeType,
     )
+
+    /**
+     * Reads the embedded `TITLE` tag from [file], returning `null` if unavailable or untagged.
+     */
+    fun readEmbeddedTitle(file: File): String? = null
 }
 
 /**
@@ -119,6 +124,23 @@ interface AudioFileTagEditor {
  */
 @Singleton
 class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
+
+    override fun readEmbeddedTitle(file: File): String? = runCatching {
+        if (!file.exists()) return null
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            val metadata = pfd.dup().use { dupPfd ->
+                TagLib.getMetadata(dupPfd.detachFd(), readPictures = false)
+            }
+            metadata
+                ?.propertyMap
+                ?.entries
+                ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
+                ?.value
+                ?.firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull()
 
     override fun verifyDestinationUri(
         context: Context,
