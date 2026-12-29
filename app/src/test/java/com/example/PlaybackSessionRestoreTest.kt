@@ -285,4 +285,69 @@ class PlaybackSessionRestoreTest {
             wavDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `seeking immediately after playTrack while player is preparing defers seek until seekable and reaches target position`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        val sessionStore = PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            sessionStore.clear()
+            prefsStore.setShuffleEnabled(false)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+
+        val wavDir = File(app.cacheDir, "immediate_seek_wavs").apply { mkdirs() }
+        val tracks = shortTracks(wavDir)
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val binder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))!!
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            binder,
+        )
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+            playbackSessionStore = sessionStore,
+        )
+
+        try {
+            // Fire playTrack and seekTo immediately before connect/prepare finishes (while PlaceholderTimeline is active)
+            controller.playTrack(tracks[0], tracks)
+            controller.seekTo(83_000L)
+
+            val deadline = System.currentTimeMillis() + 25_000L
+            while (System.currentTimeMillis() < deadline &&
+                (controller.uiState.value.positionMs < 83_000L ||
+                    (service.sessions.firstOrNull()?.player?.currentPosition ?: 0L) < 83_000L)
+            ) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15L)
+            }
+            val actualPos = service.sessions.firstOrNull()?.player?.currentPosition ?: 0L
+            assertTrue(
+                "Expected service player to reach >= 83_000ms after immediate seek during prepare, was $actualPos",
+                actualPos >= 83_000L,
+            )
+            assertTrue(
+                "Expected UI state positionMs >= 83_000ms, was ${controller.uiState.value.positionMs}",
+                controller.uiState.value.positionMs >= 83_000L,
+            )
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
+            service.awaitShutdownPersistenceForTesting()
+            runBlocking { sessionStore.clear() }
+            wavDir.deleteRecursively()
+        }
+    }
 }

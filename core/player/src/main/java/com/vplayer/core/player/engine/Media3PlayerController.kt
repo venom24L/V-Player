@@ -136,6 +136,22 @@ class Media3PlayerController private constructor(
     private var isMutatingControllerQueue: Boolean = false
     private val excludedLongTracksById = LinkedHashMap<Long, MediaTrack>()
     private val renamedTracksByOldId = java.util.concurrent.ConcurrentHashMap<Long, MediaTrack>()
+    private var pendingSeekTrackId: Long? = null
+    private var pendingSeekPositionMs: Long? = null
+    private var isApplyingPendingSeek: Boolean = false
+    private var inFlightPlayRequestSeq: Long? = null
+    private var deferredPlayStartPositionMs: Long? = null
+
+    private fun clearPendingSeek() {
+        pendingSeekTrackId = null
+        pendingSeekPositionMs = null
+    }
+
+    private fun cancelInFlightPlayRequest() {
+        pendingPlayRequestSeq++
+        inFlightPlayRequestSeq = null
+        deferredPlayStartPositionMs = null
+    }
 
     private fun resolveRemappedTrack(track: MediaTrack): MediaTrack {
         var current = track
@@ -290,6 +306,7 @@ class Media3PlayerController private constructor(
             }
             controllerFuture = null
             isAutoTransitionGapObserved = false
+            clearPendingSeek()
             stopPositionTicker()
         }
 
@@ -318,6 +335,10 @@ class Media3PlayerController private constructor(
             if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
                 isAutoTransitionGapObserved = false
             }
+            if (playbackState == Player.STATE_ENDED) {
+                clearPendingSeek()
+            }
+            mediaController?.let { applyPendingSeekIfReady(it) }
             syncFromController()
         }
 
@@ -329,6 +350,12 @@ class Media3PlayerController private constructor(
                     message = "Playlist updated: mediaItemCount=${controller?.mediaItemCount ?: 0} index=${controller?.currentMediaItemIndex ?: -1}",
                 )
             }
+            mediaController?.let { applyPendingSeekIfReady(it) }
+            syncFromController()
+        }
+
+        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+            mediaController?.let { applyPendingSeekIfReady(it) }
             syncFromController()
         }
 
@@ -349,6 +376,12 @@ class Media3PlayerController private constructor(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             isAutoTransitionGapObserved = false
+            val newMediaId = mediaItem?.mediaId?.toLongOrNull()
+            val pendingId = pendingSeekTrackId
+            if (pendingId != null && newMediaId != null && newMediaId != pendingId) {
+                clearPendingSeek()
+            }
+            mediaController?.let { applyPendingSeekIfReady(it) }
             syncFromController()
         }
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncFromController()
@@ -358,6 +391,7 @@ class Media3PlayerController private constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             isAutoTransitionGapObserved = false
+            clearPendingSeek()
             AppErrorLog.record(
                 tag = "MediaController.onPlayerError",
                 message = "code=${error.errorCodeName}(${error.errorCode}) trackId=${_uiState.value.currentTrack?.id} uri=${_uiState.value.currentTrack?.contentUri} msg=${error.message}",
@@ -384,6 +418,9 @@ class Media3PlayerController private constructor(
         val localQueue = resolveRemappedQueue(if (queue.isEmpty()) listOf(localTrack) else queue)
         val repo = mediaLibraryRepository
         val requestSeq = ++pendingPlayRequestSeq
+        inFlightPlayRequestSeq = null
+        deferredPlayStartPositionMs = null
+        clearPendingSeek()
 
         if (localTrack.id != track.id) {
             AppErrorLog.info(
@@ -418,6 +455,7 @@ class Media3PlayerController private constructor(
             val needsRepoRemap = repo.resolveCurrentTrackId(localTrack.id) != localTrack.id ||
                 localQueue.any { repo.resolveCurrentTrackId(it.id) != it.id }
             if (source.isManualResumeEligible || needsRepoRemap || needsShufflePrefWait) {
+                inFlightPlayRequestSeq = requestSeq
                 controllerScope.launch {
                     val freshTrack = withContext(ioDispatcher) {
                         runCatching { repo.resolveLatestTrack(localTrack) }.getOrDefault(localTrack)
@@ -445,6 +483,13 @@ class Media3PlayerController private constructor(
                         }
                     }
                     if (requestSeq != pendingPlayRequestSeq) return@launch
+                    val deferredSeekOverrideMs = if (inFlightPlayRequestSeq == requestSeq) {
+                        deferredPlayStartPositionMs
+                    } else {
+                        null
+                    }
+                    inFlightPlayRequestSeq = null
+                    deferredPlayStartPositionMs = null
                     if (freshTrack.id != track.id) {
                         AppErrorLog.info(
                             tag = "MediaController.playTrack",
@@ -459,18 +504,25 @@ class Media3PlayerController private constructor(
                     } else {
                         0L
                     }
+                    val effectiveStartMs = if (deferredSeekOverrideMs != null) {
+                        val safeMax = if (freshTrack.durationMs > 1_000L) freshTrack.durationMs - 1_000L else freshTrack.durationMs
+                        if (safeMax > 0L) deferredSeekOverrideMs.coerceIn(0L, safeMax) else deferredSeekOverrideMs.coerceAtLeast(0L)
+                    } else {
+                        manualStartMs
+                    }
                     val freshStartIndex = freshQueue.indexOfFirst { it.id == freshTrack.id }.coerceAtLeast(0)
                     dispatchPlayTrack(
                         track = freshTrack,
                         effectiveQueue = freshQueue,
                         startIndex = freshStartIndex,
                         source = source,
-                        startPositionMs = manualStartMs,
+                        startPositionMs = effectiveStartMs,
                     )
                 }
                 return
             }
         } else if (needsShufflePrefWait) {
+            inFlightPlayRequestSeq = requestSeq
             controllerScope.launch {
                 val savedShuffle = runCatching {
                     appPreferencesStore.preferencesFlow.first().isShuffleEnabled
@@ -483,13 +535,26 @@ class Media3PlayerController private constructor(
                     _uiState.update { it.copy(isShuffleEnabled = savedShuffle) }
                 }
                 if (requestSeq != pendingPlayRequestSeq) return@launch
+                val deferredSeekOverrideMs = if (inFlightPlayRequestSeq == requestSeq) {
+                    deferredPlayStartPositionMs
+                } else {
+                    null
+                }
+                inFlightPlayRequestSeq = null
+                deferredPlayStartPositionMs = null
+                val effectiveStartMs = if (deferredSeekOverrideMs != null) {
+                    val safeMax = if (localTrack.durationMs > 1_000L) localTrack.durationMs - 1_000L else localTrack.durationMs
+                    if (safeMax > 0L) deferredSeekOverrideMs.coerceIn(0L, safeMax) else deferredSeekOverrideMs.coerceAtLeast(0L)
+                } else {
+                    0L
+                }
                 val startIndex = localQueue.indexOfFirst { it.id == localTrack.id }.coerceAtLeast(0)
                 dispatchPlayTrack(
                     track = localTrack,
                     effectiveQueue = localQueue,
                     startIndex = startIndex,
                     source = source,
-                    startPositionMs = 0L,
+                    startPositionMs = effectiveStartMs,
                 )
             }
             return
@@ -519,6 +584,7 @@ class Media3PlayerController private constructor(
         startPositionMs: Long,
     ) {
         val resumeStartPositionMs = startPositionMs.coerceAtLeast(0L)
+        clearPendingSeek()
         val isDifferentTrack = _uiState.value.currentTrack?.id != track.id
         val isShuffleOn = _uiState.value.isShuffleEnabled
         if (track.mediaType == MediaType.AUDIO &&
@@ -731,6 +797,17 @@ class Media3PlayerController private constructor(
     }
 
     override fun seekTo(positionMs: Long) {
+        val activeInFlightSeq = inFlightPlayRequestSeq
+        if (activeInFlightSeq != null && activeInFlightSeq == pendingPlayRequestSeq) {
+            val safePos = positionMs.coerceAtLeast(0L)
+            deferredPlayStartPositionMs = safePos
+            _uiState.update { it.copy(positionMs = safePos) }
+            AppErrorLog.info(
+                tag = "MediaController.seekTo",
+                message = "Captured seekTo($safePos) for in-flight playTrack seq=$activeInFlightSeq",
+            )
+            return
+        }
         val currentState = _uiState.value
         val activeController = mediaController
         val maxDuration = activeController?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
@@ -758,6 +835,7 @@ class Media3PlayerController private constructor(
                 positionMs.coerceAtLeast(0L)
             }
             if (controller.mediaItemCount == 0) {
+                clearPendingSeek()
                 val fallbackTrack = _uiState.value.currentTrack
                 if (fallbackTrack != null) {
                     val effectiveQueue = _uiState.value.queue.ifEmpty { listOf(fallbackTrack) }
@@ -771,8 +849,22 @@ class Media3PlayerController private constructor(
                     controller.prepare()
                     syncFromController()
                 }
-            } else {
+            } else if (controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+                clearPendingSeek()
                 controller.seekTo(clamped)
+                syncFromController()
+            } else {
+                val activeId = controller.currentMediaItem?.mediaId?.toLongOrNull()
+                    ?: _uiState.value.currentTrack?.id
+                pendingSeekTrackId = activeId
+                pendingSeekPositionMs = clamped
+                if (controller.playbackState == Player.STATE_IDLE) {
+                    controller.prepare()
+                }
+                AppErrorLog.info(
+                    tag = "MediaController.seekTo",
+                    message = "Deferred seekTo($clamped) for trackId=$activeId while COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM unavailable (state=${controller.playbackState}, seekable=${controller.isCurrentMediaItemSeekable})",
+                )
                 syncFromController()
             }
         }
@@ -796,6 +888,8 @@ class Media3PlayerController private constructor(
     override fun seekBackward15s() = seekBackward()
 
     override fun skipToNext() {
+        cancelInFlightPlayRequest()
+        clearPendingSeek()
         withControllerOnMain("skipToNext") { controller ->
             if (controller.mediaItemCount == 0) {
                 val fallbackTrack = _uiState.value.currentTrack
@@ -869,6 +963,8 @@ class Media3PlayerController private constructor(
     }
 
     override fun skipToPrevious() {
+        cancelInFlightPlayRequest()
+        clearPendingSeek()
         withControllerOnMain("skipToPrevious") { controller ->
             if (controller.mediaItemCount == 0) {
                 val fallbackTrack = _uiState.value.currentTrack
@@ -1028,6 +1124,7 @@ class Media3PlayerController private constructor(
 
     override fun shufflePlay(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
+        cancelInFlightPlayRequest()
         val localTracks = resolveRemappedQueue(tracks)
         originalQueueSnapshot = ArrayList(localTracks)
         excludedLongTracksById.clear()
@@ -1691,6 +1788,8 @@ class Media3PlayerController private constructor(
         startPositionMs: Long,
     ) {
         val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        cancelInFlightPlayRequest()
+        clearPendingSeek()
         val isDifferentTrack = _uiState.value.currentTrack?.id != target.id
         _uiState.update {
             it.copy(
@@ -2228,6 +2327,9 @@ class Media3PlayerController private constructor(
 
         if (result.removedIndices.isNotEmpty() || activeWasRemoved) {
             val nextTrack = result.state.items.getOrNull(result.nextActiveIndex)
+            if (activeWasRemoved || nextTrack == null) {
+                clearPendingSeek()
+            }
             _uiState.update { prev ->
                 prev.copy(
                     queue = result.state.items,
@@ -2309,6 +2411,8 @@ class Media3PlayerController private constructor(
     }
 
     override fun release() {
+        cancelInFlightPlayRequest()
+        clearPendingSeek()
         stopPositionTicker()
         visibleUiSources.clear()
         pendingActions.clear()
@@ -2573,9 +2677,44 @@ class Media3PlayerController private constructor(
         syncFromController()
     }
 
+    private fun applyPendingSeekIfReady(controller: MediaController) {
+        if (isApplyingPendingSeek) return
+        val targetPos = pendingSeekPositionMs ?: return
+        if (controller.mediaItemCount == 0) return
+        val currentMediaId = controller.currentMediaItem?.mediaId?.toLongOrNull()
+        val targetTrackId = pendingSeekTrackId
+        if (targetTrackId != null && currentMediaId != null && currentMediaId != targetTrackId) {
+            clearPendingSeek()
+            return
+        }
+        if (!controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            return
+        }
+        val ctrlMaxDuration = controller.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: _uiState.value.durationMs
+        val ctrlSafeMax = if (ctrlMaxDuration > 1_000L) ctrlMaxDuration - 1_000L else ctrlMaxDuration
+        val clamped = if (ctrlSafeMax > 0L) {
+            targetPos.coerceIn(0L, ctrlSafeMax)
+        } else {
+            targetPos.coerceAtLeast(0L)
+        }
+        clearPendingSeek()
+        isApplyingPendingSeek = true
+        try {
+            AppErrorLog.info(
+                tag = "MediaController.seekTo",
+                message = "Applying deferred seekTo($clamped) for trackId=$currentMediaId (state=${controller.playbackState})",
+            )
+            controller.seekTo(clamped)
+        } finally {
+            isApplyingPendingSeek = false
+        }
+    }
+
     private fun syncFromController() {
         if (isMutatingControllerQueue) return
         val controller = mediaController ?: return
+        applyPendingSeekIfReady(controller)
         if (!appliedSavedShuffleToController && savedShufflePreferenceLoaded) {
             applySavedShuffleIfNeeded(controller)
         }
@@ -2649,15 +2788,17 @@ class Media3PlayerController private constructor(
             ?: existingState.durationMs
 
         val controllerPosMs = controller.currentPosition.coerceAtLeast(0L)
-        val resolvedPositionMs = if (controller.playbackState == Player.STATE_IDLE &&
-            !controller.isPlaying &&
-            controllerPosMs == 0L &&
-            existingState.positionMs > 0L &&
-            resolvedTrack?.id == existingState.currentTrack?.id
-        ) {
-            existingState.positionMs
-        } else {
-            controllerPosMs
+        val activePendingSeek = pendingSeekPositionMs?.takeIf {
+            pendingSeekTrackId == null || resolvedTrack?.id == null || pendingSeekTrackId == resolvedTrack.id
+        }
+        val resolvedPositionMs = when {
+            activePendingSeek != null -> activePendingSeek
+            controller.playbackState == Player.STATE_IDLE &&
+                !controller.isPlaying &&
+                controllerPosMs == 0L &&
+                existingState.positionMs > 0L &&
+                resolvedTrack?.id == existingState.currentTrack?.id -> existingState.positionMs
+            else -> controllerPosMs
         }
 
         val reportedRepeatCount = extras.getInt(
@@ -2716,14 +2857,16 @@ class Media3PlayerController private constructor(
                 while (isActive) {
                     val controller = mediaController ?: break
                     if (!controller.isPlaying || !isUiVisible) break
-                    _uiState.update { state ->
-                        val durationMs = controller.duration
-                            .takeIf { it > 0L && it != C.TIME_UNSET }
-                            ?: state.durationMs
-                        state.copy(
-                            positionMs = controller.currentPosition.coerceAtLeast(0L),
-                            durationMs = durationMs,
-                        )
+                    if (pendingSeekPositionMs == null) {
+                        _uiState.update { state ->
+                            val durationMs = controller.duration
+                                .takeIf { it > 0L && it != C.TIME_UNSET }
+                                ?: state.durationMs
+                            state.copy(
+                                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                                durationMs = durationMs,
+                            )
+                        }
                     }
                     delay(UI_POSITION_POLL_INTERVAL_MS)
                 }
