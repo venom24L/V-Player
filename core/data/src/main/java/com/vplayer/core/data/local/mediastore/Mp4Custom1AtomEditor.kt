@@ -10,10 +10,10 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Direct ISO BMFF (MP4/M4A) reader/writer for the freeform `----` atom with
- * `mean="apple.iTunes"` and `name="CUSTOM1"`.
+ * `mean="com.apple.iTunes"` and `name="CUSTOM1"`.
  *
  * Needed because TagLib's `PropertyMap` wrapper (`io.github.kyant0:taglib`) does not expose
- * arbitrary `----:apple.iTunes:*` freeform atoms, so edits made through `TagLib.savePropertyMap`
+ * arbitrary `----:com.apple.iTunes:*` freeform atoms, so edits made through `TagLib.savePropertyMap`
  * leave `metaLastModified` / `metaCoverLastModified` unchanged.
  *
  * Never adds the atom when missing, preserves every other JSON key and MP4 box, updates ancestor
@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets
  */
 object Mp4Custom1AtomEditor {
     private const val TAG = "Mp4Custom1AtomEditor"
-    internal const val TARGET_MEAN = "apple.iTunes"
+    internal const val TARGET_MEAN = "com.apple.iTunes"
     internal const val TARGET_NAME = "CUSTOM1"
     internal const val KEY_META_LAST_MODIFIED = "metaLastModified"
     internal const val KEY_META_COVER_LAST_MODIFIED = "metaCoverLastModified"
@@ -97,7 +97,7 @@ object Mp4Custom1AtomEditor {
     }
 
     /**
-     * Reads the `moov -> udta -> meta -> ilst -> ----` atom matching `mean="apple.iTunes"` and
+     * Reads the `moov -> udta -> meta -> ilst -> ----` atom matching `mean="com.apple.iTunes"` and
      * `name="CUSTOM1"` from [file], or returns `null` if [file] is not an MP4/M4A container or the
      * atom does not exist.
      */
@@ -113,7 +113,7 @@ object Mp4Custom1AtomEditor {
     }
 
     /**
-     * Reads the existing `mean="apple.iTunes"` `name="CUSTOM1"` atom in [file], updates
+     * Reads the existing `mean="com.apple.iTunes"` `name="CUSTOM1"` atom in [file], updates
      * `metaLastModified` to [nowMs] (and `metaCoverLastModified` when [coverChanged] is `true`),
      * writes the updated JSON back into the atom (preserving all other keys and boxes), re-reads
      * the file, and fails if verification detects that the reread value did not change.

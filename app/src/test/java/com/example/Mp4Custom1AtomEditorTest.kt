@@ -55,7 +55,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("grow_stco.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = initialJson,
                 mdatPayload = mdatPayload,
@@ -103,7 +103,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("grow_co64.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = initialJson,
                 mdatPayload = mdatPayload,
@@ -143,7 +143,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("same_size.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = initialJson,
                 mdatPayload = mdatPayload,
@@ -177,7 +177,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("free_absorb.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = initialJson,
                 mdatPayload = mdatPayload,
@@ -214,7 +214,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("mdat_first.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = initialJson,
                 mdatPayload = mdatPayload,
@@ -245,7 +245,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("same_ms.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = """{"metaLastModified":$fixedMs,"metaCoverLastModified":$fixedMs}""",
                 mdatPayload = mdatPayload,
@@ -271,7 +271,7 @@ class Mp4Custom1AtomEditorTest {
     fun `missing atom or different mean does not modify file`() {
         val mp4File = tempFolder.newFile("other_mean.m4a")
         val bytes = buildMp4WithFreeformAtom(
-            mean = "other.namespace",
+            mean = "apple.iTunes",
             name = "CUSTOM1",
             json = """{"metaLastModified":100}""",
             mdatPayload = "AUDIO".toByteArray(StandardCharsets.US_ASCII),
@@ -291,7 +291,7 @@ class Mp4Custom1AtomEditorTest {
     fun `invalid json fails without corrupting file`() {
         val mp4File = tempFolder.newFile("invalid_json.m4a")
         val bytes = buildMp4WithFreeformAtom(
-            mean = "apple.iTunes",
+            mean = "com.apple.iTunes",
             name = "CUSTOM1",
             json = "not-json",
             mdatPayload = "AUDIO".toByteArray(StandardCharsets.US_ASCII),
@@ -323,7 +323,7 @@ class Mp4Custom1AtomEditorTest {
         val mp4File = tempFolder.newFile("dropped.m4a")
         mp4File.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = """{"metaLastModified":100}""",
                 mdatPayload = "AUDIO".toByteArray(StandardCharsets.US_ASCII),
@@ -355,7 +355,7 @@ class Mp4Custom1AtomEditorTest {
         val mdatPayload = "REAL_M4A_SAMPLES_012345".toByteArray(StandardCharsets.US_ASCII)
         audioFile.writeBytes(
             buildMp4WithFreeformAtom(
-                mean = "apple.iTunes",
+                mean = "com.apple.iTunes",
                 name = "CUSTOM1",
                 json = """{"metaLastModified":1000,"metaCoverLastModified":2000,"keepKey":"yes"}""",
                 mdatPayload = mdatPayload,

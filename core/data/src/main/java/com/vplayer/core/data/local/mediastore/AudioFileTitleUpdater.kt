@@ -340,8 +340,8 @@ class AudioFileTitleUpdater @Inject constructor(
                 is TagEditResult.Success -> tagResult.verifiedTitle
             }
 
-            // Step 2b: Directly update MP4/M4A freeform atom mean="apple.iTunes" name="CUSTOM1"
-            // (TagLib's PropertyMap does not expose arbitrary ----:apple.iTunes:* atoms) and verify
+            // Step 2b: Directly update MP4/M4A freeform atom mean="com.apple.iTunes" name="CUSTOM1"
+            // (TagLib's PropertyMap does not expose arbitrary ----:com.apple.iTunes:* atoms) and verify
             // by re-reading the file that metaLastModified (and metaCoverLastModified if cover changed)
             // actually changed. Never adds the atom if missing.
             val custom1UpdateResult = Mp4Custom1AtomEditor.updateAndVerify(
