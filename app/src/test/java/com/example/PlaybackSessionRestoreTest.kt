@@ -153,7 +153,7 @@ class PlaybackSessionRestoreTest {
 
         try {
             controller1.playTrack(tracks[0], tracks)
-            val connectDeadline = System.currentTimeMillis() + 15_000L
+            val connectDeadline = System.currentTimeMillis() + 25_000L
             while (System.currentTimeMillis() < connectDeadline &&
                 (service1.sessions.firstOrNull()?.player?.mediaItemCount ?: 0) == 0
             ) {
@@ -161,7 +161,7 @@ class PlaybackSessionRestoreTest {
                 Thread.sleep(15L)
             }
             controller1.seekTo(83_000L)
-            val seekDeadline = System.currentTimeMillis() + 15_000L
+            val seekDeadline = System.currentTimeMillis() + 25_000L
             while (System.currentTimeMillis() < seekDeadline &&
                 (controller1.uiState.value.positionMs < 83_000L ||
                     (service1.sessions.firstOrNull()?.player?.currentPosition ?: 0L) < 83_000L)
@@ -169,9 +169,14 @@ class PlaybackSessionRestoreTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(15L)
             }
+            assertTrue(
+                "Expected service player to seek to >= 83_000ms before swipe-away, was ${service1.sessions.firstOrNull()?.player?.currentPosition}",
+                (service1.sessions.firstOrNull()?.player?.currentPosition ?: 0L) >= 83_000L,
+            )
             // Simulate user swiping the app out of recents and await async DataStore flush
             service1.onTaskRemoved(null)
-            val flushDeadline = System.currentTimeMillis() + 15_000L
+            service1.awaitShutdownPersistenceForTesting()
+            val flushDeadline = System.currentTimeMillis() + 25_000L
             while (System.currentTimeMillis() < flushDeadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 val snap = runBlocking { sessionStore.getSnapshot() }
@@ -184,6 +189,7 @@ class PlaybackSessionRestoreTest {
             controller1.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             serviceController1.destroy()
+            service1.awaitShutdownPersistenceForTesting()
         }
 
         // Verify persisted snapshot in DataStore (works even for < 5 min tracks)

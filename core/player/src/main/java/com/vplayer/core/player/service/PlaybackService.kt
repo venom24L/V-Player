@@ -141,6 +141,7 @@ class PlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sessionPersistMutex = Mutex()
     private val queuePersistSeq = AtomicLong(0L)
+    private val sessionPersistSeq = AtomicLong(0L)
     private lateinit var shutdownPersister: PlaybackShutdownPersister
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
     private var autoSaveJob: Job? = null
@@ -474,6 +475,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun flushActivePlaybackState(markWidgetPaused: Boolean) {
+        // Supersede any in-flight persistSessionAsync / persistQueueOrderAsync launched before this flush.
+        val flushSessionSeq = sessionPersistSeq.incrementAndGet()
+        queuePersistSeq.incrementAndGet()
         val player = mediaSession?.player
         val finalTrackId = activeTrackId ?: player?.currentMediaItem?.mediaId?.toLongOrNull()
         val finalDurationMs = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
@@ -555,6 +559,7 @@ class PlaybackService : MediaSessionService() {
                     positionMs = effectivePosMs,
                     queueTrackIds = sessionSnapshot.queueTrackIds,
                     shuffleOrder = sessionSnapshot.shuffleOrder,
+                    shouldSkipWrite = { flushSessionSeq < sessionPersistSeq.get() },
                 )
             }
         } else {
@@ -1693,9 +1698,11 @@ class PlaybackService : MediaSessionService() {
         val isUnpreparedZero = player.playbackState != Player.STATE_READY &&
             player.playbackState != Player.STATE_ENDED &&
             snapshot.positionMs == 0L
+        val capturedSessionSeq = sessionPersistSeq.incrementAndGet()
         val capturedQueueSeq = queuePersistSeq.incrementAndGet()
         serviceScope.launch {
             sessionPersistMutex.withLock {
+                if (capturedSessionSeq < sessionPersistSeq.get()) return@withLock
                 runCatching {
                     val isStaleQueue = capturedQueueSeq < queuePersistSeq.get()
                     val existing = if (isUnpreparedZero || isStaleQueue) {
@@ -1703,6 +1710,7 @@ class PlaybackService : MediaSessionService() {
                     } else {
                         null
                     }
+                    if (capturedSessionSeq < sessionPersistSeq.get()) return@withLock
                     val effectivePosMs = if (isUnpreparedZero && existing != null) {
                         if (existing.trackId == trackId && existing.positionMs > 0L) {
                             existing.positionMs
@@ -1735,6 +1743,7 @@ class PlaybackService : MediaSessionService() {
                         positionMs = effectivePosMs,
                         queueTrackIds = effectiveQueueIds,
                         shuffleOrder = effectiveShuffleOrder,
+                        shouldSkipWrite = { capturedSessionSeq < sessionPersistSeq.get() },
                     )
                 }
             }

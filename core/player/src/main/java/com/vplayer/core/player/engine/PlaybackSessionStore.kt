@@ -152,6 +152,7 @@ class PlaybackSessionStore @Inject constructor(
         positionMs: Long,
         queueTrackIds: List<Long>,
         shuffleOrder: List<Int> = emptyList(),
+        shouldSkipWrite: (() -> Boolean)? = null,
     ) = withContext(serializedIoDispatcher + NonCancellable) {
         if (contentUri.isBlank()) return@withContext
         val positiveIds = queueTrackIds.filter { it >= 0L }
@@ -163,6 +164,7 @@ class PlaybackSessionStore @Inject constructor(
             ?.takeIf { it.isNotBlank() && !it.startsWith("content://media/external/audio/albumart") }
 
         storeMutex.withLock {
+            if (shouldSkipWrite?.invoke() == true) return@withLock
             context.playbackSessionDataStore.edit { prefs ->
                 prefs[Keys.TRACK_ID] = trackId
                 prefs[Keys.TITLE] = title
