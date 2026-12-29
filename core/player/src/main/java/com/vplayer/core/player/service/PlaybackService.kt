@@ -84,8 +84,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 /**
@@ -136,6 +139,8 @@ class PlaybackService : MediaSessionService() {
     private var exoPlayerInstance: ExoPlayer? = null
     private var notificationBitmapLoader: NotificationArtworkBitmapLoader? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val sessionPersistMutex = Mutex()
+    private val queuePersistSeq = AtomicLong(0L)
     private lateinit var shutdownPersister: PlaybackShutdownPersister
     private val playTimeTracker = PlayTimeTracker(clockMs = SystemClock::elapsedRealtime)
     private var autoSaveJob: Job? = null
@@ -1688,32 +1693,50 @@ class PlaybackService : MediaSessionService() {
         val isUnpreparedZero = player.playbackState != Player.STATE_READY &&
             player.playbackState != Player.STATE_ENDED &&
             snapshot.positionMs == 0L
+        val capturedQueueSeq = queuePersistSeq.incrementAndGet()
         serviceScope.launch {
-            runCatching {
-                val effectivePosMs = if (isUnpreparedZero) {
-                    val existing = playbackSessionStore.getSnapshot()
-                    if (existing.trackId == trackId && existing.positionMs > 0L) {
-                        existing.positionMs
+            sessionPersistMutex.withLock {
+                runCatching {
+                    val isStaleQueue = capturedQueueSeq < queuePersistSeq.get()
+                    val existing = if (isUnpreparedZero || isStaleQueue) {
+                        playbackSessionStore.getSnapshot()
+                    } else {
+                        null
+                    }
+                    val effectivePosMs = if (isUnpreparedZero && existing != null) {
+                        if (existing.trackId == trackId && existing.positionMs > 0L) {
+                            existing.positionMs
+                        } else {
+                            snapshot.positionMs
+                        }
                     } else {
                         snapshot.positionMs
                     }
-                } else {
-                    snapshot.positionMs
+                    val effectiveQueueIds = if (isStaleQueue && existing != null) {
+                        existing.queueTrackIds
+                    } else {
+                        snapshot.queueTrackIds
+                    }
+                    val effectiveShuffleOrder = if (isStaleQueue && existing != null) {
+                        existing.shuffleOrder
+                    } else {
+                        snapshot.shuffleOrder
+                    }
+                    playbackSessionStore.saveSession(
+                        trackId = trackId,
+                        title = snapshot.title,
+                        artist = snapshot.artist,
+                        album = snapshot.album,
+                        contentUri = snapshot.contentUri,
+                        albumArtUri = snapshot.albumArtUri,
+                        durationMs = snapshot.durationMs,
+                        dateModifiedSec = snapshot.dateModifiedSec,
+                        mediaType = snapshot.mediaType,
+                        positionMs = effectivePosMs,
+                        queueTrackIds = effectiveQueueIds,
+                        shuffleOrder = effectiveShuffleOrder,
+                    )
                 }
-                playbackSessionStore.saveSession(
-                    trackId = trackId,
-                    title = snapshot.title,
-                    artist = snapshot.artist,
-                    album = snapshot.album,
-                    contentUri = snapshot.contentUri,
-                    albumArtUri = snapshot.albumArtUri,
-                    durationMs = snapshot.durationMs,
-                    dateModifiedSec = snapshot.dateModifiedSec,
-                    mediaType = snapshot.mediaType,
-                    positionMs = effectivePosMs,
-                    queueTrackIds = snapshot.queueTrackIds,
-                    shuffleOrder = snapshot.shuffleOrder,
-                )
             }
         }
     }
@@ -1722,13 +1745,17 @@ class PlaybackService : MediaSessionService() {
         if (!this::playbackSessionStore.isInitialized) return
         val queueIds = snapshotMediaIds(player).filter { it >= 0L }
         val activeId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: activeTrackId
+        val capturedQueueSeq = queuePersistSeq.incrementAndGet()
         serviceScope.launch {
-            runCatching {
-                playbackSessionStore.updateQueue(
-                    queueTrackIds = queueIds,
-                    activeTrackId = activeId,
-                    shuffleOrder = emptyList(),
-                )
+            sessionPersistMutex.withLock {
+                if (capturedQueueSeq < queuePersistSeq.get()) return@withLock
+                runCatching {
+                    playbackSessionStore.updateQueue(
+                        queueTrackIds = queueIds,
+                        activeTrackId = activeId,
+                        shuffleOrder = emptyList(),
+                    )
+                }
             }
         }
     }
