@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -51,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -138,6 +140,9 @@ class Media3PlayerController private constructor(
     private val renamedTracksByOldId = java.util.concurrent.ConcurrentHashMap<Long, MediaTrack>()
     private var pendingSeekTrackId: Long? = null
     private var pendingSeekPositionMs: Long? = null
+    private var awaitingSeekAckTrackId: Long? = null
+    private var awaitingSeekAckPositionMs: Long? = null
+    private var awaitingSeekAckAtMs: Long = 0L
     private var isApplyingPendingSeek: Boolean = false
     private var inFlightPlayRequestSeq: Long? = null
     private var deferredPlayStartPositionMs: Long? = null
@@ -145,6 +150,15 @@ class Media3PlayerController private constructor(
     private fun clearPendingSeek() {
         pendingSeekTrackId = null
         pendingSeekPositionMs = null
+        awaitingSeekAckTrackId = null
+        awaitingSeekAckPositionMs = null
+        awaitingSeekAckAtMs = 0L
+    }
+
+    private fun markAwaitingSeekAck(trackId: Long?, positionMs: Long) {
+        awaitingSeekAckTrackId = trackId
+        awaitingSeekAckPositionMs = positionMs.coerceAtLeast(0L)
+        awaitingSeekAckAtMs = SystemClock.elapsedRealtime()
     }
 
     private fun cancelInFlightPlayRequest() {
@@ -384,6 +398,24 @@ class Media3PlayerController private constructor(
             mediaController?.let { applyPendingSeekIfReady(it) }
             syncFromController()
         }
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            ) {
+                val ackPos = awaitingSeekAckPositionMs
+                if (ackPos != null && abs(newPosition.positionMs - ackPos) <= SEEK_ACK_TOLERANCE_MS) {
+                    awaitingSeekAckTrackId = null
+                    awaitingSeekAckPositionMs = null
+                    awaitingSeekAckAtMs = 0L
+                }
+            }
+            syncFromController()
+        }
+
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncFromController()
         override fun onRepeatModeChanged(repeatMode: Int) = syncFromController()
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
@@ -681,6 +713,9 @@ class Media3PlayerController private constructor(
                     tag = "MediaController.playTrack",
                     message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndexToPlay, posMs=$resumeStartPositionMs, source=$source) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
                 )
+                if (resumeStartPositionMs > 0L) {
+                    markAwaitingSeekAck(track.id, resumeStartPositionMs)
+                }
                 controller.setMediaItems(items, startIndexToPlay, resumeStartPositionMs)
                 controller.prepare()
                 controller.play()
@@ -850,7 +885,10 @@ class Media3PlayerController private constructor(
                     syncFromController()
                 }
             } else if (controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+                val activeId = controller.currentMediaItem?.mediaId?.toLongOrNull()
+                    ?: _uiState.value.currentTrack?.id
                 clearPendingSeek()
+                markAwaitingSeekAck(activeId, clamped)
                 controller.seekTo(clamped)
                 syncFromController()
             } else {
@@ -2712,6 +2750,7 @@ class Media3PlayerController private constructor(
             targetPos.coerceAtLeast(0L)
         }
         clearPendingSeek()
+        markAwaitingSeekAck(currentMediaId ?: targetTrackId, clamped)
         isApplyingPendingSeek = true
         try {
             AppErrorLog.info(
@@ -2804,8 +2843,24 @@ class Media3PlayerController private constructor(
         val activePendingSeek = pendingSeekPositionMs?.takeIf {
             pendingSeekTrackId == null || resolvedTrack?.id == null || pendingSeekTrackId == resolvedTrack.id
         }
+        val activeAwaitingAck = awaitingSeekAckPositionMs?.let { ackPos ->
+            val trackMatches = awaitingSeekAckTrackId == null ||
+                resolvedTrack?.id == null ||
+                awaitingSeekAckTrackId == resolvedTrack.id
+            val expired = SystemClock.elapsedRealtime() - awaitingSeekAckAtMs > SEEK_ACK_TIMEOUT_MS
+            val converged = abs(controllerPosMs - ackPos) <= SEEK_ACK_TOLERANCE_MS
+            if (!trackMatches || expired || converged) {
+                awaitingSeekAckTrackId = null
+                awaitingSeekAckPositionMs = null
+                awaitingSeekAckAtMs = 0L
+                null
+            } else {
+                ackPos
+            }
+        }
         val resolvedPositionMs = when {
             activePendingSeek != null -> activePendingSeek
+            activeAwaitingAck != null -> activeAwaitingAck
             controller.playbackState == Player.STATE_IDLE &&
                 !controller.isPlaying &&
                 controllerPosMs == 0L &&
@@ -2994,5 +3049,7 @@ class Media3PlayerController private constructor(
     companion object {
         private const val UI_POSITION_POLL_INTERVAL_MS: Long = 500L
         private const val FALLBACK_QUEUE_WINDOW_SIZE: Int = 250
+        private const val SEEK_ACK_TOLERANCE_MS: Long = 2_000L
+        private const val SEEK_ACK_TIMEOUT_MS: Long = 5_000L
     }
 }

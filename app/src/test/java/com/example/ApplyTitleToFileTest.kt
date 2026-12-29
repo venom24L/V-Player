@@ -2618,7 +2618,10 @@ class ApplyTitleToFileTest {
             val logDeadlineMs = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < logDeadlineMs) {
                 val snapshot = com.vplayer.core.data.logging.AppErrorLog.logText.value
-                if (snapshot.contains("BEFORE edit") && snapshot.contains("AFTER edit") && snapshot.contains("GENERATION_MODIFIED")) break
+                if (snapshot.contains("BEFORE edit") &&
+                    snapshot.contains("Step 7 post-scan MediaStore row") &&
+                    snapshot.contains("AFTER edit")
+                ) break
                 Thread.sleep(10L)
             }
             val logText = com.vplayer.core.data.logging.AppErrorLog.logText.value
