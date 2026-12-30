@@ -141,6 +141,12 @@ class AppPreferencesStore @Inject constructor(
     @Volatile
     private var cachedExcludedShuffleTrackIds: Set<Long>? = null
 
+    @Volatile
+    private var cachedShuffleEnabled: Boolean? = null
+
+    @Volatile
+    private var cachedIncludeLongTracksInShuffle: Boolean? = null
+
     fun currentSortOption(): TrackSortOption =
         cachedSortOption ?: TrackSortOption.fromStorageKeys(
             AppPreferences.DEFAULT_SORT_BY_KEY,
@@ -150,6 +156,10 @@ class AppPreferencesStore @Inject constructor(
     fun currentSortOptionOrNull(): TrackSortOption? = cachedSortOption
 
     fun currentExcludedShuffleTrackIdsOrNull(): Set<Long>? = cachedExcludedShuffleTrackIds
+
+    fun currentShuffleEnabledOrNull(): Boolean? = cachedShuffleEnabled
+
+    fun currentIncludeLongTracksInShuffleOrNull(): Boolean? = cachedIncludeLongTracksInShuffle
 
     val preferencesFlow: Flow<AppPreferences> = context.appSettingsDataStore.data
         .catch { exception ->
@@ -204,6 +214,8 @@ class AppPreferencesStore @Inject constructor(
         .onEach { prefs ->
             cachedSortOption = prefs.toTrackSortOption()
             cachedExcludedShuffleTrackIds = prefs.excludedShuffleTrackIds
+            cachedShuffleEnabled = prefs.isShuffleEnabled
+            cachedIncludeLongTracksInShuffle = prefs.includeLongTracksInShuffle
         }
         .flowOn(ioDispatcher)
 
@@ -246,12 +258,14 @@ class AppPreferencesStore @Inject constructor(
     }
 
     suspend fun setShuffleEnabled(enabled: Boolean): Unit = withContext(ioDispatcher) {
+        cachedShuffleEnabled = enabled
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_IS_SHUFFLE_ENABLED] = enabled
         }
     }
 
     suspend fun setIncludeLongTracksInShuffle(enabled: Boolean): Unit = withContext(ioDispatcher) {
+        cachedIncludeLongTracksInShuffle = enabled
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE] = enabled
         }

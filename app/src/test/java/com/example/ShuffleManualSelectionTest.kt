@@ -14,11 +14,13 @@ import com.vplayer.core.data.model.PlaybackSource
 import com.vplayer.core.player.engine.AppPreferencesStore
 import com.vplayer.core.player.engine.AudioEffectsPreferencesStore
 import com.vplayer.core.player.engine.Media3PlayerController
+import com.vplayer.core.player.engine.PlaybackSessionStore
 import com.vplayer.core.player.service.PlaybackService
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -302,6 +304,76 @@ class ShuffleManualSelectionTest {
         } finally {
             c2.release()
             sc2.destroy()
+        }
+    }
+
+    @Test
+    fun `cold uncached store with pre-connected controller and saved shuffle ON shuffles immediately on library tap`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+        val tracks = sampleTracks(app, 20)
+        val allIds = tracks.map { it.id }
+
+        // Persist shuffle=true and a previous session queue, simulating prior app run.
+        val writerPrefs = AppPreferencesStore(app, Dispatchers.IO)
+        val writerEffects = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val writerSession = PlaybackSessionStore(app, Dispatchers.IO)
+        runBlocking {
+            writerPrefs.setShuffleEnabled(true)
+            writerPrefs.setIncludeLongTracksInShuffle(true)
+            writerPrefs.setExcludedShuffleTrackIds(emptySet())
+            writerEffects.savePlaybackSpeed(1.0f)
+            writerSession.saveSession(
+                track = tracks[0],
+                positionMs = 15_000L,
+                queue = tracks,
+                shuffleOrder = emptyList(),
+            )
+        }
+
+        // Brand-new AppPreferencesStore instance -> in-memory cache is completely cold (null).
+        val coldPrefs = AppPreferencesStore(app, Dispatchers.IO)
+        val coldEffects = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val (serviceController, service, controller) = createBoundSession(app, coldEffects, coldPrefs)
+        try {
+            // Force MediaController connection immediately before savedShuffle finishes loading.
+            controller.seekTo(16_000L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val chosen = tracks[11]
+            val expectedRestIds = allIds.filter { it != chosen.id }
+            controller.playTrack(chosen, tracks, source = PlaybackSource.LIBRARY)
+
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null &&
+                    s.player.mediaItemCount == tracks.size &&
+                    s.player.currentMediaItemIndex == 0 &&
+                    s.player.currentMediaItem?.mediaId?.toLong() == chosen.id &&
+                    s.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false) &&
+                    controller.uiState.value.queue.size == tracks.size &&
+                    controller.uiState.value.queue.firstOrNull()?.id == chosen.id
+            }
+
+            val session = service.sessions.first()
+            val actualOrder = mediaIds(session)
+            assertEquals("Chosen song must start at #1 (index 0)", chosen.id, actualOrder.first())
+            assertEquals("All remaining songs must be present", expectedRestIds.toSet(), actualOrder.drop(1).toSet())
+            assertNotEquals("Remaining songs must be shuffled, NOT sequential", expectedRestIds, actualOrder.drop(1))
+            assertTrue("UI shuffle flag must remain true", controller.uiState.value.isShuffleEnabled)
+            assertTrue(
+                "Session EXTRA_SHUFFLE_ENABLED must remain true",
+                session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false),
+            )
+            assertTrue(
+                "Persisted shuffle preference must not be overwritten to false",
+                runBlocking { coldPrefs.preferencesFlow.first().isShuffleEnabled },
+            )
+        } finally {
+            controller.release()
+            serviceController.destroy()
+            runBlocking { writerSession.clear() }
         }
     }
 }

@@ -121,20 +121,29 @@ class Media3PlayerController private constructor(
     private val isUiVisible: Boolean
         get() = visibleUiSources.isNotEmpty()
 
-    private val _uiState = MutableStateFlow(PlayerUiState())
+    private val initialCachedShuffle: Boolean? = appPreferencesStore.currentShuffleEnabledOrNull()
+    private val _uiState = MutableStateFlow(
+        PlayerUiState(
+            isShuffleEnabled = initialCachedShuffle ?: false,
+        ),
+    )
     override val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
     private var pendingPlayRequestSeq: Long = 0L
     private var reloadingTrackId: Long? = null
     private var isAutoTransitionGapObserved: Boolean = false
-    private var savedShufflePreferenceLoaded: Boolean = false
-    private var savedShuffleValue: Boolean = false
+    private var savedShufflePreferenceLoaded: Boolean = initialCachedShuffle != null
+    private var savedShuffleValue: Boolean = initialCachedShuffle ?: false
     private var userToggledShuffleBeforeRestore: Boolean = false
     private var appliedSavedShuffleToController: Boolean = false
+    private var awaitingShuffleAckValue: Boolean? = null
+    private var awaitingShuffleAckAtMs: Long = 0L
     private var originalQueueSnapshot: List<MediaTrack> = emptyList()
     @Volatile
-    private var includeLongTracksInShuffle: Boolean = false
+    private var includeLongTracksInShuffle: Boolean =
+        appPreferencesStore.currentIncludeLongTracksInShuffleOrNull() ?: false
     @Volatile
-    private var customExcludedShuffleTrackIds: Set<Long> = emptySet()
+    private var customExcludedShuffleTrackIds: Set<Long> =
+        appPreferencesStore.currentExcludedShuffleTrackIdsOrNull() ?: emptySet()
     @Volatile
     private var currentTrackSortOption: TrackSortOption = appPreferencesStore.currentSortOption()
     private var isMutatingControllerQueue: Boolean = false
@@ -217,22 +226,27 @@ class Media3PlayerController private constructor(
 
     init {
         controllerScope.launch {
+            val loadedPrefs = runCatching { appPreferencesStore.preferencesFlow.first() }.getOrNull()
+            if (loadedPrefs != null) {
+                savedShuffleValue = loadedPrefs.isShuffleEnabled
+                savedShufflePreferenceLoaded = true
+                includeLongTracksInShuffle = loadedPrefs.includeLongTracksInShuffle
+                customExcludedShuffleTrackIds = loadedPrefs.excludedShuffleTrackIds
+                if (!userToggledShuffleBeforeRestore) {
+                    _uiState.update { it.copy(isShuffleEnabled = loadedPrefs.isShuffleEnabled) }
+                }
+                val connected = mediaController
+                if (connected != null && connected.isConnected) {
+                    applySavedShuffleIfNeeded(connected)
+                    syncFromController()
+                }
+            } else {
+                savedShufflePreferenceLoaded = true
+            }
+        }
+        controllerScope.launch {
             val savedSpeed = preferencesStore.getSavedPreferences().playbackSpeed
-            val savedShuffle = runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
-                .getOrDefault(false)
-            savedShuffleValue = savedShuffle
-            savedShufflePreferenceLoaded = true
-            _uiState.update {
-                it.copy(
-                    playbackSpeed = savedSpeed,
-                    isShuffleEnabled = if (userToggledShuffleBeforeRestore) it.isShuffleEnabled else savedShuffle,
-                )
-            }
-            val connected = mediaController
-            if (connected != null && connected.isConnected) {
-                applySavedShuffleIfNeeded(connected)
-                syncFromController()
-            }
+            _uiState.update { it.copy(playbackSpeed = savedSpeed) }
         }
         controllerScope.launch {
             restoreLastSession()
@@ -517,11 +531,24 @@ class Media3PlayerController private constructor(
             return
         }
 
+        appPreferencesStore.currentIncludeLongTracksInShuffleOrNull()?.let {
+            includeLongTracksInShuffle = it
+        }
+        appPreferencesStore.currentExcludedShuffleTrackIdsOrNull()?.let {
+            customExcludedShuffleTrackIds = it
+        }
+        if (!userToggledShuffleBeforeRestore && !savedShufflePreferenceLoaded) {
+            appPreferencesStore.currentShuffleEnabledOrNull()?.let { cachedShuffle ->
+                savedShuffleValue = cachedShuffle
+                savedShufflePreferenceLoaded = true
+                _uiState.update { it.copy(isShuffleEnabled = cachedShuffle) }
+            }
+        }
+
         val needsShufflePrefWait = localTrack.mediaType == MediaType.AUDIO &&
             source.isManualLibrarySelection() &&
             !userToggledShuffleBeforeRestore &&
-            !savedShufflePreferenceLoaded &&
-            mediaController?.sessionExtras?.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) != true
+            !savedShufflePreferenceLoaded
 
         if (repo != null) {
             val needsRepoRemap = repo.resolveCurrentTrackId(localTrack.id) != localTrack.id ||
@@ -543,14 +570,17 @@ class Media3PlayerController private constructor(
                         null
                     }
                     if (needsShufflePrefWait) {
-                        val savedShuffle = runCatching {
-                            appPreferencesStore.preferencesFlow.first().isShuffleEnabled
-                        }.getOrDefault(false)
+                        val loadedPrefs = runCatching {
+                            appPreferencesStore.preferencesFlow.first()
+                        }.getOrNull()
+                        val savedShuffle = loadedPrefs?.isShuffleEnabled ?: false
                         savedShuffleValue = savedShuffle
                         savedShufflePreferenceLoaded = true
-                        if (!userToggledShuffleBeforeRestore &&
-                            mediaController?.sessionExtras?.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) != true
-                        ) {
+                        if (loadedPrefs != null) {
+                            includeLongTracksInShuffle = loadedPrefs.includeLongTracksInShuffle
+                            customExcludedShuffleTrackIds = loadedPrefs.excludedShuffleTrackIds
+                        }
+                        if (!userToggledShuffleBeforeRestore) {
                             _uiState.update { it.copy(isShuffleEnabled = savedShuffle) }
                         }
                     }
@@ -596,14 +626,17 @@ class Media3PlayerController private constructor(
         } else if (needsShufflePrefWait) {
             inFlightPlayRequestSeq = requestSeq
             controllerScope.launch {
-                val savedShuffle = runCatching {
-                    appPreferencesStore.preferencesFlow.first().isShuffleEnabled
-                }.getOrDefault(false)
+                val loadedPrefs = runCatching {
+                    appPreferencesStore.preferencesFlow.first()
+                }.getOrNull()
+                val savedShuffle = loadedPrefs?.isShuffleEnabled ?: false
                 savedShuffleValue = savedShuffle
                 savedShufflePreferenceLoaded = true
-                if (!userToggledShuffleBeforeRestore &&
-                    mediaController?.sessionExtras?.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) != true
-                ) {
+                if (loadedPrefs != null) {
+                    includeLongTracksInShuffle = loadedPrefs.includeLongTracksInShuffle
+                    customExcludedShuffleTrackIds = loadedPrefs.excludedShuffleTrackIds
+                }
+                if (!userToggledShuffleBeforeRestore) {
                     _uiState.update { it.copy(isShuffleEnabled = savedShuffle) }
                 }
                 if (requestSeq != pendingPlayRequestSeq) return@launch
@@ -1726,13 +1759,42 @@ class Media3PlayerController private constructor(
         return true
     }
 
+    private fun resolveActiveAwaitingShuffleAck(extras: Bundle): Boolean? {
+        val target = awaitingShuffleAckValue ?: return null
+        val hasExtra = extras.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED)
+        if (hasExtra && extras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED) == target) {
+            awaitingShuffleAckValue = null
+            awaitingShuffleAckAtMs = 0L
+            return null
+        }
+        val elapsedMs = (SystemClock.elapsedRealtime() - awaitingShuffleAckAtMs).coerceAtLeast(0L)
+        if (elapsedMs > SHUFFLE_ACK_TIMEOUT_MS) {
+            awaitingShuffleAckValue = null
+            awaitingShuffleAckAtMs = 0L
+            return null
+        }
+        return target
+    }
+
     private fun sendSetAppShuffleEnabled(controller: MediaController, enabled: Boolean) {
         val command = SessionCommand(PlaybackService.COMMAND_SET_SHUFFLE_ENABLED, Bundle.EMPTY)
         if (!controller.isSessionCommandAvailable(command)) return
+        awaitingShuffleAckValue = enabled
+        awaitingShuffleAckAtMs = SystemClock.elapsedRealtime()
         val args = Bundle().apply {
             putBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, enabled)
         }
-        sendCustomCommandChecked(controller, command, args)
+        sendCustomCommandChecked(
+            controller = controller,
+            command = command,
+            args = args,
+            onFailure = {
+                if (awaitingShuffleAckValue == enabled) {
+                    awaitingShuffleAckValue = null
+                    awaitingShuffleAckAtMs = 0L
+                }
+            },
+        )
     }
 
     override fun setPlaybackSpeed(speed: Float) {
@@ -2582,6 +2644,8 @@ class Media3PlayerController private constructor(
     override fun release() {
         cancelInFlightPlayRequest()
         clearPendingSeek()
+        awaitingShuffleAckValue = null
+        awaitingShuffleAckAtMs = 0L
         stopPositionTicker()
         visibleUiSources.clear()
         pendingActions.clear()
@@ -2890,7 +2954,11 @@ class Media3PlayerController private constructor(
         }
         val existingState = _uiState.value
         val extras = controller.sessionExtras
+        val activeShuffleAck = resolveActiveAwaitingShuffleAck(extras)
         val resolvedShuffleEnabled = when {
+            activeShuffleAck != null -> activeShuffleAck
+            !savedShufflePreferenceLoaded && !userToggledShuffleBeforeRestore ->
+                existingState.isShuffleEnabled
             userToggledShuffleBeforeRestore && !extras.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) ->
                 existingState.isShuffleEnabled
             extras.containsKey(PlaybackService.EXTRA_SHUFFLE_ENABLED) ->
@@ -3175,5 +3243,6 @@ class Media3PlayerController private constructor(
         private const val SEEK_ACK_TOLERANCE_MS: Long = 2_000L
         private const val SEEK_ACK_TIMEOUT_MS: Long = 15_000L
         private const val MAX_SEEK_ACK_TIMEOUT_MS: Long = 30_000L
+        private const val SHUFFLE_ACK_TIMEOUT_MS: Long = 2_000L
     }
 }

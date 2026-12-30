@@ -79,6 +79,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -183,6 +184,8 @@ class PlaybackService : MediaSessionService() {
     private var isApplyingRestoredPrefs: Boolean = false
     private var speedSetExternallyBeforeRestore: Boolean = false
     private var shuffleSetExternallyBeforeRestore: Boolean = false
+    @Volatile
+    private var hasResolvedSavedShuffle: Boolean = false
     private var isMutatingQueueInPlace: Boolean = false
     private var lastPublishedRepeatCount: Int? = null
     private var lastCustomLayoutState: Triple<Int, Boolean, AppLanguage>? = null
@@ -191,6 +194,10 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         shutdownPersister = PlaybackShutdownPersister(ioDispatcher)
+        appPreferencesStore.currentShuffleEnabledOrNull()?.let { cachedShuffle ->
+            appShuffleEnabled = cachedShuffle
+            hasResolvedSavedShuffle = true
+        }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -325,25 +332,23 @@ class PlaybackService : MediaSessionService() {
                 }
         }
 
-        // Restore persisted playback speed (pitch = 1.0f) and shuffle preference.
+        // Restore persisted shuffle preference immediately alongside playback speed (pitch = 1.0f).
         serviceScope.launch {
-            val savedSpeed = withContext(ioDispatcher) {
+            val shuffleDeferred = async(ioDispatcher) {
+                appPreferencesStore.currentShuffleEnabledOrNull()
+                    ?: runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
+                        .onFailure { AppErrorLog.warn("PlaybackService.prefs", "Failed to load saved shuffle", it) }
+                        .getOrDefault(false)
+            }
+            val speedDeferred = async(ioDispatcher) {
                 runCatching { preferencesStore.getSavedPreferences().playbackSpeed }
                     .onFailure { AppErrorLog.warn("PlaybackService.prefs", "Failed to load saved speed", it) }
                     .getOrDefault(1.0f)
             }
-            val savedShuffle = withContext(ioDispatcher) {
-                runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
-                    .onFailure { AppErrorLog.warn("PlaybackService.prefs", "Failed to load saved shuffle", it) }
-                    .getOrDefault(false)
-            }
+            val savedShuffle = shuffleDeferred.await()
+            hasResolvedSavedShuffle = true
             isApplyingRestoredPrefs = true
             try {
-                if (!speedSetExternallyBeforeRestore) {
-                    mediaSession?.player?.setPlaybackParameters(
-                        PlaybackParameters(savedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
-                    )
-                }
                 if (!shuffleSetExternallyBeforeRestore) {
                     appShuffleEnabled = savedShuffle
                     val exo = exoPlayerInstance
@@ -352,6 +357,12 @@ class PlaybackService : MediaSessionService() {
                     }
                     publishShuffleStateToSession(appShuffleEnabled)
                     updateNotificationCustomLayout()
+                }
+                val savedSpeed = speedDeferred.await()
+                if (!speedSetExternallyBeforeRestore) {
+                    mediaSession?.player?.setPlaybackParameters(
+                        PlaybackParameters(savedSpeed, PlaybackTuningMath.DEFAULT_PITCH),
+                    )
                 }
             } finally {
                 isApplyingRestoredPrefs = false
@@ -1250,6 +1261,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun publishShuffleStateToSession(enabled: Boolean) {
+        if (!hasResolvedSavedShuffle && !shuffleSetExternallyBeforeRestore) return
         val session = mediaSession ?: return
         val updatedExtras = Bundle(session.sessionExtras).apply {
             putBoolean(EXTRA_SHUFFLE_ENABLED, enabled)
@@ -1310,6 +1322,7 @@ class PlaybackService : MediaSessionService() {
         }
         val count = exo.mediaItemCount
         if (count == 0) {
+            hasResolvedSavedShuffle = true
             appShuffleEnabled = true
             publishShuffleStateToSession(true)
             updateNotificationCustomLayout()
@@ -1401,6 +1414,7 @@ class PlaybackService : MediaSessionService() {
                 if (activeExo.shuffleModeEnabled) {
                     activeExo.shuffleModeEnabled = false
                 }
+                hasResolvedSavedShuffle = true
                 appShuffleEnabled = true
                 replaceItemsAroundActiveInPlace(
                     exo = activeExo,
@@ -1465,6 +1479,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun disableManualShuffle(exo: ExoPlayer) {
         shuffleJob?.cancel()
+        hasResolvedSavedShuffle = true
         appShuffleEnabled = false
         if (exo.shuffleModeEnabled) {
             isApplyingRestoredPrefs = true
@@ -2227,6 +2242,17 @@ class PlaybackService : MediaSessionService() {
             }
 
             if (activePlayer.mediaItemCount == 0) {
+                if (!hasResolvedSavedShuffle && !shuffleSetExternallyBeforeRestore) {
+                    val savedShuffle = withContext(ioDispatcher) {
+                        appPreferencesStore.currentShuffleEnabledOrNull()
+                            ?: runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
+                                .getOrDefault(false)
+                    }
+                    if (!shuffleSetExternallyBeforeRestore) {
+                        appShuffleEnabled = savedShuffle
+                        hasResolvedSavedShuffle = true
+                    }
+                }
                 isMutatingQueueInPlace = true
                 try {
                     originalQueueMediaItems = ArrayList(items)
@@ -2236,6 +2262,7 @@ class PlaybackService : MediaSessionService() {
                     lastKnownPositionMs = startPosMs
                     syncActiveTrackMetadata(activePlayer)
                     publishShuffleStateToSession(appShuffleEnabled)
+                    updateNotificationCustomLayout()
                     publishWidgetSnapshotIfChanged(activePlayer)
                 } finally {
                     isMutatingQueueInPlace = false
@@ -2658,11 +2685,13 @@ class PlaybackService : MediaSessionService() {
                     originalQueueMediaItems = ArrayList(items)
                     if (!shuffleSetExternallyBeforeRestore) {
                         val savedShuffle = withContext(ioDispatcher) {
-                            runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
-                                .getOrDefault(false)
+                            appPreferencesStore.currentShuffleEnabledOrNull()
+                                ?: runCatching { appPreferencesStore.preferencesFlow.first().isShuffleEnabled }
+                                    .getOrDefault(false)
                         }
                         if (!shuffleSetExternallyBeforeRestore) {
                             appShuffleEnabled = savedShuffle
+                            hasResolvedSavedShuffle = true
                             isApplyingRestoredPrefs = true
                             try {
                                 exoPlayerInstance?.shuffleModeEnabled = false
@@ -2670,6 +2699,7 @@ class PlaybackService : MediaSessionService() {
                                 isApplyingRestoredPrefs = false
                             }
                             publishShuffleStateToSession(appShuffleEnabled)
+                            updateNotificationCustomLayout()
                         }
                     }
                     AppErrorLog.info(
@@ -2864,6 +2894,7 @@ class PlaybackService : MediaSessionService() {
                     COMMAND_SET_SHUFFLE_ENABLED -> {
                         val enabled = args.getBoolean(EXTRA_SHUFFLE_ENABLED, false)
                         shuffleSetExternallyBeforeRestore = true
+                        hasResolvedSavedShuffle = true
                         appShuffleEnabled = enabled
                         val exo = exoPlayerInstance
                         if (exo != null) {
@@ -2893,6 +2924,7 @@ class PlaybackService : MediaSessionService() {
 
                     COMMAND_TOGGLE_SHUFFLE -> {
                         shuffleSetExternallyBeforeRestore = true
+                        hasResolvedSavedShuffle = true
                         val exo = exoPlayerInstance
                         if (exo != null) {
                             if (appShuffleEnabled) {
@@ -2913,6 +2945,7 @@ class PlaybackService : MediaSessionService() {
 
                     COMMAND_RESHUFFLE -> {
                         shuffleSetExternallyBeforeRestore = true
+                        hasResolvedSavedShuffle = true
                         val exo = exoPlayerInstance
                         if (exo != null) {
                             applyManualWeightedShuffle(exo, action = "commandReshuffle")
