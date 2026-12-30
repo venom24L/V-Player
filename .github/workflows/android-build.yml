@@ -81,9 +81,61 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          key: robolectric-v2-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: |
+            robolectric-v2-${{ runner.os }}-
             robolectric-${{ runner.os }}-
+
+      - name: Prefetch Robolectric runtime JAR (API 36)
+        run: |
+          set -euo pipefail
+          ART="android-all-instrumented"
+          VER="16-robolectric-13921718-i7"
+          DEST="${HOME}/.m2/repository/org/robolectric/${ART}/${VER}"
+          mkdir -p "${DEST}"
+
+          fetch_with_fallback() {
+            local file="$1"
+            local out="${DEST}/${file}"
+            local rel="org/robolectric/${ART}/${VER}/${file}"
+            local urls=(
+              "https://maven-central.storage-download.googleapis.com/maven2/${rel}"
+              "https://repo.maven.apache.org/maven2/${rel}"
+            )
+            for url in "${urls[@]}"; do
+              echo "Fetching ${url}"
+              if curl -fSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 300 -o "${out}.part" "${url}"; then
+                mv "${out}.part" "${out}"
+                return 0
+              fi
+              rm -f "${out}.part"
+            done
+            return 1
+          }
+
+          verify_jar_sha1() {
+            local jar="${DEST}/${ART}-${VER}.jar"
+            local sha_file="${DEST}/${ART}-${VER}.jar.sha1"
+            [ -s "${jar}" ] && [ -s "${sha_file}" ] || return 1
+            local expected actual
+            expected="$(awk '{print $1}' "${sha_file}" | tr -d '[:space:]')"
+            actual="$(sha1sum "${jar}" | awk '{print $1}')"
+            [ -n "${expected}" ] && [ "${expected}" = "${actual}" ]
+          }
+
+          if ! verify_jar_sha1; then
+            echo "Robolectric JAR missing or checksum mismatch; downloading..."
+            fetch_with_fallback "${ART}-${VER}.jar.sha1"
+            fetch_with_fallback "${ART}-${VER}.pom"
+            fetch_with_fallback "${ART}-${VER}.jar"
+            if ! verify_jar_sha1; then
+              echo "::error::Downloaded Robolectric JAR failed SHA-1 verification"
+              exit 1
+            fi
+          else
+            [ -s "${DEST}/${ART}-${VER}.pom" ] || fetch_with_fallback "${ART}-${VER}.pom"
+            echo "Using cached Robolectric JAR ${VER} (SHA-1 verified)."
+          fi
 
       - name: Run unit and Robolectric tests
         run: |
