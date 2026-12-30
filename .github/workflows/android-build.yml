@@ -77,11 +77,25 @@ jobs:
             echo "CREATED_TEMP_DEBUG_KEYSTORE=false" >> "${GITHUB_ENV}"
           fi
 
+      - name: Cache Robolectric runtime JARs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
       - name: Run unit and Robolectric tests
         run: |
           set +e
-          ./gradlew --no-daemon testDebugUnitTest
-          GRADLE_EXIT=$?
+          TEST_LOG="${RUNNER_TEMP}/testDebugUnitTest.log"
+          ./gradlew --no-daemon testDebugUnitTest 2>&1 | tee "${TEST_LOG}"
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          if [ "${GRADLE_EXIT}" -ne 0 ] && grep -q "Failed to fetch maven artifact" "${TEST_LOG}"; then
+            echo "::warning::Transient Robolectric Maven download failure detected; retrying testDebugUnitTest once."
+            ./gradlew --no-daemon testDebugUnitTest 2>&1 | tee "${TEST_LOG}"
+            GRADLE_EXIT=${PIPESTATUS[0]}
+          fi
           if [ "${GRADLE_EXIT}" -ne 0 ]; then
             echo "=== FAILING TEST DETAILS ==="
             python3 -c '
