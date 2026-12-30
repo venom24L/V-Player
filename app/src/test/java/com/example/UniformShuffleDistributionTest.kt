@@ -345,11 +345,11 @@ class UniformShuffleDistributionTest {
             assertEquals("10x skipToNext must match queue exactly (playing)", expectedNext10Playing, actualNext10Playing)
 
             // === CASE 2: RESHUFFLE WHILE ALREADY IN SHUFFLE (PAUSED) ===
-            // Navigate inside the active shuffled queue to index 3 so 0..3 is real shuffle listening history.
+            // Navigate inside the active shuffled queue to index 3 so 0..2 are already played above it.
             controller.playQueueIndex(3)
             waitUntil { player.currentMediaItemIndex == 3 }
             val activeTrackIdInShuffle = player.currentMediaItem!!.mediaId.toLong()
-            val expectedHistoryAndCurrent = (0..3).map { player.getMediaItemAt(it).mediaId.toLong() }
+            val playedAboveIds = (0 until 3).map { player.getMediaItemAt(it).mediaId.toLong() }
             controller.seekTo(9_000L)
             waitUntil { player.currentPosition >= 8_500L }
             controller.togglePlayPause()
@@ -359,26 +359,30 @@ class UniformShuffleDistributionTest {
 
             controller.enableOrReshuffle()
             waitUntil {
-                (4 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId.toLong() } != upcomingBeforePausedShuffle
+                player.currentMediaItemIndex == 0 &&
+                    player.currentMediaItem?.mediaId?.toLong() == activeTrackIdInShuffle &&
+                    (1 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId.toLong() } != upcomingBeforePausedShuffle
             }
             assertFalse("Paused track must stay PAUSED after shuffle", player.playWhenReady)
             assertFalse("Paused track must stay !isPlaying after shuffle", player.isPlaying)
             assertEquals("Active track ID must stay unchanged while paused", activeTrackIdInShuffle, player.currentMediaItem?.mediaId?.toLong())
-            assertEquals("Active index must stay unchanged while paused", 3, player.currentMediaItemIndex)
+            assertEquals("Active index must move to 0 while paused", 0, player.currentMediaItemIndex)
             assertTrue(
                 "Position must NOT reset while paused (before=$posBeforePausedShuffle after=${player.currentPosition})",
                 player.currentPosition >= posBeforePausedShuffle - 500L,
             )
             val afterPausedIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId.toLong() }
-            assertEquals("History + current must stay untouched while reshuffling paused", expectedHistoryAndCurrent, afterPausedIds.subList(0, 4))
+            assertEquals("Active track must be at index 0", activeTrackIdInShuffle, afterPausedIds.first())
+            assertTrue("Already played tracks above must be shuffled after current", playedAboveIds.all { it in afterPausedIds.drop(1) })
+            assertEquals("All eligible tracks must be present", expectedEligibleIds, afterPausedIds.toSet())
             assertFalse("Long track (id=15) must remain excluded when setting is off", afterPausedIds.contains(15L))
 
             // Verify 10x Next from paused shuffled queue matches queue order exactly.
-            val expectedNext10Paused = afterPausedIds.subList(4, 14)
+            val expectedNext10Paused = afterPausedIds.subList(1, 11)
             val actualNext10Paused = mutableListOf<Long>()
             repeat(10) { step ->
                 controller.skipToNext()
-                val targetIndex = 4 + step
+                val targetIndex = 1 + step
                 waitUntil { player.currentMediaItemIndex == targetIndex }
                 actualNext10Paused.add(player.currentMediaItem!!.mediaId.toLong())
             }
@@ -495,14 +499,8 @@ class UniformShuffleDistributionTest {
             assertFalse("External shuffleModeEnabled=true must be forced back to false", player.shuffleModeEnabled)
             assertTrue("Log must record action=externalToggle with top10", AppErrorLog.logText.value.contains("action=externalToggle total=362 top10=["))
 
-            // 4. Turn shuffle OFF -> keeps current track playing untouched, sorts full library by Tracks sort order (DATE_ADDED DESC)
-            val expectedAfterOff = library
-                .sortedWith(
-                    compareByDescending<MediaTrack> { it.dateAddedSec }
-                        .thenBy { it.title.lowercase() }
-                        .thenByDescending { it.id },
-                )
-                .map { it.id }
+            // 4. Turn shuffle OFF -> keeps current track playing untouched and restores original order
+            val expectedAfterOff = originalIds
             val expectedIdxAfterOff = expectedAfterOff.indexOf(firstId)
             controller.setShuffleEnabled(false)
             waitUntil {
@@ -511,9 +509,9 @@ class UniformShuffleDistributionTest {
             }
             assertFalse("ExoPlayer shuffleModeEnabled must be false", player.shuffleModeEnabled)
             assertFalse("App shuffle state must be false", controller.uiState.value.isShuffleEnabled)
-            assertEquals("Active track must land at its true library sort index", expectedIdxAfterOff, player.currentMediaItemIndex)
+            assertEquals("Active track must land at its original queue index", expectedIdxAfterOff, player.currentMediaItemIndex)
             assertEquals("Active track ID must remain untouched", firstId, player.currentMediaItem?.mediaId?.toLong())
-            assertEquals("Full queue must match Tracks sort order", expectedAfterOff, controller.uiState.value.queue.map { it.id })
+            assertEquals("Full queue must match original order", expectedAfterOff, controller.uiState.value.queue.map { it.id })
         } finally {
             controller.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()

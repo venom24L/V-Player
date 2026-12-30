@@ -87,6 +87,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -112,6 +113,8 @@ import com.vplayer.core.data.local.mediastore.RecoveryCandidateSource
 import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.logging.LogShareRange
+import com.vplayer.core.data.model.MediaTrack
+import com.vplayer.core.data.video.VideoPlaybackStore
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
@@ -142,6 +145,7 @@ enum class SettingsSubPage {
     FILES,
     RECOVERY,
     PLAYBACK,
+    SHUFFLE_EXCLUSIONS,
     PLAY_TIME,
     ERROR_LOG,
 }
@@ -160,11 +164,20 @@ fun SettingsRoute(
     modifier: Modifier = Modifier,
 ) {
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
+    val libraryUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val hiddenTracks by viewModel.hiddenTracks.collectAsStateWithLifecycle()
     val trashedTracks by viewModel.trashedTracks.collectAsStateWithLifecycle()
     val recoveryState by viewModel.recoveryState.collectAsStateWithLifecycle()
     val recoveryEvent by viewModel.recoveryEvent.collectAsStateWithLifecycle()
+    val availableAudioTracks = remember(libraryUiState) {
+        (libraryUiState as? LibraryUiState.Content)?.allAudioTracks.orEmpty()
+    }
+    val trashedTrackIds = remember(trashedTracks) {
+        trashedTracks.mapTo(HashSet(trashedTracks.size)) { it.id }
+    }
     val context = LocalContext.current
+    val videoStore = remember(context) { VideoPlaybackStore.getInstance(context) }
+    val trashedVideos by videoStore.trashedVideos.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var permissionRevision by remember { mutableStateOf(0) }
@@ -233,7 +246,7 @@ fun SettingsRoute(
     SettingsScreen(
         appPreferences = appPreferences,
         hiddenTracksCount = hiddenTracks.size,
-        trashedTracksCount = trashedTracks.size,
+        trashedTracksCount = trashedTracks.size + trashedVideos.size,
         snackbarHostState = snackbarHostState,
         hasAudioPermission = hasAudioPerm,
         hasVideoPermission = hasVideoPerm,
@@ -270,6 +283,9 @@ fun SettingsRoute(
         onOpenThemeSettings = onOpenThemeSettings,
         onUpdateSeekInterval = viewModel::setSeekIntervalSeconds,
         onToggleIncludeLongTracksInShuffle = viewModel::setIncludeLongTracksInShuffle,
+        availableTracks = availableAudioTracks,
+        trashedTrackIds = trashedTrackIds,
+        onSaveExcludedShuffleTrackIds = viewModel::setExcludedShuffleTrackIds,
         onToggleShortAudio = viewModel::setShowShortAudio,
         onOpenHiddenFiles = onOpenHiddenFiles,
         onOpenRecentlyDeleted = onOpenRecentlyDeleted,
@@ -327,6 +343,9 @@ fun SettingsScreen(
     onOpenThemeSettings: () -> Unit = {},
     onUpdateSeekInterval: (Int) -> Unit = {},
     onToggleIncludeLongTracksInShuffle: (Boolean) -> Unit = {},
+    availableTracks: List<MediaTrack> = emptyList(),
+    trashedTrackIds: Set<Long> = emptySet(),
+    onSaveExcludedShuffleTrackIds: (Set<Long>) -> Unit = {},
     onToggleShortAudio: (Boolean) -> Unit = {},
     onOpenHiddenFiles: () -> Unit = {},
     onOpenRecentlyDeleted: () -> Unit = {},
@@ -350,11 +369,20 @@ fun SettingsScreen(
 ) {
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.HUB) }
     var showSeekIntervalDialog by remember { mutableStateOf(false) }
+    var playTimeFilter by rememberSaveable { mutableStateOf(PlayTimeFilter.TOTAL) }
+    var showPlayTimeCalendarDialog by rememberSaveable { mutableStateOf(false) }
+    var showPlayTimeInfoDialog by rememberSaveable { mutableStateOf(false) }
     val animationsEnabled = LocalAnimationsEnabled.current
+
+    val activeExcludedShuffleCount = remember(appPreferences.excludedShuffleTrackIds, availableTracks) {
+        val activeIds = availableTracks.mapTo(HashSet(availableTracks.size)) { it.id }
+        appPreferences.excludedShuffleTrackIds.count { it in activeIds }
+    }
 
     val handleBack: () -> Unit = {
         when (activeSubPage) {
             SettingsSubPage.RECOVERY -> activeSubPage = SettingsSubPage.FILES
+            SettingsSubPage.SHUFFLE_EXCLUSIONS -> activeSubPage = SettingsSubPage.PLAYBACK
             SettingsSubPage.HUB -> onDismiss()
             else -> activeSubPage = SettingsSubPage.HUB
         }
@@ -367,6 +395,7 @@ fun SettingsScreen(
         SettingsSubPage.FILES -> DsR.string.settings_nav_files
         SettingsSubPage.RECOVERY -> DsR.string.settings_recovery_title
         SettingsSubPage.PLAYBACK -> DsR.string.settings_nav_playback
+        SettingsSubPage.SHUFFLE_EXCLUSIONS -> DsR.string.settings_shuffle_custom_picker_title
         SettingsSubPage.PLAY_TIME -> DsR.string.settings_nav_playtime
         SettingsSubPage.ERROR_LOG -> DsR.string.settings_nav_error_log
     }
@@ -380,72 +409,103 @@ fun SettingsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
-            NothingDotGridBackground(modifier = Modifier.fillMaxSize())
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(
-                            WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
-                        ),
-                    ),
-            ) {
-                // Header
-                Row(
+            if (activeSubPage == SettingsSubPage.PLAY_TIME) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NothingIconButton(
-                        painter = painterResource(VPlayerUiIcons.Back),
-                        contentDescription = stringResource(
-                            if (activeSubPage == SettingsSubPage.HUB) {
-                                DsR.string.settings_cd_back
-                            } else {
-                                DsR.string.settings_cd_back_to_hub
-                            },
-                        ),
-                        visualSize = 40.dp,
-                        iconSize = 20.dp,
-                        onClick = handleBack,
-                        testTag = "settings_back_button",
-                    )
-                    Text(
-                        text = stringResource(headerTitleRes),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                )
+            } else {
+                NothingDotGridBackground(modifier = Modifier.fillMaxSize())
+            }
 
-                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-                AnimatedContent(
-                    targetState = activeSubPage,
-                    transitionSpec = {
-                        if (!animationsEnabled) {
-                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                        } else {
-                            val forward = targetState != SettingsSubPage.HUB
-                            (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { width ->
-                                if (forward) width / 8 else -width / 8
-                            }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { width ->
-                                if (forward) -width / 10 else width / 10
-                            })
-                        }
+            if (activeSubPage == SettingsSubPage.SHUFFLE_EXCLUSIONS) {
+                CustomShuffleExclusionsScreen(
+                    tracks = availableTracks,
+                    initialExcludedIds = appPreferences.excludedShuffleTrackIds,
+                    onDone = { selectedIds ->
+                        val preservedTrashedIds = appPreferences.excludedShuffleTrackIds.intersect(trashedTrackIds)
+                        onSaveExcludedShuffleTrackIds(selectedIds + preservedTrashedIds)
+                        activeSubPage = SettingsSubPage.PLAYBACK
                     },
-                    label = "settings_subpage",
+                    onCancel = {
+                        activeSubPage = SettingsSubPage.PLAYBACK
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                            ),
                         ),
-                ) { page ->
+                ) {
+                    // Header
+                    if (activeSubPage == SettingsSubPage.PLAY_TIME) {
+                        PlayTimeHeader(
+                            onBack = handleBack,
+                            onOpenCalendar = { showPlayTimeCalendarDialog = true },
+                            onOpenInfo = { showPlayTimeInfoDialog = true },
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            NothingIconButton(
+                                painter = painterResource(VPlayerUiIcons.Back),
+                                contentDescription = stringResource(
+                                    if (activeSubPage == SettingsSubPage.HUB) {
+                                        DsR.string.settings_cd_back
+                                    } else {
+                                        DsR.string.settings_cd_back_to_hub
+                                    },
+                                ),
+                                visualSize = 40.dp,
+                                iconSize = 20.dp,
+                                onClick = handleBack,
+                                testTag = "settings_back_button",
+                            )
+                            Text(
+                                text = stringResource(headerTitleRes),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+
+                    AnimatedContent(
+                        targetState = activeSubPage,
+                        transitionSpec = {
+                            if (!animationsEnabled) {
+                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                            } else {
+                                val forward = targetState != SettingsSubPage.HUB
+                                (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { width ->
+                                    if (forward) width / 8 else -width / 8
+                                }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { width ->
+                                    if (forward) -width / 10 else width / 10
+                                })
+                            }
+                        },
+                        label = "settings_subpage",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                            ),
+                    ) { page ->
                     when (page) {
                         SettingsSubPage.HUB -> SettingsHubContent(
                             appPreferences = appPreferences,
@@ -509,18 +569,30 @@ fun SettingsScreen(
 
                         SettingsSubPage.PLAYBACK -> SettingsPlaybackPage(
                             appPreferences = appPreferences,
+                            excludedShuffleCount = activeExcludedShuffleCount,
                             hasNotificationPermission = hasNotificationPermission,
                             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                             listState = playbackListState,
                             onEditSeekInterval = { showSeekIntervalDialog = true },
                             onToggleIncludeLongTracksInShuffle = onToggleIncludeLongTracksInShuffle,
+                            onOpenCustomShuffleExclusions = {
+                                activeSubPage = SettingsSubPage.SHUFFLE_EXCLUSIONS
+                            },
                             onRequestNotificationPermission = onRequestNotificationPermission,
                             onRequestBatteryOptimization = onRequestBatteryOptimization,
                             onOpenBatterySettings = onOpenBatterySettings,
                         )
 
+                        SettingsSubPage.SHUFFLE_EXCLUSIONS -> Unit
+
                         SettingsSubPage.PLAY_TIME -> SettingsPlayTimePage(
                             appPreferences = appPreferences,
+                            selectedFilter = playTimeFilter,
+                            onSelectFilter = { playTimeFilter = it },
+                            showCalendarDialog = showPlayTimeCalendarDialog,
+                            onDismissCalendarDialog = { showPlayTimeCalendarDialog = false },
+                            showInfoDialog = showPlayTimeInfoDialog,
+                            onDismissInfoDialog = { showPlayTimeInfoDialog = false },
                             listState = playTimeListState,
                         )
 
@@ -531,6 +603,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -649,6 +722,9 @@ private fun SettingsHubContent(
                 painter = painterResource(VPlayerUiIcons.Trash),
                 label = stringResource(DsR.string.settings_nav_recently_deleted),
                 badgeText = trashedTracksCount.takeIf { it > 0 }?.toString(),
+                badgeContentDescription = trashedTracksCount.takeIf { it > 0 }?.let { count ->
+                    pluralStringResource(DsR.plurals.trash_deleted_files_badge_cd, count, count)
+                },
                 onClick = onOpenRecentlyDeleted,
                 testTag = "settings_recently_deleted_row",
                 modifier = Modifier
@@ -739,6 +815,7 @@ private fun SettingsHubGridCard(
     painter: Painter,
     label: String,
     badgeText: String? = null,
+    badgeContentDescription: String? = null,
     badgeForceLtr: Boolean = false,
     showAlertDot: Boolean = false,
     onClick: () -> Unit,
@@ -786,6 +863,8 @@ private fun SettingsHubGridCard(
                         SettingsHubBadgePill(
                             text = badgeText,
                             forceLtr = badgeForceLtr,
+                            contentDescription = badgeContentDescription,
+                            modifier = Modifier.testTag("${testTag}_badge"),
                         )
                     }
                 }
@@ -867,11 +946,20 @@ private fun SettingsHubWideCard(
 private fun SettingsHubBadgePill(
     text: String,
     forceLtr: Boolean = false,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.background,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        modifier = if (contentDescription != null) {
+            modifier.semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+            }
+        } else {
+            modifier
+        },
     ) {
         Text(
             text = text,
@@ -1586,11 +1674,13 @@ private fun PermissionStatusLine(
 @Composable
 private fun SettingsPlaybackPage(
     appPreferences: AppPreferences,
+    excludedShuffleCount: Int = 0,
     hasNotificationPermission: Boolean,
     isIgnoringBatteryOptimizations: Boolean,
     listState: LazyListState = rememberLazyListState(),
     onEditSeekInterval: () -> Unit,
     onToggleIncludeLongTracksInShuffle: (Boolean) -> Unit,
+    onOpenCustomShuffleExclusions: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -1636,6 +1726,22 @@ private fun SettingsPlaybackPage(
                     checked = appPreferences.includeLongTracksInShuffle,
                     onCheckedChange = onToggleIncludeLongTracksInShuffle,
                     testTag = "settings_long_tracks_shuffle_toggle",
+                )
+                DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsNavRow(
+                    iconPainter = painterResource(VPlayerUiIcons.QueueOrder),
+                    label = stringResource(DsR.string.settings_shuffle_custom_label),
+                    badge = if (excludedShuffleCount == 0) {
+                        stringResource(DsR.string.settings_shuffle_custom_none_badge)
+                    } else {
+                        pluralStringResource(
+                            DsR.plurals.shuffle_excluded_count,
+                            excludedShuffleCount,
+                            excludedShuffleCount,
+                        )
+                    },
+                    onClick = onOpenCustomShuffleExclusions,
+                    testTag = "settings_shuffle_custom_row",
                 )
             }
         }
@@ -1914,57 +2020,6 @@ private fun SettingsPlaybackPage(
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsPlayTimePage(
-    appPreferences: AppPreferences,
-    listState: LazyListState = rememberLazyListState(),
-) {
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_subpage_playtime"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            SettingsGroupCard(
-                title = stringResource(DsR.string.settings_playtime_title),
-                subtitle = stringResource(DsR.string.settings_playtime_subtitle),
-                iconPainter = painterResource(VPlayerUiIcons.Clock),
-                testTag = "settings_group_playtime",
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    PlayTimeStatRow(
-                        label = stringResource(DsR.string.settings_playtime_total),
-                        durationMs = appPreferences.totalPlayTimeMs,
-                        isHighlighted = true,
-                        testTag = "settings_playtime_total",
-                    )
-                    DottedDivider()
-                    PlayTimeStatRow(
-                        label = stringResource(DsR.string.settings_playtime_music),
-                        durationMs = appPreferences.musicPlayTimeMs,
-                        isHighlighted = false,
-                        testTag = "settings_playtime_music",
-                    )
-                    PlayTimeStatRow(
-                        label = stringResource(DsR.string.settings_playtime_video),
-                        durationMs = appPreferences.videoPlayTimeMs,
-                        isHighlighted = false,
-                        testTag = "settings_playtime_video",
-                    )
                 }
             }
         }
@@ -2792,44 +2847,6 @@ fun SettingsOptionRow(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun PlayTimeStatRow(
-    label: String,
-    durationMs: Long,
-    isHighlighted: Boolean,
-    testTag: String,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (isHighlighted) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = formatPlayTimeMs(durationMs),
-            style = VPlayerThemeExtras.textStyles.duration,
-            color = if (isHighlighted) {
-                VPlayerThemeExtras.colors.readableAccentOnSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            maxLines = 1,
-        )
     }
 }
 

@@ -355,6 +355,7 @@ object UniformShuffle {
     fun weightedShuffleTracks(
         tracks: List<MediaTrack>,
         includeLongTracks: Boolean = false,
+        excludedTrackIds: Set<Long> = emptySet(),
         avoidLeadingArtist: String? = null,
         fallbackToAllIfEmpty: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
@@ -362,11 +363,17 @@ object UniformShuffle {
         config: WeightedShuffleConfig = WeightedShuffleConfig(),
     ): List<MediaTrack> {
         if (tracks.isEmpty()) return emptyList()
-        val filtered = if (includeLongTracks) {
+        val eligibleAfterCustom = if (excludedTrackIds.isEmpty()) {
             tracks
         } else {
-            val shortEnough = tracks.filter { !isLongTrack(it.durationMs, config.longTrackThresholdMs) }
-            if (shortEnough.isEmpty() && fallbackToAllIfEmpty) tracks else shortEnough
+            tracks.filter { it.id !in excludedTrackIds }
+        }
+        if (eligibleAfterCustom.isEmpty()) return emptyList()
+        val filtered = if (includeLongTracks) {
+            eligibleAfterCustom
+        } else {
+            val shortEnough = eligibleAfterCustom.filter { !isLongTrack(it.durationMs, config.longTrackThresholdMs) }
+            if (shortEnough.isEmpty() && fallbackToAllIfEmpty) eligibleAfterCustom else shortEnough
         }
         if (filtered.size <= 1) return ArrayList(filtered)
 
@@ -398,6 +405,7 @@ object UniformShuffle {
         statsById: Map<Long, TrackShuffleStats> = emptyMap(),
         durationsById: Map<Long, Long> = emptyMap(),
         includeLongTracks: Boolean = false,
+        excludedTrackIds: Set<Long> = emptySet(),
         avoidLeadingArtist: String? = null,
         fallbackToAllIfEmpty: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
@@ -405,15 +413,24 @@ object UniformShuffle {
         config: WeightedShuffleConfig = WeightedShuffleConfig(),
     ): List<MediaItem> {
         if (items.isEmpty()) return emptyList()
-        val filtered = if (includeLongTracks) {
+        val eligibleAfterCustom = if (excludedTrackIds.isEmpty()) {
             items
         } else {
-            val shortEnough = items.filter { item ->
+            items.filter { item ->
+                val id = item.mediaId.toLongOrNull()
+                id == null || id !in excludedTrackIds
+            }
+        }
+        if (eligibleAfterCustom.isEmpty()) return emptyList()
+        val filtered = if (includeLongTracks) {
+            eligibleAfterCustom
+        } else {
+            val shortEnough = eligibleAfterCustom.filter { item ->
                 val id = item.mediaId.toLongOrNull()
                 val durationMs = (if (id != null) durationsById[id] else null) ?: 0L
                 !isLongTrack(durationMs, config.longTrackThresholdMs)
             }
-            if (shortEnough.isEmpty() && fallbackToAllIfEmpty) items else shortEnough
+            if (shortEnough.isEmpty() && fallbackToAllIfEmpty) eligibleAfterCustom else shortEnough
         }
         if (filtered.size <= 1) return ArrayList(filtered)
 

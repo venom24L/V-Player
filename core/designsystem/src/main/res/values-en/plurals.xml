@@ -24,4 +24,32 @@
         <item quantity="one">%1$d play</item>
         <item quantity="other">%1$d plays</item>
     </plurals>
+    <plurals name="trash_selected_videos_count">
+        <item quantity="one">Selected: %1$d video</item>
+        <item quantity="other">Selected: %1$d videos</item>
+    </plurals>
+    <plurals name="videos_restored_count">
+        <item quantity="one">Restored %1$d video from Recently Deleted</item>
+        <item quantity="other">Restored %1$d videos from Recently Deleted</item>
+    </plurals>
+    <plurals name="videos_deleted_forever_count">
+        <item quantity="one">Permanently deleted %1$d video</item>
+        <item quantity="other">Permanently deleted %1$d videos</item>
+    </plurals>
+    <plurals name="confirm_delete_videos_title">
+        <item quantity="one">Delete %1$d video?</item>
+        <item quantity="other">Delete %1$d videos?</item>
+    </plurals>
+    <plurals name="confirm_delete_videos_permanent_msg">
+        <item quantity="one">%1$d video will be permanently deleted from your device. This cannot be undone.</item>
+        <item quantity="other">%1$d videos will be permanently deleted from your device. This cannot be undone.</item>
+    </plurals>
+    <plurals name="trash_deleted_files_badge_cd">
+        <item quantity="one">Recently deleted: %1$d file</item>
+        <item quantity="other">Recently deleted: %1$d files</item>
+    </plurals>
+    <plurals name="shuffle_excluded_count">
+        <item quantity="one">%1$d file excluded</item>
+        <item quantity="other">%1$d files excluded</item>
+    </plurals>
 </resources>

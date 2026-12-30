@@ -134,6 +134,8 @@ class Media3PlayerController private constructor(
     @Volatile
     private var includeLongTracksInShuffle: Boolean = false
     @Volatile
+    private var customExcludedShuffleTrackIds: Set<Long> = emptySet()
+    @Volatile
     private var currentTrackSortOption: TrackSortOption = appPreferencesStore.currentSortOption()
     private var isMutatingControllerQueue: Boolean = false
     private val excludedLongTracksById = LinkedHashMap<Long, MediaTrack>()
@@ -249,6 +251,14 @@ class Media3PlayerController private constructor(
                 .distinctUntilChanged()
                 .collect { include ->
                     includeLongTracksInShuffle = include
+                }
+        }
+        controllerScope.launch {
+            appPreferencesStore.preferencesFlow
+                .map { it.excludedShuffleTrackIds }
+                .distinctUntilChanged()
+                .collect { ids ->
+                    customExcludedShuffleTrackIds = ids
                 }
         }
         controllerScope.launch {
@@ -658,39 +668,8 @@ class Media3PlayerController private constructor(
             excludedLongTracksById.clear()
         }
 
-        val shouldShuffleRemaining = track.mediaType == MediaType.AUDIO &&
-            isShuffleOn &&
-            source.isManualLibrarySelection()
-
-        val queueToPlay: List<MediaTrack>
-        val startIndexToPlay: Int
-        if (shouldShuffleRemaining) {
-            val remaining = ArrayList<MediaTrack>(effectiveQueue.size)
-            for (i in effectiveQueue.indices) {
-                if (i != startIndex) remaining.add(effectiveQueue[i])
-            }
-            val includeLong = includeLongTracksInShuffle
-            val shuffledUpcoming = UniformShuffle.weightedShuffleTracks(
-                tracks = remaining,
-                includeLongTracks = includeLong,
-                avoidLeadingArtist = track.artist,
-                fallbackToAllIfEmpty = false,
-            )
-            updateExcludedLongTracks(
-                candidatePool = remaining,
-                included = shuffledUpcoming,
-                includeLong = includeLong,
-            )
-            UniformShuffle.logShuffleResult(action = "manualSelectShuffle", tracks = shuffledUpcoming)
-            queueToPlay = ArrayList<MediaTrack>(1 + shuffledUpcoming.size).apply {
-                add(track)
-                addAll(shuffledUpcoming)
-            }
-            startIndexToPlay = 0
-        } else {
-            queueToPlay = effectiveQueue
-            startIndexToPlay = startIndex
-        }
+        val queueToPlay: List<MediaTrack> = effectiveQueue
+        val startIndexToPlay: Int = startIndex
 
         _uiState.update {
             it.copy(
@@ -711,7 +690,7 @@ class Media3PlayerController private constructor(
 
         AppErrorLog.info(
             tag = "MediaController.playTrack",
-            message = "Selected trackId=${track.id} startIndex=$startIndexToPlay queueSize=${queueToPlay.size} resumeMs=$resumeStartPositionMs shuffleOn=$isShuffleOn reshuffledRemaining=$shouldShuffleRemaining source=$source uri=${track.contentUri}",
+            message = "Selected trackId=${track.id} startIndex=$startIndexToPlay queueSize=${queueToPlay.size} resumeMs=$resumeStartPositionMs shuffleOn=$isShuffleOn source=$source uri=${track.contentUri}",
         )
         controllerScope.launch {
             runCatching {
@@ -1194,15 +1173,26 @@ class Media3PlayerController private constructor(
         if (tracks.isEmpty()) return
         cancelInFlightPlayRequest()
         val localTracks = resolveRemappedQueue(tracks)
-        originalQueueSnapshot = ArrayList(localTracks)
-        excludedLongTracksById.clear()
         val includeLong = includeLongTracksInShuffle
+        val customExcluded = appPreferencesStore.currentExcludedShuffleTrackIdsOrNull()
+            ?: customExcludedShuffleTrackIds
         val shuffled = UniformShuffle.weightedShuffleTracks(
             tracks = localTracks,
             includeLongTracks = includeLong,
+            excludedTrackIds = customExcluded,
             fallbackToAllIfEmpty = true,
         )
-        updateExcludedLongTracks(candidatePool = localTracks, included = shuffled, includeLong = includeLong)
+        if (shuffled.isEmpty()) {
+            return
+        }
+        originalQueueSnapshot = ArrayList(localTracks)
+        excludedLongTracksById.clear()
+        updateExcludedLongTracks(
+            candidatePool = localTracks,
+            included = shuffled,
+            includeLong = includeLong,
+            customExcludedIds = customExcluded,
+        )
         UniformShuffle.logShuffleResult(action = "shufflePlay", tracks = shuffled)
         userToggledShuffleBeforeRestore = true
         appliedSavedShuffleToController = true
@@ -1244,43 +1234,58 @@ class Media3PlayerController private constructor(
             ?.takeIf { it >= 0 }
             ?: 0
         val activeTrack = currentQueue[currentIdx]
-        // When transitioning from Sequential -> Shuffle, tracks before currentIdx are just sorted
-        // library entries above the picked song, not listening history — pool the entire queue.
-        // When reshuffling while already in Shuffle, keep played history + current track untouched.
-        val shuffleWholeQueue = !state.isShuffleEnabled
-        val historyAndCurrent = if (shuffleWholeQueue) {
-            listOf(activeTrack)
-        } else {
-            ArrayList(currentQueue.subList(0, currentIdx + 1))
-        }
-        val existingUpcoming = if (shuffleWholeQueue) {
-            ArrayList<MediaTrack>((currentQueue.size - 1).coerceAtLeast(0)).apply {
-                for (i in currentQueue.indices) {
-                    if (i != currentIdx) add(currentQueue[i])
-                }
+        val wasAlreadyShuffled = state.isShuffleEnabled
+        // Always move the current song to position 0 and shuffle ALL other songs (above and below,
+        // including already played ones) after it — both when turning shuffle ON and on reshuffle.
+        val historyAndCurrent = listOf(activeTrack)
+        val existingUpcoming = ArrayList<MediaTrack>((currentQueue.size - 1).coerceAtLeast(0)).apply {
+            for (i in currentQueue.indices) {
+                if (i != currentIdx) add(currentQueue[i])
             }
-        } else if (currentIdx + 1 < currentQueue.size) {
-            currentQueue.subList(currentIdx + 1, currentQueue.size)
-        } else {
-            emptyList()
         }
-        if (originalQueueSnapshot.isEmpty()) {
+        if (!wasAlreadyShuffled || originalQueueSnapshot.isEmpty()) {
             originalQueueSnapshot = ArrayList(currentQueue)
         }
 
         val candidatePool = mergeWithExcludedLongTracks(historyAndCurrent, existingUpcoming)
         val includeLong = includeLongTracksInShuffle
-        val newUpcoming = UniformShuffle.weightedShuffleTracks(
+        val customExcluded = appPreferencesStore.currentExcludedShuffleTrackIdsOrNull()
+            ?: customExcludedShuffleTrackIds
+        var newUpcoming = UniformShuffle.weightedShuffleTracks(
             tracks = candidatePool,
             includeLongTracks = includeLong,
+            excludedTrackIds = customExcluded,
             avoidLeadingArtist = activeTrack.artist,
             fallbackToAllIfEmpty = false,
         )
-        updateExcludedLongTracks(candidatePool = candidatePool, included = newUpcoming, includeLong = includeLong)
+        if (wasAlreadyShuffled && newUpcoming.size >= 2 && sameTrackIdOrder(newUpcoming, existingUpcoming)) {
+            for (attempt in 0 until 4) {
+                val retry = UniformShuffle.weightedShuffleTracks(
+                    tracks = candidatePool,
+                    includeLongTracks = includeLong,
+                    excludedTrackIds = customExcluded,
+                    avoidLeadingArtist = activeTrack.artist,
+                    fallbackToAllIfEmpty = false,
+                )
+                if (!sameTrackIdOrder(retry, existingUpcoming)) {
+                    newUpcoming = retry
+                    break
+                }
+            }
+            if (sameTrackIdOrder(newUpcoming, existingUpcoming)) {
+                newUpcoming = newUpcoming.reversed()
+            }
+        }
+        updateExcludedLongTracks(
+            candidatePool = candidatePool,
+            included = newUpcoming,
+            includeLong = includeLong,
+            customExcludedIds = customExcluded,
+        )
         UniformShuffle.logShuffleResult(action = "reshuffle", tracks = newUpcoming)
 
-        val newQueue = ArrayList<MediaTrack>(historyAndCurrent.size + newUpcoming.size).apply {
-            addAll(historyAndCurrent)
+        val newQueue = ArrayList<MediaTrack>(1 + newUpcoming.size).apply {
+            add(activeTrack)
             addAll(newUpcoming)
         }
 
@@ -1312,20 +1317,12 @@ class Media3PlayerController private constructor(
                 }
                 if (controller.mediaItemCount > 0) {
                     val safeCtrlIdx = findControllerIndexForTrack(controller, activeTrack.id)
-                    if (shuffleWholeQueue) {
-                        applySequentialOrderSafely(
-                            controller = controller,
-                            activeIndex = safeCtrlIdx,
-                            beforeTracks = emptyList(),
-                            afterTracks = newUpcoming,
-                        )
-                    } else {
-                        replaceUpcomingItemsSafely(
-                            controller = controller,
-                            activeIndex = safeCtrlIdx,
-                            newUpcoming = newUpcoming,
-                        )
-                    }
+                    applySequentialOrderSafely(
+                        controller = controller,
+                        activeIndex = safeCtrlIdx,
+                        beforeTracks = emptyList(),
+                        afterTracks = newUpcoming,
+                    )
                 }
                 sendSetAppShuffleEnabled(controller, true)
             } finally {
@@ -1336,19 +1333,14 @@ class Media3PlayerController private constructor(
     }
 
     override fun setShuffleEnabled(enabled: Boolean) {
+        if (enabled) {
+            enableOrReshuffle()
+            return
+        }
         userToggledShuffleBeforeRestore = true
         appliedSavedShuffleToController = true
         controllerScope.launch(ioDispatcher) {
-            appPreferencesStore.setShuffleEnabled(enabled)
-        }
-        if (enabled) {
-            _uiState.update { it.copy(isShuffleEnabled = true, shuffleOrder = emptyList()) }
-            withControllerOnMain("setShuffleEnabled(true)") { controller ->
-                if (controller.shuffleModeEnabled) controller.shuffleModeEnabled = false
-                sendSetAppShuffleEnabled(controller, true)
-                syncFromController()
-            }
-            return
+            appPreferencesStore.setShuffleEnabled(false)
         }
 
         val state = _uiState.value
@@ -1373,29 +1365,28 @@ class Media3PlayerController private constructor(
         val combinedPool = mergeAllQueueTracksUnique(currentQueue, activeTrack)
         excludedLongTracksById.clear()
 
-        val sortOption = resolveEffectiveTrackSortOption()
-        val sortedQueue = sortOption.sortTracks(combinedPool)
-        val targetActiveIdx = sortedQueue.indexOfFirst { it.id == activeTrack.id }.coerceAtLeast(0)
-        val beforeTracks = if (targetActiveIdx > 0) sortedQueue.subList(0, targetActiveIdx) else emptyList()
-        val afterTracks = if (targetActiveIdx + 1 < sortedQueue.size) {
-            sortedQueue.subList(targetActiveIdx + 1, sortedQueue.size)
+        val restoredQueue = restoreQueueFromSnapshot(originalQueueSnapshot, combinedPool)
+        val targetActiveIdx = restoredQueue.indexOfFirst { it.id == activeTrack.id }.coerceAtLeast(0)
+        val beforeTracks = if (targetActiveIdx > 0) restoredQueue.subList(0, targetActiveIdx) else emptyList()
+        val afterTracks = if (targetActiveIdx + 1 < restoredQueue.size) {
+            restoredQueue.subList(targetActiveIdx + 1, restoredQueue.size)
         } else {
             emptyList()
         }
-        val queueChanged = !sameTrackIdOrder(currentQueue, sortedQueue)
+        val queueChanged = !sameTrackIdOrder(currentQueue, restoredQueue)
 
         _uiState.update {
             it.copy(
                 isShuffleEnabled = false,
                 shuffleOrder = emptyList(),
-                queue = sortedQueue,
+                queue = restoredQueue,
             )
         }
         if (queueChanged) {
             controllerScope.launch {
                 runCatching {
                     playbackSessionStore.updateQueue(
-                        queueTrackIds = sortedQueue.map { it.id },
+                        queueTrackIds = restoredQueue.map { it.id },
                         activeTrackId = activeTrack.id,
                         shuffleOrder = emptyList(),
                     )
@@ -1421,6 +1412,38 @@ class Media3PlayerController private constructor(
             }
             syncFromController()
         }
+    }
+
+    private fun restoreQueueFromSnapshot(
+        snapshot: List<MediaTrack>,
+        combinedPool: List<MediaTrack>,
+    ): List<MediaTrack> {
+        if (snapshot.isEmpty()) {
+            return resolveEffectiveTrackSortOption().sortTracks(combinedPool)
+        }
+        val poolById = HashMap<Long, ArrayDeque<MediaTrack>>(combinedPool.size)
+        for (track in combinedPool) {
+            poolById.getOrPut(track.id) { ArrayDeque() }.addLast(track)
+        }
+        val restored = ArrayList<MediaTrack>(combinedPool.size)
+        var matchedAny = false
+        for (snapTrack in snapshot) {
+            val queueForId = poolById[snapTrack.id]
+            if (queueForId != null && queueForId.isNotEmpty()) {
+                restored.add(queueForId.removeFirst())
+                matchedAny = true
+            }
+        }
+        if (!matchedAny) {
+            return resolveEffectiveTrackSortOption().sortTracks(combinedPool)
+        }
+        for (track in combinedPool) {
+            val queueForId = poolById[track.id]
+            if (queueForId != null && queueForId.isNotEmpty()) {
+                restored.add(queueForId.removeFirst())
+            }
+        }
+        return restored
     }
 
     private fun resolveEffectiveTrackSortOption(): TrackSortOption =
@@ -1534,16 +1557,16 @@ class Media3PlayerController private constructor(
         candidatePool: List<MediaTrack>,
         included: List<MediaTrack>,
         includeLong: Boolean,
+        customExcludedIds: Set<Long> = customExcludedShuffleTrackIds,
     ) {
-        if (includeLong) {
-            for (t in candidatePool) {
-                excludedLongTracksById.remove(t.id)
-            }
-            return
-        }
         val includedIds = included.mapTo(HashSet(included.size)) { it.id }
         for (t in candidatePool) {
-            if (t.id !in includedIds && UniformShuffle.isLongTrack(t.durationMs)) {
+            val shouldTrackAsExcluded =
+                t.id !in includedIds && (
+                    t.id in customExcludedIds ||
+                        (!includeLong && UniformShuffle.isLongTrack(t.durationMs))
+                    )
+            if (shouldTrackAsExcluded) {
                 excludedLongTracksById[t.id] = t
             } else {
                 excludedLongTracksById.remove(t.id)

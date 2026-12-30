@@ -94,6 +94,7 @@ data class AppPreferences(
     val selectedTabKey: String = DEFAULT_SELECTED_TAB_KEY,
     val isShuffleEnabled: Boolean = false,
     val includeLongTracksInShuffle: Boolean = false,
+    val excludedShuffleTrackIds: Set<Long> = emptySet(),
     val showMiniPlayerTotalDuration: Boolean = false,
     val defaultArtworkUri: String? = null,
     val defaultArtworkVersion: Long = 0L,
@@ -136,6 +137,9 @@ class AppPreferencesStore @Inject constructor(
     @Volatile
     private var cachedSortOption: TrackSortOption? = null
 
+    @Volatile
+    private var cachedExcludedShuffleTrackIds: Set<Long>? = null
+
     fun currentSortOption(): TrackSortOption =
         cachedSortOption ?: TrackSortOption.fromStorageKeys(
             AppPreferences.DEFAULT_SORT_BY_KEY,
@@ -143,6 +147,8 @@ class AppPreferencesStore @Inject constructor(
         )
 
     fun currentSortOptionOrNull(): TrackSortOption? = cachedSortOption
+
+    fun currentExcludedShuffleTrackIdsOrNull(): Set<Long>? = cachedExcludedShuffleTrackIds
 
     val preferencesFlow: Flow<AppPreferences> = context.appSettingsDataStore.data
         .catch { exception ->
@@ -183,6 +189,10 @@ class AppPreferencesStore @Inject constructor(
                 selectedTabKey = prefs[KEY_SELECTED_TAB] ?: AppPreferences.DEFAULT_SELECTED_TAB_KEY,
                 isShuffleEnabled = prefs[KEY_IS_SHUFFLE_ENABLED] ?: false,
                 includeLongTracksInShuffle = prefs[KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE] ?: false,
+                excludedShuffleTrackIds = prefs[KEY_EXCLUDED_SHUFFLE_TRACK_IDS]
+                    .orEmpty()
+                    .mapNotNull { it.toLongOrNull() }
+                    .toSet(),
                 showMiniPlayerTotalDuration = prefs[KEY_MINI_PLAYER_SHOW_TOTAL_DURATION] ?: false,
                 defaultArtworkUri = prefs[KEY_DEFAULT_ARTWORK_URI]?.trim()?.takeIf { it.isNotEmpty() },
                 defaultArtworkVersion = (prefs[KEY_DEFAULT_ARTWORK_VERSION] ?: 0L).coerceAtLeast(0L),
@@ -191,6 +201,7 @@ class AppPreferencesStore @Inject constructor(
         }
         .onEach { prefs ->
             cachedSortOption = prefs.toTrackSortOption()
+            cachedExcludedShuffleTrackIds = prefs.excludedShuffleTrackIds
         }
         .flowOn(ioDispatcher)
 
@@ -241,6 +252,18 @@ class AppPreferencesStore @Inject constructor(
     suspend fun setIncludeLongTracksInShuffle(enabled: Boolean): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE] = enabled
+        }
+    }
+
+    suspend fun setExcludedShuffleTrackIds(trackIds: Set<Long>): Unit = withContext(ioDispatcher) {
+        val snapshot = trackIds.toSet()
+        cachedExcludedShuffleTrackIds = snapshot
+        context.appSettingsDataStore.edit { prefs ->
+            if (snapshot.isEmpty()) {
+                prefs.remove(KEY_EXCLUDED_SHUFFLE_TRACK_IDS)
+            } else {
+                prefs[KEY_EXCLUDED_SHUFFLE_TRACK_IDS] = snapshot.map { it.toString() }.toSet()
+            }
         }
     }
 
@@ -407,6 +430,7 @@ class AppPreferencesStore @Inject constructor(
         val KEY_SELECTED_TAB = stringPreferencesKey("library_selected_tab")
         val KEY_IS_SHUFFLE_ENABLED = booleanPreferencesKey("playback_shuffle_enabled")
         val KEY_INCLUDE_LONG_TRACKS_IN_SHUFFLE = booleanPreferencesKey("playback_include_long_tracks_in_shuffle")
+        val KEY_EXCLUDED_SHUFFLE_TRACK_IDS = stringSetPreferencesKey("playback_custom_shuffle_excluded_track_ids")
         val KEY_MINI_PLAYER_SHOW_TOTAL_DURATION = booleanPreferencesKey("mini_player_show_total_duration")
         val KEY_DEFAULT_ARTWORK_URI = stringPreferencesKey("default_artwork_uri")
         val KEY_DEFAULT_ARTWORK_VERSION = longPreferencesKey("default_artwork_version")

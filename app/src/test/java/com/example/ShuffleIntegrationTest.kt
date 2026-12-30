@@ -167,29 +167,21 @@ class ShuffleIntegrationTest {
             waitUntil { player.currentMediaItemIndex == 1 }
             assertEquals(order1[1], player.currentMediaItem?.mediaId?.toLong())
 
-            // 3. Turning shuffle OFF sorts the full queue by Tracks tab sort order (default DATE_ADDED DESC)
-            // and places the current track at its real sorted index without changing it.
+            // 3. Turning shuffle OFF restores the original order and keeps the current track current.
             val activeIdBeforeOff = order1[1]
             val activeTrackBeforeOff = tracks.first { it.id == activeIdBeforeOff }
-            val expectedAfterOff = tracks
-                .sortedWith(
-                    compareByDescending<MediaTrack> { it.dateAddedSec }
-                        .thenBy { it.title.lowercase() }
-                        .thenByDescending { it.id },
-                )
-                .map { it.id }
-            val expectedActiveIdxAfterOff = expectedAfterOff.indexOf(activeIdBeforeOff)
+            val expectedActiveIdxAfterOff = originalIds.indexOf(activeIdBeforeOff)
             assertTrue(expectedActiveIdxAfterOff >= 0)
             controller.setShuffleEnabled(false)
             waitUntil {
                 !session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, true) &&
-                    mediaIds(session) == expectedAfterOff
+                    mediaIds(session) == originalIds
             }
             assertFalse("ExoPlayer shuffleModeEnabled must stay false", player.shuffleModeEnabled)
             assertFalse("UI shuffle state must be false", controller.uiState.value.isShuffleEnabled)
             assertEquals(expectedActiveIdxAfterOff, player.currentMediaItemIndex)
             assertEquals(activeTrackBeforeOff.id, player.currentMediaItem?.mediaId?.toLong())
-            assertEquals(expectedAfterOff, mediaIds(session))
+            assertEquals(originalIds, mediaIds(session))
 
             // 4. Library shufflePlay uses one weighted pass with ExoPlayer shuffle disabled
             controller.shufflePlay(tracks)
@@ -282,13 +274,20 @@ class ShuffleIntegrationTest {
             waitUntil { player.currentMediaItemIndex == 5 }
             assertEquals(initialOrder, mediaIds(session))
 
-            // Explicit reshuffle while at index 5 leaves history + current track untouched
+            // Explicit reshuffle while at index 5 moves current track to index 0 and shuffles all other tracks after it.
             val activeIdAtEnd = initialOrder[5]
             controller.enableOrReshuffle()
-            waitUntil { !player.shuffleModeEnabled && controller.uiState.value.isShuffleEnabled }
+            waitUntil {
+                !player.shuffleModeEnabled &&
+                    controller.uiState.value.isShuffleEnabled &&
+                    player.currentMediaItemIndex == 0 &&
+                    player.currentMediaItem?.mediaId?.toLong() == activeIdAtEnd
+            }
             val afterReshuffle = mediaIds(session)
-            assertEquals(initialOrder, afterReshuffle)
-            assertEquals(5, player.currentMediaItemIndex)
+            assertEquals(0, player.currentMediaItemIndex)
+            assertEquals(activeIdAtEnd, afterReshuffle.first())
+            assertEquals(initialOrder.toSet(), afterReshuffle.toSet())
+            assertNotEquals("Reshuffle must produce a new order across all other songs", initialOrder.drop(1), afterReshuffle.drop(1))
             assertEquals(activeIdAtEnd, player.currentMediaItem?.mediaId?.toLong())
             assertFalse(player.shuffleModeEnabled)
         } finally {
@@ -712,6 +711,194 @@ class ShuffleIntegrationTest {
             serviceController.destroy()
             db.close()
             runBlocking { sessionStore.clear() }
+        }
+    }
+
+    @Test
+    fun `10 songs pick song 5 press shuffle puts 5 first shuffles all 9 others reshuffles anew and restores original on off`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppErrorLog.init(app)
+        AppErrorLog.clear()
+
+        val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
+        val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
+        runBlocking {
+            prefsStore.setShuffleEnabled(false)
+            prefsStore.setIncludeLongTracksInShuffle(true)
+            effectsStore.savePlaybackSpeed(1.0f)
+        }
+
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val serviceBinder = service.onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+        assertNotNull(serviceBinder)
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, PlaybackService::class.java),
+            serviceBinder!!,
+        )
+
+        val controller = Media3PlayerController(
+            context = app,
+            preferencesStore = effectsStore,
+            appPreferencesStore = prefsStore,
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        try {
+            // 10 songs: IDs 101..110; song #5 is index 4 (ID 105)
+            // Use a 20s silent WAV so seeking to 5000ms stays genuinely mid-track.
+            val wavDir = File(app.cacheDir, "shuffle10_test_wavs").apply { mkdirs() }
+            val wav20s = run {
+                val sampleRate = 4000
+                val numSamples = sampleRate * 20
+                val dataSize = numSamples * 2
+                val buffer = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+                buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
+                buffer.putInt(36 + dataSize)
+                buffer.put("WAVE".toByteArray(Charsets.US_ASCII))
+                buffer.put("fmt ".toByteArray(Charsets.US_ASCII))
+                buffer.putInt(16)
+                buffer.putShort(1)
+                buffer.putShort(1)
+                buffer.putInt(sampleRate)
+                buffer.putInt(sampleRate * 2)
+                buffer.putShort(2)
+                buffer.putShort(16)
+                buffer.put("data".toByteArray(Charsets.US_ASCII))
+                buffer.putInt(dataSize)
+                File(wavDir, "silent_20s.wav").apply { writeBytes(buffer.array()) }
+            }
+            val uriString = Uri.fromFile(wav20s).toString()
+            val tracks = sampleTracks(app, 10).map { it.copy(contentUri = uriString, sizeBytes = wav20s.length()) }
+            val originalIds = tracks.map { it.id }
+            val song5 = tracks[4]
+            val other9Ids = originalIds.filter { it != song5.id }.toSet()
+
+            controller.playTrack(song5, tracks, source = PlaybackSource.LIBRARY)
+            waitUntil {
+                val s = service.sessions.firstOrNull()
+                s != null &&
+                    s.player.mediaItemCount == 10 &&
+                    s.player.currentMediaItemIndex == 4 &&
+                    s.player.playbackState == androidx.media3.common.Player.STATE_READY
+            }
+            val session = service.sessions.first()
+            val player = session.player
+
+            controller.seekTo(5_000L)
+            waitUntil { player.currentPosition >= 4_500L && player.playWhenReady }
+
+            var seekDiscontinuities = 0
+            var transitions = 0
+            var idleStates = 0
+            val continuityListener = object : androidx.media3.common.Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: androidx.media3.common.Player.PositionInfo,
+                    newPosition: androidx.media3.common.Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK ||
+                        reason == androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                    ) {
+                        seekDiscontinuities++
+                    }
+                }
+
+                override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                    transitions++
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == androidx.media3.common.Player.STATE_IDLE) {
+                        idleStates++
+                    }
+                }
+            }
+            player.addListener(continuityListener)
+
+            // 1. Press shuffle: #5 must be first, all other 9 (1..4 and 6..10) follow in random order, no restart or gap.
+            controller.enableOrReshuffle()
+            waitUntil {
+                session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false) &&
+                    player.currentMediaItemIndex == 0 &&
+                    controller.uiState.value.isShuffleEnabled
+            }
+            val order1 = mediaIds(session)
+            assertEquals("Zero seek discontinuities allowed on shuffle", 0, seekDiscontinuities)
+            assertEquals("Current song must not restart/transition on shuffle", 0, transitions)
+            assertEquals("Player must not enter STATE_IDLE on shuffle", 0, idleStates)
+            assertTrue("Current song must keep playing on shuffle", player.playWhenReady)
+            assertTrue("Playback position must be preserved", player.currentPosition >= 4_500L)
+            assertFalse("ExoPlayer shuffleModeEnabled must stay false", player.shuffleModeEnabled)
+            assertEquals("Song #5 must be first (index 0)", song5.id, order1.first())
+            assertEquals("All 9 other songs (above and below) must follow", other9Ids, order1.drop(1).toSet())
+            assertEquals("Queue UI must show real playback order", order1, controller.uiState.value.queue.map { it.id })
+            val naturalRemaining = originalIds.filter { it != song5.id }
+            assertNotEquals("Remaining 9 songs must be shuffled", naturalRemaining, order1.drop(1))
+
+            // 2. Press shuffle again while ON -> new order with same rule (#5 at index 0, all 9 others shuffled)
+            controller.enableOrReshuffle()
+            waitUntil {
+                mediaIds(session) != order1 &&
+                    player.currentMediaItemIndex == 0 &&
+                    player.currentMediaItem?.mediaId?.toLong() == song5.id
+            }
+            val order2 = mediaIds(session)
+            assertEquals("Zero seek discontinuities on reshuffle", 0, seekDiscontinuities)
+            assertEquals("Zero transitions on reshuffle", 0, transitions)
+            assertEquals("Song #5 must stay first on reshuffle", song5.id, order2.first())
+            assertEquals("All 9 other songs must still follow", other9Ids, order2.drop(1).toSet())
+            assertNotEquals("Pressing shuffle again must produce a new order", order1.drop(1), order2.drop(1))
+            assertEquals(order2, controller.uiState.value.queue.map { it.id })
+
+            // 3. Next / Previous / Notification next follow real playback order
+            controller.skipToNext()
+            waitUntil { player.currentMediaItemIndex == 1 }
+            assertEquals(order2[1], player.currentMediaItem?.mediaId?.toLong())
+
+            controller.skipToNext()
+            waitUntil { player.currentMediaItemIndex == 2 }
+            assertEquals(order2[2], player.currentMediaItem?.mediaId?.toLong())
+
+            controller.skipToPrevious()
+            waitUntil { player.currentMediaItemIndex == 1 }
+            assertEquals(order2[1], player.currentMediaItem?.mediaId?.toLong())
+
+            // 4. Press shuffle again while at index 1 (with 1 already-played song above it) -> moves current to index 0 and shuffles ALL 9 others including order2[0]
+            val currentBeforeReshuffle = order2[1]
+            controller.enableOrReshuffle()
+            waitUntil {
+                player.currentMediaItemIndex == 0 &&
+                    player.currentMediaItem?.mediaId?.toLong() == currentBeforeReshuffle &&
+                    mediaIds(session) != order2
+            }
+            val order3 = mediaIds(session)
+            assertEquals(currentBeforeReshuffle, order3.first())
+            assertTrue("Previously played song above current must be included after it", order2[0] in order3.drop(1))
+            assertEquals(originalIds.toSet(), order3.toSet())
+            assertEquals(order3, controller.uiState.value.queue.map { it.id })
+
+            // 5. Turn shuffle OFF -> restores original 1..10 order and keeps current song current without restart
+            seekDiscontinuities = 0
+            transitions = 0
+            idleStates = 0
+            controller.setShuffleEnabled(false)
+            waitUntil {
+                !session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, true) &&
+                    mediaIds(session) == originalIds
+            }
+            player.removeListener(continuityListener)
+            assertEquals("Zero seek discontinuities when turning shuffle off", 0, seekDiscontinuities)
+            assertEquals("Zero transitions when turning shuffle off", 0, transitions)
+            assertEquals("Zero IDLE states when turning shuffle off", 0, idleStates)
+            assertEquals("Original 1..10 order must be restored", originalIds, mediaIds(session))
+            assertEquals("Queue UI must match restored original order", originalIds, controller.uiState.value.queue.map { it.id })
+            assertEquals("Current song must remain current", currentBeforeReshuffle, player.currentMediaItem?.mediaId?.toLong())
+            assertEquals(originalIds.indexOf(currentBeforeReshuffle), player.currentMediaItemIndex)
+        } finally {
+            controller.release()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            serviceController.destroy()
         }
     }
 }

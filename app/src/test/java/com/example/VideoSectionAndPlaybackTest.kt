@@ -660,7 +660,7 @@ class VideoSectionAndPlaybackTest {
         composeRule.onNodeWithTag("trash_tab_video").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("trash_video_row_501").assertIsDisplayed()
-        composeRule.onNodeWithTag("trash_video_days_501").assertIsDisplayed()
+        composeRule.onNodeWithTag("trash_video_days_501", useUnmergedTree = true).assertIsDisplayed()
 
         composeRule.onNodeWithTag("trash_video_restore_501").performClick()
         assertEquals(501L, restoredVideoId)

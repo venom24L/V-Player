@@ -48,4 +48,60 @@
         <item quantity="many">%1$d مرة</item>
         <item quantity="other">%1$d مرة</item>
     </plurals>
+    <plurals name="trash_selected_videos_count">
+        <item quantity="zero">محدد: 0 فيديو</item>
+        <item quantity="one">محدد: فيديو واحد</item>
+        <item quantity="two">محدد: فيديوهان</item>
+        <item quantity="few">محدد: %1$d فيديوهات</item>
+        <item quantity="many">محدد: %1$d فيديو</item>
+        <item quantity="other">محدد: %1$d فيديو</item>
+    </plurals>
+    <plurals name="videos_restored_count">
+        <item quantity="zero">لم تتم استعادة أي فيديو</item>
+        <item quantity="one">تمت استعادة فيديو واحد من المحذوفة مؤخراً</item>
+        <item quantity="two">تمت استعادة فيديوهين من المحذوفة مؤخراً</item>
+        <item quantity="few">تمت استعادة %1$d فيديوهات من المحذوفة مؤخراً</item>
+        <item quantity="many">تمت استعادة %1$d فيديو من المحذوفة مؤخراً</item>
+        <item quantity="other">تمت استعادة %1$d فيديو من المحذوفة مؤخراً</item>
+    </plurals>
+    <plurals name="videos_deleted_forever_count">
+        <item quantity="zero">لم يتم حذف أي فيديو</item>
+        <item quantity="one">تم حذف فيديو واحد نهائياً</item>
+        <item quantity="two">تم حذف فيديوهين نهائياً</item>
+        <item quantity="few">تم حذف %1$d فيديوهات نهائياً</item>
+        <item quantity="many">تم حذف %1$d فيديو نهائياً</item>
+        <item quantity="other">تم حذف %1$d فيديو نهائياً</item>
+    </plurals>
+    <plurals name="confirm_delete_videos_title">
+        <item quantity="zero">حذف الفيديوهات؟</item>
+        <item quantity="one">حذف فيديو واحد نهائياً؟</item>
+        <item quantity="two">حذف فيديوهين نهائياً؟</item>
+        <item quantity="few">حذف %1$d فيديوهات نهائياً؟</item>
+        <item quantity="many">حذف %1$d فيديو نهائياً؟</item>
+        <item quantity="other">حذف %1$d فيديو نهائياً؟</item>
+    </plurals>
+    <plurals name="confirm_delete_videos_permanent_msg">
+        <item quantity="zero">لن يتم حذف أي فيديو.</item>
+        <item quantity="one">سيتم حذف فيديو واحد نهائياً من الجهاز ولا يمكن التراجع عن هذا الإجراء.</item>
+        <item quantity="two">سيتم حذف فيديوهين نهائياً من الجهاز ولا يمكن التراجع عن هذا الإجراء.</item>
+        <item quantity="few">سيتم حذف %1$d فيديوهات نهائياً من الجهاز ولا يمكن التراجع عن هذا الإجراء.</item>
+        <item quantity="many">سيتم حذف %1$d فيديو نهائياً من الجهاز ولا يمكن التراجع عن هذا الإجراء.</item>
+        <item quantity="other">سيتم حذف %1$d فيديو نهائياً من الجهاز ولا يمكن التراجع عن هذا الإجراء.</item>
+    </plurals>
+    <plurals name="trash_deleted_files_badge_cd">
+        <item quantity="zero">المحذوفة مؤخراً: لا توجد ملفات محذوفة</item>
+        <item quantity="one">المحذوفة مؤخراً: ملف واحد محذوف</item>
+        <item quantity="two">المحذوفة مؤخراً: ملفان محذوفان</item>
+        <item quantity="few">المحذوفة مؤخراً: %1$d ملفات محذوفة</item>
+        <item quantity="many">المحذوفة مؤخراً: %1$d ملفاً محذوفاً</item>
+        <item quantity="other">المحذوفة مؤخراً: %1$d ملف محذوف</item>
+    </plurals>
+    <plurals name="shuffle_excluded_count">
+        <item quantity="zero">لا توجد ملفات مستبعدة</item>
+        <item quantity="one">ملف واحد مستبعد</item>
+        <item quantity="two">ملفان مستبعدان</item>
+        <item quantity="few">%1$d ملفات مستبعدة</item>
+        <item quantity="many">%1$d ملفاً مستبعداً</item>
+        <item quantity="other">%1$d ملف مستبعد</item>
+    </plurals>
 </resources>

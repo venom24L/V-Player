@@ -114,7 +114,7 @@ class ShuffleManualSelectionTest {
     }
 
     @Test
-    fun `manual selection from library search and playlist with shuffle ON plays selected and reshuffles rest`() {
+    fun `manual selection from library search and playlist with shuffle ON does not reshuffle by itself`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         AppErrorLog.init(app)
         AppErrorLog.clear()
@@ -138,10 +138,8 @@ class ShuffleManualSelectionTest {
                 PlaybackSource.SEARCH to 10,
                 PlaybackSource.PLAYLIST to 14,
             )
-            var previousUpcoming: List<Long>? = null
             for ((source, pickIndex) in sources) {
                 val chosen = tracks[pickIndex]
-                val naturalRemaining = tracks.filterIndexed { i, _ -> i != pickIndex }.map { it.id }
                 controller.playTrack(chosen, tracks, source = source)
                 waitUntil {
                     val s = service.sessions.firstOrNull()
@@ -153,19 +151,12 @@ class ShuffleManualSelectionTest {
                 val session = service.sessions.first()
                 val actualOrder = mediaIds(session)
                 val uiOrder = controller.uiState.value.queue.map { it.id }
-                val actualUpcoming = actualOrder.drop(1)
 
-                assertEquals("source=$source chosen must play at index 0", 0, session.player.currentMediaItemIndex)
-                assertEquals("source=$source chosen track ID", chosen.id, actualOrder.first())
-                assertEquals("source=$source queue must be a full permutation", allIds.toSet(), actualOrder.toSet())
-                assertEquals("source=$source UI queue must match ExoPlayer queue", actualOrder, uiOrder)
-                assertNotEquals("source=$source remaining tracks must be shuffled, not natural order", naturalRemaining, actualUpcoming)
-                if (previousUpcoming != null) {
-                    assertNotEquals("source=$source selecting another track should reshuffle remaining tracks", previousUpcoming, actualUpcoming)
-                }
-                previousUpcoming = actualUpcoming
+                assertEquals("source=$source chosen must stay at its natural index", pickIndex, session.player.currentMediaItemIndex)
+                assertEquals("source=$source chosen track ID", chosen.id, session.player.currentMediaItem?.mediaId?.toLong())
+                assertEquals("source=$source manual pick must NOT reshuffle ExoPlayer queue", allIds, actualOrder)
+                assertEquals("source=$source UI queue must match ExoPlayer queue", allIds, uiOrder)
                 assertTrue("source=$source shuffle button must stay enabled", controller.uiState.value.isShuffleEnabled)
-                assertTrue("source=$source session shuffle extra must stay enabled", session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, false))
                 assertFalse("source=$source ExoPlayer shuffleModeEnabled must stay false", session.player.shuffleModeEnabled)
             }
 
@@ -225,12 +216,13 @@ class ShuffleManualSelectionTest {
     }
 
     @Test
-    fun `after app close and reopen with shuffle ON immediate library tap shuffles remaining tracks`() {
+    fun `after app close and reopen with shuffle ON immediate library tap does not reshuffle by itself`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         AppErrorLog.init(app)
         val effectsStore = AudioEffectsPreferencesStore(app, Dispatchers.IO)
         val prefsStore = AppPreferencesStore(app, Dispatchers.IO)
         val tracks = sampleTracks(app, 20)
+        val allIds = tracks.map { it.id }
 
         // Session 1: enable shuffle, play a track, then simulate closing the app.
         runBlocking {
@@ -256,7 +248,6 @@ class ShuffleManualSelectionTest {
         try {
             val pickIndex = 9
             val chosen = tracks[pickIndex]
-            val naturalRemaining = tracks.filterIndexed { i, _ -> i != pickIndex }.map { it.id }
 
             // Deliberately do NOT wait for init coroutine before tapping!
             c2.playTrack(chosen, tracks, source = PlaybackSource.LIBRARY)
@@ -270,11 +261,10 @@ class ShuffleManualSelectionTest {
             val session = s2.sessions.first()
             val actualOrder = mediaIds(session)
             val uiOrder = c2.uiState.value.queue.map { it.id }
-            assertEquals("After reopen chosen track plays immediately at index 0", 0, session.player.currentMediaItemIndex)
-            assertEquals(chosen.id, actualOrder.first())
-            assertEquals(tracks.map { it.id }.toSet(), actualOrder.toSet())
-            assertEquals(actualOrder, uiOrder)
-            assertNotEquals("After reopen remaining tracks must be shuffled", naturalRemaining, actualOrder.drop(1))
+            assertEquals("After reopen chosen track stays at natural index", pickIndex, session.player.currentMediaItemIndex)
+            assertEquals(chosen.id, session.player.currentMediaItem?.mediaId?.toLong())
+            assertEquals("After reopen manual pick must NOT reshuffle", allIds, actualOrder)
+            assertEquals(allIds, uiOrder)
             assertTrue("After reopen shuffle button must stay ON", c2.uiState.value.isShuffleEnabled)
             assertFalse("ExoPlayer shuffleModeEnabled must stay false", session.player.shuffleModeEnabled)
 

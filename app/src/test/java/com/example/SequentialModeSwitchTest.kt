@@ -161,9 +161,9 @@ class SequentialModeSwitchTest {
         val (serviceController, service, controller) = createBoundSession(app, effectsStore, prefsStore, sessionStore)
         try {
             val libraryTracks = buildLibraryTracks(app)
-            val expectedSequentialIds = sortOption.sortTracks(libraryTracks).map { it.id }
 
             // Start playback in Shuffle (omits track 111 > 15m, puts shuffled order at play queue).
+            val expectedOriginalIds = libraryTracks.map { it.id }
             controller.shufflePlay(libraryTracks)
             waitUntil {
                 val s = service.sessions.firstOrNull()
@@ -175,8 +175,8 @@ class SequentialModeSwitchTest {
             val session = service.sessions.first()
             val player = session.player
 
-            // Advance to a track whose DATE_ADDED DESC rank sits cleanly in the middle (not top/bottom).
-            val middleId = expectedSequentialIds[5] // id 107 (rank 5)
+            // Advance to a track whose original rank sits cleanly in the middle (not top/bottom).
+            val middleId = expectedOriginalIds[5]
             val shuffledIndex = mediaIds(session).indexOf(middleId)
             assertTrue("Middle library track must exist in shuffled queue", shuffledIndex >= 0)
             controller.playQueueIndex(shuffledIndex)
@@ -225,7 +225,7 @@ class SequentialModeSwitchTest {
             waitUntil {
                 !session.sessionExtras.getBoolean(PlaybackService.EXTRA_SHUFFLE_ENABLED, true) &&
                     !controller.uiState.value.isShuffleEnabled &&
-                    mediaIds(session) == expectedSequentialIds
+                    mediaIds(session) == expectedOriginalIds
             }
             player.removeListener(listener)
 
@@ -239,8 +239,9 @@ class SequentialModeSwitchTest {
                 player.currentPosition >= 7_500L,
             )
 
-            // Active track is placed at its true DATE_ADDED DESC rank (index 5), with earlier & >15m tracks above.
-            val expectedActiveIdx = expectedSequentialIds.indexOf(middleId)
+            // Active track is placed at its true original rank (index 5), with earlier & >15m tracks restored.
+            val expectedActiveIdx = expectedOriginalIds.indexOf(middleId)
+            val expectedSequentialIds = expectedOriginalIds
             assertEquals(5, expectedActiveIdx)
             assertEquals(expectedActiveIdx, player.currentMediaItemIndex)
             assertEquals(expectedSequentialIds, mediaIds(session))
@@ -290,7 +291,7 @@ class SequentialModeSwitchTest {
         val (serviceController, service, controller) = createBoundSession(app, effectsStore, prefsStore, sessionStore)
         try {
             val libraryTracks = buildLibraryTracks(app)
-            val expectedAlphaIds = sortOption.sortTracks(libraryTracks).map { it.id }
+            val expectedAlphaIds = libraryTracks.map { it.id }
 
             controller.shufflePlay(libraryTracks)
             waitUntil {
@@ -414,7 +415,7 @@ class SequentialModeSwitchTest {
         waitUntil { mcFuture.isDone }
         val mc = mcFuture.get()
         val libraryTracks = buildLibraryTracks(app)
-        val expectedDurationAscIds = sortOption.sortTracks(libraryTracks).map { it.id }
+        val expectedDurationAscIds = libraryTracks.map { it.id }
 
         try {
             val controller = Media3PlayerController(

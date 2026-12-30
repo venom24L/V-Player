@@ -18,6 +18,7 @@ object VPlayerUiIcons {
     @DrawableRes val Trash: Int = DsR.drawable.ic_ui_trash
     @DrawableRes val PlaybackSettings: Int = DsR.drawable.ic_ui_playback_settings
     @DrawableRes val Clock: Int = DsR.drawable.ic_ui_clock
+    @DrawableRes val Calendar: Int = DsR.drawable.ic_ui_calendar
     @DrawableRes val Diagnostics: Int = DsR.drawable.ic_ui_diagnostics
     @DrawableRes val Timer: Int = DsR.drawable.ic_ui_timer
     @DrawableRes val Hidden: Int = DsR.drawable.ic_ui_hidden

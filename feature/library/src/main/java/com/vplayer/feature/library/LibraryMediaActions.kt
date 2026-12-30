@@ -18,6 +18,7 @@ import com.vplayer.core.data.local.mediastore.AudioWriteRequestHelper
 import com.vplayer.core.data.logging.AppErrorLog
 import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.data.model.MediaTrackSource
+import com.vplayer.core.data.video.TrashedVideoItem
 import com.vplayer.core.designsystem.R as DsR
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -73,6 +74,22 @@ sealed interface SingleUriDeletePreparation {
     data object AlreadyMissing : SingleUriDeletePreparation
     data class Ready(val uri: Uri, val request: IntentSenderRequest) : SingleUriDeletePreparation
     data class Failed(val uri: Uri, val error: Throwable?) : SingleUriDeletePreparation
+}
+
+data class ResolvedVideoDeleteTarget(
+    val item: TrashedVideoItem,
+    val realVolumeUri: Uri,
+    val volumeName: String?,
+)
+
+sealed interface MediaStoreVideoDeletePreparation {
+    data class Ready(
+        val missingVideos: List<TrashedVideoItem>,
+        val skippedVideos: List<TrashedVideoItem>,
+        val batchVideos: List<TrashedVideoItem>,
+        val batchRequest: IntentSenderRequest?,
+        val fallbackSingleRequests: List<Pair<TrashedVideoItem, IntentSenderRequest>>,
+    ) : MediaStoreVideoDeletePreparation
 }
 
 /**
@@ -210,6 +227,31 @@ object LibraryMediaActions {
         val uris = tracks
             .filter { checkTrashSupport(it) == TrashSupport.SUPPORTED }
             .mapNotNull { runCatching { Uri.parse(it.contentUri) }.getOrNull() }
+        if (uris.isEmpty()) return null
+        return runCatching {
+            val pendingIntent = MediaStore.createTrashRequest(
+                context.contentResolver,
+                uris,
+                moveToTrash,
+            )
+            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+        }.getOrNull()
+    }
+
+    /**
+     * Builds a batch MediaStore Trash/Restore request for multiple videos on Android 11+ (API 30+).
+     */
+    fun createTrashRequestForVideos(
+        context: Context,
+        videos: List<TrashedVideoItem>,
+        moveToTrash: Boolean,
+    ): IntentSenderRequest? {
+        if (videos.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val uris = videos.mapNotNull { item ->
+            runCatching { Uri.parse(item.video.contentUri) }
+                .getOrNull()
+                ?.takeIf { it != Uri.EMPTY }
+        }
         if (uris.isEmpty()) return null
         return runCatching {
             val pendingIntent = MediaStore.createTrashRequest(
@@ -577,6 +619,149 @@ object LibraryMediaActions {
                 }
             }
         }
+    }
+
+    /**
+     * Pre-flights multiple trashed videos on [Dispatchers.IO] before calling `MediaStore.createDeleteRequest`:
+     * separates already-missing rows, attempts a single batch delete request for all existing real-volume URIs,
+     * and falls back to sequential single-item requests if the batch throws (e.g., mixed storage volumes).
+     */
+    suspend fun prepareMediaStoreVideoDeleteRequests(
+        context: Context,
+        videos: List<TrashedVideoItem>,
+        deleteRequestFactory: ((ContentResolver, List<Uri>) -> IntentSenderRequest)? = null,
+    ): MediaStoreVideoDeletePreparation.Ready = withContext(Dispatchers.IO) {
+        if (videos.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return@withContext MediaStoreVideoDeletePreparation.Ready(
+                missingVideos = emptyList(),
+                skippedVideos = emptyList(),
+                batchVideos = emptyList(),
+                batchRequest = null,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val missingVideos = ArrayList<TrashedVideoItem>()
+        val existingTargets = ArrayList<ResolvedVideoDeleteTarget>()
+        val preflightSkipped = ArrayList<TrashedVideoItem>()
+
+        for (item in videos) {
+            val rawUri = item.video.contentUri
+            when (val lookup = lookupExistingMediaStoreRow(context, rawUri, fallbackId = item.video.id)) {
+                is MediaStoreLookupResult.Found -> {
+                    existingTargets.add(
+                        ResolvedVideoDeleteTarget(
+                            item = item,
+                            realVolumeUri = lookup.realVolumeUri,
+                            volumeName = lookup.volumeName,
+                        ),
+                    )
+                }
+                is MediaStoreLookupResult.Missing -> {
+                    AppErrorLog.info(
+                        tag = TAG,
+                        message = "Video batch pre-flight MISSING key='${item.video.stableKey}' mediaId=${lookup.mediaId}",
+                    )
+                    missingVideos.add(item)
+                }
+                is MediaStoreLookupResult.Uncertain -> {
+                    if (lookup.fallbackUri != null) {
+                        existingTargets.add(
+                            ResolvedVideoDeleteTarget(
+                                item = item,
+                                realVolumeUri = lookup.fallbackUri,
+                                volumeName = null,
+                            ),
+                        )
+                    } else {
+                        preflightSkipped.add(item)
+                    }
+                }
+            }
+        }
+
+        if (existingTargets.isEmpty()) {
+            return@withContext MediaStoreVideoDeletePreparation.Ready(
+                missingVideos = missingVideos,
+                skippedVideos = preflightSkipped,
+                batchVideos = emptyList(),
+                batchRequest = null,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val batchUris = existingTargets.map { it.realVolumeUri }
+        val batchResult = tryCreateDeleteRequest(context, batchUris, deleteRequestFactory)
+        if (batchResult.isSuccess) {
+            return@withContext MediaStoreVideoDeletePreparation.Ready(
+                missingVideos = missingVideos,
+                skippedVideos = preflightSkipped,
+                batchVideos = existingTargets.map { it.item },
+                batchRequest = batchResult.getOrThrow(),
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val validItems = ArrayList<Pair<ResolvedVideoDeleteTarget, IntentSenderRequest>>(existingTargets.size)
+        val skippedVideos = ArrayList<TrashedVideoItem>(preflightSkipped)
+        for (target in existingTargets) {
+            val singleAttempt = tryCreateSingleDeleteRequestForTarget(
+                context = context,
+                rawUriString = target.item.video.contentUri,
+                realVolumeUri = target.realVolumeUri,
+                deleteRequestFactory = deleteRequestFactory,
+            )
+            if (singleAttempt.isSuccess) {
+                val (acceptedUri, request) = singleAttempt.getOrThrow()
+                validItems.add(target.copy(realVolumeUri = acceptedUri) to request)
+            } else {
+                skippedVideos.add(target.item)
+            }
+        }
+
+        if (validItems.isEmpty()) {
+            return@withContext MediaStoreVideoDeletePreparation.Ready(
+                missingVideos = missingVideos,
+                skippedVideos = skippedVideos,
+                batchVideos = emptyList(),
+                batchRequest = null,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        if (validItems.size == 1) {
+            val (onlyTarget, onlyReq) = validItems.first()
+            return@withContext MediaStoreVideoDeletePreparation.Ready(
+                missingVideos = missingVideos,
+                skippedVideos = skippedVideos,
+                batchVideos = listOf(onlyTarget.item),
+                batchRequest = onlyReq,
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        val filteredBatchResult = tryCreateDeleteRequest(
+            context,
+            validItems.map { it.first.realVolumeUri },
+            deleteRequestFactory,
+        )
+        if (filteredBatchResult.isSuccess) {
+            return@withContext MediaStoreVideoDeletePreparation.Ready(
+                missingVideos = missingVideos,
+                skippedVideos = skippedVideos,
+                batchVideos = validItems.map { it.first.item },
+                batchRequest = filteredBatchResult.getOrThrow(),
+                fallbackSingleRequests = emptyList(),
+            )
+        }
+
+        MediaStoreVideoDeletePreparation.Ready(
+            missingVideos = missingVideos,
+            skippedVideos = skippedVideos,
+            batchVideos = emptyList(),
+            batchRequest = null,
+            fallbackSingleRequests = validItems.map { (target, req) -> target.item to req },
+        )
     }
 
     private sealed interface MediaStoreLookupResult {

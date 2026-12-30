@@ -1658,6 +1658,12 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun setExcludedShuffleTrackIds(trackIds: Set<Long>) {
+        viewModelScope.launch {
+            appPreferencesStore.setExcludedShuffleTrackIds(trackIds)
+        }
+    }
+
     fun setShowSystemHiddenFiles(enabled: Boolean) {
         viewModelScope.launch {
             appPreferencesStore.setShowSystemHiddenFiles(enabled)
