@@ -45,6 +45,7 @@ data class PlaybackSessionSnapshot(
     val positionMs: Long = 0L,
     val queueTrackIds: List<Long> = emptyList(),
     val shuffleOrder: List<Int> = emptyList(),
+    val playNextIndices: Set<Int> = emptySet(),
     val updatedAtMs: Long = 0L,
 ) {
     val hasRestorableTrack: Boolean
@@ -103,6 +104,7 @@ class PlaybackSessionStore @Inject constructor(
         val POSITION_MS = longPreferencesKey("session_position_ms")
         val QUEUE_IDS_CSV = stringPreferencesKey("session_queue_ids_csv")
         val SHUFFLE_ORDER_CSV = stringPreferencesKey("session_shuffle_order_csv")
+        val PLAY_NEXT_INDICES_CSV = stringPreferencesKey("session_play_next_indices_csv")
         val UPDATED_AT_MS = longPreferencesKey("session_updated_at_ms")
     }
 
@@ -122,6 +124,7 @@ class PlaybackSessionStore @Inject constructor(
         positionMs: Long,
         queue: List<MediaTrack>,
         shuffleOrder: List<Int> = emptyList(),
+        playNextIndices: Set<Int>? = null,
     ) {
         saveSession(
             trackId = track.id,
@@ -136,6 +139,7 @@ class PlaybackSessionStore @Inject constructor(
             positionMs = positionMs,
             queueTrackIds = queue.map { it.id },
             shuffleOrder = shuffleOrder,
+            playNextIndices = playNextIndices,
         )
     }
 
@@ -152,11 +156,16 @@ class PlaybackSessionStore @Inject constructor(
         positionMs: Long,
         queueTrackIds: List<Long>,
         shuffleOrder: List<Int> = emptyList(),
+        playNextIndices: Set<Int>? = null,
         shouldSkipWrite: (() -> Boolean)? = null,
     ) = withContext(serializedIoDispatcher + NonCancellable) {
         if (contentUri.isBlank()) return@withContext
         val positiveIds = queueTrackIds.filter { it >= 0L }
-        val boundedQueueCsv = encodeBoundedQueueIds(positiveIds, activeTrackId = trackId)
+        val (boundedQueueCsv, playNextCsv) = encodeBoundedQueueAndPlayNext(
+            positiveIds = positiveIds,
+            activeTrackId = trackId,
+            playNextIndices = playNextIndices,
+        )
         val shuffleOrderCsv = encodeShuffleOrder(positiveIds.size, shuffleOrder)
         val safePositionMs = positionMs.coerceAtLeast(0L)
         val safeDurationMs = durationMs.coerceAtLeast(0L)
@@ -190,6 +199,13 @@ class PlaybackSessionStore @Inject constructor(
                 } else {
                     prefs.remove(Keys.SHUFFLE_ORDER_CSV)
                 }
+                if (playNextIndices != null) {
+                    if (playNextCsv.isNotEmpty()) {
+                        prefs[Keys.PLAY_NEXT_INDICES_CSV] = playNextCsv
+                    } else {
+                        prefs.remove(Keys.PLAY_NEXT_INDICES_CSV)
+                    }
+                }
                 prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
             }
         }
@@ -217,9 +233,14 @@ class PlaybackSessionStore @Inject constructor(
         queueTrackIds: List<Long>,
         activeTrackId: Long?,
         shuffleOrder: List<Int> = emptyList(),
+        playNextIndices: Set<Int>? = null,
     ) = withContext(serializedIoDispatcher + NonCancellable) {
         val positiveIds = queueTrackIds.filter { it >= 0L }
-        val csv = encodeBoundedQueueIds(positiveIds, activeTrackId = activeTrackId)
+        val (csv, playNextCsv) = encodeBoundedQueueAndPlayNext(
+            positiveIds = positiveIds,
+            activeTrackId = activeTrackId,
+            playNextIndices = playNextIndices,
+        )
         val shuffleOrderCsv = encodeShuffleOrder(positiveIds.size, shuffleOrder)
         storeMutex.withLock {
             context.playbackSessionDataStore.edit { prefs ->
@@ -232,6 +253,13 @@ class PlaybackSessionStore @Inject constructor(
                     prefs[Keys.SHUFFLE_ORDER_CSV] = shuffleOrderCsv
                 } else {
                     prefs.remove(Keys.SHUFFLE_ORDER_CSV)
+                }
+                if (playNextIndices != null) {
+                    if (playNextCsv.isNotEmpty()) {
+                        prefs[Keys.PLAY_NEXT_INDICES_CSV] = playNextCsv
+                    } else {
+                        prefs.remove(Keys.PLAY_NEXT_INDICES_CSV)
+                    }
                 }
                 prefs[Keys.UPDATED_AT_MS] = System.currentTimeMillis()
             }
@@ -267,6 +295,12 @@ class PlaybackSessionStore @Inject constructor(
         } else {
             emptyList()
         }
+        val playNextIndices = this[Keys.PLAY_NEXT_INDICES_CSV]
+            ?.split(',')
+            ?.mapNotNull { it.toIntOrNull() }
+            ?.filter { it in queueIds.indices }
+            ?.toSet()
+            .orEmpty()
         return PlaybackSessionSnapshot(
             trackId = trackId,
             title = this[Keys.TITLE].orEmpty(),
@@ -280,6 +314,7 @@ class PlaybackSessionStore @Inject constructor(
             positionMs = (this[Keys.POSITION_MS] ?: 0L).coerceAtLeast(0L),
             queueTrackIds = queueIds,
             shuffleOrder = validatedShuffleOrder,
+            playNextIndices = playNextIndices,
             updatedAtMs = this[Keys.UPDATED_AT_MS] ?: 0L,
         )
     }
@@ -294,23 +329,35 @@ class PlaybackSessionStore @Inject constructor(
         return shuffleOrder.joinToString(",")
     }
 
-    private fun encodeBoundedQueueIds(
-        queueTrackIds: List<Long>,
+    private fun encodeBoundedQueueAndPlayNext(
+        positiveIds: List<Long>,
         activeTrackId: Long?,
-    ): String {
-        val positiveIds = queueTrackIds.filter { it >= 0L }
-        if (positiveIds.isEmpty()) return ""
-        val sliced = if (positiveIds.size <= MAX_STORED_QUEUE_IDS) {
-            positiveIds
+        playNextIndices: Set<Int>?,
+    ): Pair<String, String> {
+        if (positiveIds.isEmpty()) return "" to ""
+        val (adjustedFrom, sliced) = if (positiveIds.size <= MAX_STORED_QUEUE_IDS) {
+            0 to positiveIds
         } else {
             val activeIdx = activeTrackId?.let { id -> positiveIds.indexOf(id) }?.takeIf { it >= 0 } ?: 0
             val half = MAX_STORED_QUEUE_IDS / 2
             val from = (activeIdx - half).coerceAtLeast(0)
             val to = (from + MAX_STORED_QUEUE_IDS).coerceAtMost(positiveIds.size)
-            val adjustedFrom = (to - MAX_STORED_QUEUE_IDS).coerceAtLeast(0)
-            positiveIds.subList(adjustedFrom, to)
+            val safeFrom = (to - MAX_STORED_QUEUE_IDS).coerceAtLeast(0)
+            safeFrom to positiveIds.subList(safeFrom, to)
         }
-        return sliced.joinToString(",")
+        val queueCsv = sliced.joinToString(",")
+        val playNextCsv = if (playNextIndices.isNullOrEmpty()) {
+            ""
+        } else {
+            val sliceEnd = adjustedFrom + sliced.size
+            playNextIndices
+                .asSequence()
+                .filter { it in adjustedFrom until sliceEnd }
+                .map { it - adjustedFrom }
+                .sorted()
+                .joinToString(",")
+        }
+        return queueCsv to playNextCsv
     }
 
     companion object {

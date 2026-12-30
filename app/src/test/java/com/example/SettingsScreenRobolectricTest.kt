@@ -117,7 +117,7 @@ class SettingsScreenRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_subpage_playtime").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_playtime_total").assertIsDisplayed()
-        composeRule.onNodeWithText("01:30:00").assertIsDisplayed()
+        composeRule.onNodeWithText("1h 30m 0s").assertIsDisplayed()
         composeRule.onNodeWithText("01:00:00").assertIsDisplayed()
         composeRule.onNodeWithText("00:30:00").assertIsDisplayed()
 

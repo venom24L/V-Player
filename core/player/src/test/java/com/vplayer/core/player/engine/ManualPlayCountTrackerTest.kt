@@ -4,28 +4,208 @@ import com.vplayer.core.data.model.PlaybackSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManualPlayCountTrackerTest {
 
+    private class FakeClock(var nowMs: Long = 1_000L) {
+        fun advance(ms: Long) {
+            nowMs += ms
+        }
+    }
+
     @Test
-    fun `manual click from library search or playlist increments exactly once after start`() {
+    fun `threshold is min of 30 seconds or half duration`() {
+        assertEquals(10_000L, ManualPlayCountTracker.computeThresholdMs(20_000L))
+        assertEquals(30_000L, ManualPlayCountTracker.computeThresholdMs(60_000L))
+        assertEquals(30_000L, ManualPlayCountTracker.computeThresholdMs(240_000L))
+        assertEquals(500L, ManualPlayCountTracker.computeThresholdMs(1_000L))
+        assertEquals(30_000L, ManualPlayCountTracker.computeThresholdMs(0L))
+    }
+
+    @Test
+    fun `manual click from library search or playlist increments exactly once after threshold`() {
         listOf(
             PlaybackSource.LIBRARY,
             PlaybackSource.SEARCH,
             PlaybackSource.PLAYLIST,
         ).forEach { source ->
-            val tracker = ManualPlayCountTracker()
+            val clock = FakeClock()
+            val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
             tracker.onPlayRequested(trackId = 10L, source = source)
+            tracker.onActiveItemChanged(
+                trackId = 10L,
+                durationMs = 180_000L,
+                isPlayNextItem = false,
+                isPlaying = false,
+            )
 
-            val startEvent = tracker.onPlaybackStarted(trackId = 10L)
-            assertNotNull("Expected start event for $source", startEvent)
-            assertEquals(10L, startEvent?.trackId)
-            assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, startEvent?.reason)
+            // Does NOT count immediately on start.
+            assertNull(tracker.onPlaybackStarted(trackId = 10L, durationMs = 180_000L))
 
-            // Pause/resume or duplicate onIsPlayingChanged(true) must NOT increment again.
-            assertNull(tracker.onPlaybackStarted(trackId = 10L))
+            clock.advance(29_999L)
+            assertNull(tracker.onAdvanceClock(durationMs = 180_000L))
+            assertEquals(1L, tracker.remainingThresholdMs(durationMs = 180_000L))
+
+            clock.advance(1L)
+            val event = tracker.onAdvanceClock(durationMs = 180_000L)
+            assertNotNull("Expected threshold event for $source", event)
+            assertEquals(10L, event?.trackId)
+            assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, event?.reason)
+
+            // Pause/resume or further playing must NOT increment again.
+            clock.advance(60_000L)
+            assertNull(tracker.onPlayingStateChanged(trackId = 10L, isPlaying = false))
+            assertNull(tracker.onPlayingStateChanged(trackId = 10L, isPlaying = true))
+            clock.advance(60_000L)
+            assertNull(tracker.onAdvanceClock())
         }
+    }
+
+    @Test
+    fun `short track counts at half its duration`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        tracker.onPlayRequested(trackId = 77L, source = PlaybackSource.LIBRARY)
+        tracker.onActiveItemChanged(trackId = 77L, durationMs = 20_000L, isPlayNextItem = false, isPlaying = true)
+
+        clock.advance(9_500L)
+        assertNull(tracker.onAdvanceClock())
+
+        clock.advance(500L)
+        val event = tracker.onAdvanceClock()
+        assertNotNull(event)
+        assertEquals(77L, event?.trackId)
+    }
+
+    @Test
+    fun `pauses buffering and seeking forward do not count toward threshold`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        tracker.onPlayRequested(trackId = 12L, source = PlaybackSource.LIBRARY)
+        tracker.onActiveItemChanged(trackId = 12L, durationMs = 240_000L, isPlayNextItem = false, isPlaying = true)
+
+        // Play for 10s
+        clock.advance(10_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Pause for 40s -> must NOT count
+        assertNull(tracker.onPlayingStateChanged(trackId = 12L, isPlaying = false))
+        clock.advance(40_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Resume and play 5s (total = 15s)
+        assertNull(tracker.onPlayingStateChanged(trackId = 12L, isPlaying = true))
+        clock.advance(5_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Seek forward (media position jumps, wall clock barely moves)
+        assertNull(tracker.onPositionDiscontinuity(durationMs = 240_000L))
+        assertEquals(15_000L, tracker.remainingThresholdMs(durationMs = 240_000L))
+
+        // Buffering for 25s (isPlaying = false) -> must NOT count
+        assertNull(tracker.onPlayingStateChanged(trackId = 12L, isPlaying = false))
+        clock.advance(25_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Resume for 14s (total = 29s) -> still not enough
+        assertNull(tracker.onPlayingStateChanged(trackId = 12L, isPlaying = true))
+        clock.advance(14_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Final 1s (total = 30s) -> counts!
+        clock.advance(1_000L)
+        val event = tracker.onAdvanceClock()
+        assertNotNull(event)
+        assertEquals(12L, event?.trackId)
+    }
+
+    @Test
+    fun `play next item counts once after threshold and following auto track does not count`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+
+        // Track 1 is playing automatically (not eligible)
+        tracker.onActiveItemChanged(trackId = 1L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Track 2 was added with "Play next" (has token) and starts playing
+        tracker.onActiveItemChanged(
+            trackId = 2L,
+            durationMs = 180_000L,
+            isPlayNextItem = true,
+            playNextToken = "tok_2",
+            isPlaying = true,
+        )
+        // Not counted immediately when starting (or when added)
+        assertNull(tracker.onAdvanceClock())
+        clock.advance(29_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Crosses 30s threshold -> counts ONCE with PLAY_NEXT reason
+        clock.advance(1_000L)
+        val event = tracker.onAdvanceClock()
+        assertNotNull(event)
+        assertEquals(2L, event?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, event?.reason)
+
+        // Playing further does NOT double-count
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Repeat of same Play Next track must NOT count a second time (each action counts at most once)
+        val repeatEvents = tracker.onNaturalTransitionEvents(
+            previousTrackId = 2L,
+            newTrackId = 2L,
+            isRepeatTransition = true,
+            remainingRepeatCountAfter = 2,
+            blockedBySleepTimer = false,
+        )
+        assertTrue(repeatEvents.isEmpty())
+
+        // Track 3 follows automatically (no Play Next flag) -> must NOT count
+        tracker.onActiveItemChanged(trackId = 3L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+    }
+
+    @Test
+    fun `skipping play next item before threshold discards progress and returns token`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+
+        tracker.onActiveItemChanged(
+            trackId = 22L,
+            durationMs = 180_000L,
+            isPlayNextItem = true,
+            playNextToken = "tok_22",
+            isPlaying = true,
+        )
+        clock.advance(12_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Skipped at 12s -> not counted, token returned so it can be cleared
+        val clearedToken = tracker.onCancelledOrSkipped()
+        assertEquals("tok_22", clearedToken)
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+    }
+
+    @Test
+    fun `skipping manual track before threshold does not count`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        tracker.onPlayRequested(trackId = 33L, source = PlaybackSource.SEARCH)
+        tracker.onActiveItemChanged(trackId = 33L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+
+        clock.advance(15_000L)
+        assertNull(tracker.onAdvanceClock())
+        tracker.onCancelledOrSkipped()
+        assertNull(tracker.onNaturalTransition(33L, 34L, false, 1, false))
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
     }
 
     @Test
@@ -45,10 +225,13 @@ class ManualPlayCountTrackerTest {
             PlaybackSource.UNKNOWN,
         )
 
-        val tracker = ManualPlayCountTracker()
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         for (source in nonEligible) {
             tracker.onPlayRequested(trackId = 20L, source = source)
-            assertNull("Expected no count for $source", tracker.onPlaybackStarted(trackId = 20L))
+            tracker.onActiveItemChanged(trackId = 20L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+            clock.advance(60_000L)
+            assertNull("Expected no count for $source", tracker.onAdvanceClock())
             assertNull(
                 "Expected no count on natural transition for $source",
                 tracker.onNaturalTransition(
@@ -64,13 +247,16 @@ class ManualPlayCountTrackerTest {
 
     @Test
     fun `manual play plus three completed user repeats gives total count of 4`() {
-        val tracker = ManualPlayCountTracker()
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         val repeatController = TrackRepeatController()
         var count = 0
 
-        // Initial manual click -> playback starts (+1)
+        // Initial manual click -> reaches 30s threshold (+1)
         tracker.onPlayRequested(trackId = 42L, source = PlaybackSource.LIBRARY)
-        if (tracker.onPlaybackStarted(trackId = 42L) != null) count++
+        tracker.onActiveItemChanged(trackId = 42L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        if (tracker.onAdvanceClock() != null) count++
         assertEquals(1, count)
 
         // User chooses 3 repeats in addition to the initial play (4 total plays).
@@ -102,33 +288,35 @@ class ManualPlayCountTrackerTest {
         assertEquals(4, count)
 
         // Auto-next track 43 begins playing -> must NOT increment.
-        assertNull(tracker.onPlaybackStarted(trackId = 43L))
+        tracker.onActiveItemChanged(trackId = 43L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
         assertEquals(4, count)
     }
 
     @Test
     fun `cancelled or skipped repeats are not counted`() {
-        val tracker = ManualPlayCountTracker()
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         val repeatController = TrackRepeatController()
         var count = 0
 
         tracker.onPlayRequested(trackId = 55L, source = PlaybackSource.SEARCH)
-        if (tracker.onPlaybackStarted(trackId = 55L) != null) count++
+        tracker.onActiveItemChanged(trackId = 55L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        if (tracker.onAdvanceClock() != null) count++
 
         repeatController.setCount(4)
         tracker.onUserRepeatCountChanged(trackId = 55L, count = 4, fromUserUi = true)
 
-        // Play #1 ends -> enters Repeat #1
         var rem = repeatController.onTrackCompletedNaturally()
         if (tracker.onNaturalTransition(55L, 55L, true, rem, false) != null) count++
         assertEquals(1, count)
 
-        // Repeat #1 ends -> (+1 = 2), enters Repeat #2
         rem = repeatController.onTrackCompletedNaturally()
         if (tracker.onNaturalTransition(55L, 55L, true, rem, false) != null) count++
         assertEquals(2, count)
 
-        // User skips to Next during Repeat #2 -> uncompleted Repeat #2 and unplayed Repeat #3 not counted.
         tracker.onCancelledOrSkipped()
         assertNull(tracker.onNaturalTransition(55L, 56L, false, 1, false))
         assertNull(tracker.onPlaybackStarted(trackId = 56L))
@@ -137,12 +325,15 @@ class ManualPlayCountTrackerTest {
 
     @Test
     fun `single track queue ending on STATE_ENDED counts final completed repeat`() {
-        val tracker = ManualPlayCountTracker()
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         val repeatController = TrackRepeatController()
         var count = 0
 
         tracker.onPlayRequested(trackId = 7L, source = PlaybackSource.PLAYLIST)
-        if (tracker.onPlaybackStarted(trackId = 7L) != null) count++
+        tracker.onActiveItemChanged(trackId = 7L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        if (tracker.onAdvanceClock() != null) count++
 
         repeatController.setCount(4)
         tracker.onUserRepeatCountChanged(7L, 4, fromUserUi = true)
@@ -159,20 +350,65 @@ class ManualPlayCountTrackerTest {
 
     @Test
     fun `failed start before playback never increments`() {
-        val tracker = ManualPlayCountTracker()
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         tracker.onPlayRequested(trackId = 99L, source = PlaybackSource.LIBRARY)
         tracker.onCancelledOrSkipped()
-        assertNull(tracker.onPlaybackStarted(trackId = 99L))
+        clock.advance(60_000L)
+        assertNull(tracker.onPlaybackStarted(trackId = 99L, durationMs = 180_000L))
     }
 
     @Test
     fun `notification repeat change does not arm manual repeat counting`() {
-        val tracker = ManualPlayCountTracker()
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         tracker.onPlayRequested(trackId = 11L, source = PlaybackSource.LIBRARY)
-        assertNotNull(tracker.onPlaybackStarted(trackId = 11L))
+        tracker.onActiveItemChanged(trackId = 11L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        assertNotNull(tracker.onAdvanceClock())
 
         tracker.onUserRepeatCountChanged(trackId = 11L, count = 4, fromUserUi = false)
         assertNull(tracker.onNaturalTransition(11L, 11L, true, 3, false))
         assertNull(tracker.onNaturalTransition(11L, 11L, true, 2, false))
+    }
+
+    @Test
+    fun `short track completed naturally without prior timer tick still counts`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        tracker.onActiveItemChanged(
+            trackId = 88L,
+            durationMs = 4_000L,
+            isPlayNextItem = true,
+            playNextToken = "tok_88",
+            isPlaying = true,
+        )
+        clock.advance(4_000L)
+
+        val events = tracker.onTrackEndedEvents(88L)
+        assertEquals(1, events.size)
+        assertEquals(88L, events[0].trackId)
+        assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, events[0].reason)
+    }
+
+    @Test
+    fun `duration update lowers threshold and immediately counts if already past half duration`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        tracker.onActiveItemChanged(
+            trackId = 66L,
+            durationMs = 0L, // unknown initially -> 30s fallback
+            isPlayNextItem = true,
+            playNextToken = "tok_66",
+            isPlaying = true,
+        )
+        clock.advance(10_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Player reveals actual duration is 16s -> threshold becomes 8s (already played 10s!)
+        val event = tracker.onDurationUpdated(16_000L)
+        assertNotNull(event)
+        assertEquals(66L, event?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, event?.reason)
     }
 }

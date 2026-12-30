@@ -733,7 +733,8 @@
     <string name="playtime_daily_average">Daily Average</string>
     <string name="playtime_peak_day">Peak Day</string>
     <string name="playtime_peak_day_value_fmt">%1$s (%2$s)</string>
-    <string name="playtime_no_daily_data">—</string>
+    <string name="playtime_no_daily_data">--</string>
+    <string name="playtime_insights_empty_hint">Weekly activity and insights appear after active playback.</string>
     <string name="playtime_view_history_details">View History Details</string>
     <string name="playtime_day_short_su">Su</string>
     <string name="playtime_day_short_mo">Mo</string>
@@ -750,17 +751,19 @@
     <string name="playtime_day_full_fr">Friday</string>
     <string name="playtime_day_full_sa">Saturday</string>
     <string name="playtime_info_dialog_title">How Play Time Works</string>
-    <string name="playtime_info_dialog_body">V-Player counts only active audio and video playback time.\n\n• Pauses, seeking, and buffering are excluded.\n• Music and video playback are tracked separately.\n• Cumulative totals are stored locally on your device.\n• Per-day history breakdown is not stored yet in the current tracker.</string>
+    <string name="playtime_info_dialog_body">V-Player counts only active audio and video playback time.\n\n• Pauses, seeking, and buffering are excluded.\n• Music and video playback are tracked separately.\n• Daily history and cumulative totals are stored locally on your device.\n• Older playback recorded before daily tracking remains in the cumulative total.</string>
     <string name="playtime_calendar_dialog_title">Select Period</string>
     <string name="playtime_calendar_quick_ranges">Quick Ranges</string>
     <string name="playtime_calendar_prev_month">Previous month</string>
     <string name="playtime_calendar_next_month">Next month</string>
-    <string name="playtime_calendar_selected_note">Selected %1$s — current storage keeps cumulative totals only.</string>
+    <string name="playtime_calendar_selected_note">Selected %1$s</string>
+    <string name="playtime_calendar_selected_empty">No playback recorded on %1$s.</string>
     <string name="playtime_calendar_view_total">View Total</string>
     <string name="playtime_history_title">History Details</string>
     <string name="playtime_history_cumulative_section">Cumulative Totals</string>
     <string name="playtime_history_weekly_section">Weekly Activity</string>
-    <string name="playtime_history_no_daily_hint">Per-day history is not recorded by the current tracker yet. When daily buckets are available, each day will appear here automatically.</string>
+    <string name="playtime_history_daily_section">Daily History</string>
+    <string name="playtime_history_no_daily_hint">No daily playback recorded yet. Time will appear here automatically as you listen and watch.</string>
     <string name="trash_select_all">Select all</string>
     <string name="trash_deselect_all">Deselect all</string>
 

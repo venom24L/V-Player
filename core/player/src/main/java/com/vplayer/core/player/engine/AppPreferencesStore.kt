@@ -83,6 +83,7 @@ data class AppPreferences(
     val language: AppLanguage = AppLanguage.ENGLISH,
     val musicPlayTimeMs: Long = 0L,
     val videoPlayTimeMs: Long = 0L,
+    val dailyPlayTime: Map<String, DailyPlayTimeEntry> = emptyMap(),
     val showShortAudio: Boolean = false,
     val showSystemHiddenFiles: Boolean = false,
     val safHiddenTreeUris: Set<String> = emptySet(),
@@ -164,6 +165,7 @@ class AppPreferencesStore @Inject constructor(
                 language = AppLanguage.fromStorageKey(prefs[KEY_LANGUAGE]),
                 musicPlayTimeMs = (prefs[KEY_MUSIC_PLAY_TIME_MS] ?: 0L).coerceAtLeast(0L),
                 videoPlayTimeMs = (prefs[KEY_VIDEO_PLAY_TIME_MS] ?: 0L).coerceAtLeast(0L),
+                dailyPlayTime = PlayTimeDailyHistory.parse(prefs[KEY_DAILY_PLAY_TIME]),
                 showShortAudio = prefs[KEY_SHOW_SHORT_AUDIO] ?: false,
                 showSystemHiddenFiles = prefs[KEY_SHOW_SYSTEM_HIDDEN_FILES] ?: false,
                 safHiddenTreeUris = prefs[KEY_SAF_HIDDEN_TREE_URIS].orEmpty(),
@@ -391,18 +393,56 @@ class AppPreferencesStore @Inject constructor(
         }
     }
 
-    suspend fun addPlayTime(musicDeltaMs: Long, videoDeltaMs: Long): Unit = withContext(ioDispatcher) {
+    suspend fun addPlayTime(
+        musicDeltaMs: Long,
+        videoDeltaMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+        dateKey: String = PlayTimeDailyHistory.todayDateKey(nowMs = nowMs, timeZone = timeZone),
+    ): Unit = withContext(ioDispatcher) {
         val safeMusic = musicDeltaMs.coerceAtLeast(0L)
         val safeVideo = videoDeltaMs.coerceAtLeast(0L)
         if (safeMusic == 0L && safeVideo == 0L) return@withContext
         context.appSettingsDataStore.edit { prefs ->
+            // Lifetime cumulative counters are strictly independent of daily-bucket pruning.
             if (safeMusic > 0L) {
                 val current = (prefs[KEY_MUSIC_PLAY_TIME_MS] ?: 0L).coerceAtLeast(0L)
-                prefs[KEY_MUSIC_PLAY_TIME_MS] = current + safeMusic
+                prefs[KEY_MUSIC_PLAY_TIME_MS] = if (Long.MAX_VALUE - current < safeMusic) {
+                    Long.MAX_VALUE
+                } else {
+                    current + safeMusic
+                }
             }
             if (safeVideo > 0L) {
                 val current = (prefs[KEY_VIDEO_PLAY_TIME_MS] ?: 0L).coerceAtLeast(0L)
-                prefs[KEY_VIDEO_PLAY_TIME_MS] = current + safeVideo
+                prefs[KEY_VIDEO_PLAY_TIME_MS] = if (Long.MAX_VALUE - current < safeVideo) {
+                    Long.MAX_VALUE
+                } else {
+                    current + safeVideo
+                }
+            }
+            val currentDaily = PlayTimeDailyHistory.parse(
+                raw = prefs[KEY_DAILY_PLAY_TIME],
+                nowMs = nowMs,
+                timeZone = timeZone,
+            )
+            val updatedDaily = PlayTimeDailyHistory.addDelta(
+                current = currentDaily,
+                dateKey = dateKey,
+                musicDeltaMs = safeMusic,
+                videoDeltaMs = safeVideo,
+                nowMs = nowMs,
+                timeZone = timeZone,
+            )
+            val serialized = PlayTimeDailyHistory.serialize(
+                entries = updatedDaily,
+                nowMs = nowMs,
+                timeZone = timeZone,
+            )
+            if (serialized.isEmpty()) {
+                prefs.remove(KEY_DAILY_PLAY_TIME)
+            } else {
+                prefs[KEY_DAILY_PLAY_TIME] = serialized
             }
         }
     }
@@ -412,6 +452,7 @@ class AppPreferencesStore @Inject constructor(
         val KEY_LANGUAGE = stringPreferencesKey("ui_language")
         val KEY_MUSIC_PLAY_TIME_MS = longPreferencesKey("play_time_music_ms")
         val KEY_VIDEO_PLAY_TIME_MS = longPreferencesKey("play_time_video_ms")
+        val KEY_DAILY_PLAY_TIME = stringPreferencesKey("play_time_daily_buckets")
         val KEY_SHOW_SHORT_AUDIO = booleanPreferencesKey("ui_show_short_audio")
         val KEY_SHOW_SYSTEM_HIDDEN_FILES = booleanPreferencesKey("ui_show_system_hidden_files")
         val KEY_SAF_HIDDEN_TREE_URIS = stringSetPreferencesKey("saf_hidden_tree_uris")

@@ -733,7 +733,8 @@
     <string name="playtime_daily_average">المتوسط اليومي</string>
     <string name="playtime_peak_day">يوم الذروة</string>
     <string name="playtime_peak_day_value_fmt">%1$s (%2$s)</string>
-    <string name="playtime_no_daily_data">—</string>
+    <string name="playtime_no_daily_data">--</string>
+    <string name="playtime_insights_empty_hint">تظهر بيانات النشاط الأسبوعي والإحصائيات بعد التشغيل الفعلي.</string>
     <string name="playtime_view_history_details">عرض تفاصيل السجل</string>
     <string name="playtime_day_short_su">أح</string>
     <string name="playtime_day_short_mo">إث</string>
@@ -750,17 +751,19 @@
     <string name="playtime_day_full_fr">الجمعة</string>
     <string name="playtime_day_full_sa">السبت</string>
     <string name="playtime_info_dialog_title">كيف يُحسب وقت التشغيل؟</string>
-    <string name="playtime_info_dialog_body">يحسب V-Player الوقت الفعلي أثناء تشغيل الصوت أو الفيديو فقط.\n\n• تُستبعد فترات الإيقاف المؤقت والانتظار والتحميل.\n• يُحتسب وقت الموسيقى والفيديو بشكل منفصل.\n• يتم حفظ الإجمالي التراكمي محلياً على جهازك دون الحاجة للإنترنت.\n• لا تتوفر حالياً سجلات يومية منفصلة في نظام التخزين الحالي.</string>
+    <string name="playtime_info_dialog_body">يحسب V-Player الوقت الفعلي أثناء تشغيل الصوت أو الفيديو فقط.\n\n• تُستبعد فترات الإيقاف المؤقت والانتظار والتحميل.\n• يُحتسب وقت الموسيقى والفيديو بشكل منفصل.\n• يتم حفظ السجل اليومي والإجمالي التراكمي محلياً على جهازك دون الحاجة للإنترنت.\n• الجلسات السابقة قبل تفعيل السجل اليومي تبقى ضمن الإجمالي التراكمي.</string>
     <string name="playtime_calendar_dialog_title">تصفية الفترة الزمنية</string>
     <string name="playtime_calendar_quick_ranges">الفترات السريعة</string>
     <string name="playtime_calendar_prev_month">الشهر السابق</string>
     <string name="playtime_calendar_next_month">الشهر التالي</string>
-    <string name="playtime_calendar_selected_note">تم تحديد %1$s — يعرض التخزين الحالي الإجمالي التراكمي فقط.</string>
+    <string name="playtime_calendar_selected_note">تم تحديد %1$s</string>
+    <string name="playtime_calendar_selected_empty">لا يوجد وقت تشغيل مسجل في %1$s.</string>
     <string name="playtime_calendar_view_total">عرض الإجمالي</string>
     <string name="playtime_history_title">تفاصيل السجل</string>
     <string name="playtime_history_cumulative_section">الإجمالي التراكمي الحالي</string>
     <string name="playtime_history_weekly_section">التوزيع الأسبوعي</string>
-    <string name="playtime_history_no_daily_hint">لا يوجد تتبع يومي مفصل في البيانات الحالية. عند توفره ستظهر هنا ساعات كل يوم تلقائياً.</string>
+    <string name="playtime_history_daily_section">السجل اليومي</string>
+    <string name="playtime_history_no_daily_hint">لا توجد جلسات يومية مسجلة بعد. سيبدأ تسجيل وقت التشغيل لكل يوم تلقائياً عند التشغيل.</string>
     <string name="trash_select_all">تحديد الكل</string>
     <string name="trash_deselect_all">إلغاء الكل</string>
 

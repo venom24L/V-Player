@@ -314,7 +314,8 @@ class DataFoundationAndManualPlayTest {
         db.trackDao().insertNewTracks(listOf(trackA, trackB, trackC))
 
         val fpById = listOf(trackA, trackB, trackC).associate { it.id to TrackFingerprint.fromTrack(it) }
-        val tracker = ManualPlayCountTracker()
+        var fakeNowMs = 1_000L
+        val tracker = ManualPlayCountTracker(clockMs = { fakeNowMs })
         val repeatController = TrackRepeatController()
 
         suspend fun handle(eventTrackId: Long?) {
@@ -323,25 +324,34 @@ class DataFoundationAndManualPlayTest {
             }
         }
 
-        // 1. Manual click on track A -> +1
+        // 1. Manual click on track A -> does NOT count on start, counts +1 after 30s real playback
         tracker.onPlayRequested(1L, PlaybackSource.LIBRARY)
-        handle(tracker.onPlaybackStarted(1L)?.trackId)
+        handle(tracker.onPlaybackStarted(1L, durationMs = 180_000L)?.trackId)
+        assertEquals(null, db.trackStatsDao().getByTrackId(1L))
+        fakeNowMs += 30_000L
+        handle(tracker.onAdvanceClock(durationMs = 180_000L)?.trackId)
         assertEquals(1, db.trackStatsDao().getByTrackId(1L)?.manualPlayCount)
 
-        // 2. Auto-next to track B -> unchanged (0)
+        // 2. Auto-next to track B -> unchanged (0) even after 60s
         val remAuto = repeatController.onTrackCompletedNaturally()
         handle(tracker.onNaturalTransition(1L, 2L, false, remAuto, false)?.trackId)
-        handle(tracker.onPlaybackStarted(2L)?.trackId)
+        tracker.onActiveItemChanged(2L, durationMs = 190_000L, isPlayNextItem = false, isPlaying = true)
+        fakeNowMs += 60_000L
+        handle(tracker.onAdvanceClock(durationMs = 190_000L)?.trackId)
         assertEquals(null, db.trackStatsDao().getByTrackId(2L))
 
-        // 3. Shuffle start on track C -> unchanged (0)
+        // 3. Shuffle start on track C -> unchanged (0) even after 60s
         tracker.onPlayRequested(3L, PlaybackSource.SHUFFLE)
-        handle(tracker.onPlaybackStarted(3L)?.trackId)
+        handle(tracker.onPlaybackStarted(3L, durationMs = 200_000L)?.trackId)
+        fakeNowMs += 60_000L
+        handle(tracker.onAdvanceClock(durationMs = 200_000L)?.trackId)
         assertEquals(null, db.trackStatsDao().getByTrackId(3L))
 
-        // 4. Manual click on track B + 3 repeats (4 total plays) -> +4 when all complete
+        // 4. Manual click on track B + 3 repeats (4 total plays) -> +4 when initial hits threshold and all repeats complete
         tracker.onPlayRequested(2L, PlaybackSource.PLAYLIST)
-        handle(tracker.onPlaybackStarted(2L)?.trackId)
+        handle(tracker.onPlaybackStarted(2L, durationMs = 190_000L)?.trackId)
+        fakeNowMs += 30_000L
+        handle(tracker.onAdvanceClock(durationMs = 190_000L)?.trackId)
         repeatController.setCount(4)
         tracker.onUserRepeatCountChanged(2L, 4, fromUserUi = true)
 

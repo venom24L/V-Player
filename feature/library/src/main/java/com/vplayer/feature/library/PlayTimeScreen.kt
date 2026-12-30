@@ -12,14 +12,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,12 +51,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +99,9 @@ import com.vplayer.core.designsystem.theme.VPlayerMonoFontFamily
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.AppPreferences
+import com.vplayer.core.player.engine.DailyPlayTimeEntry
+import com.vplayer.core.player.engine.PlayTimeDailyHistory
+import com.vplayer.core.player.engine.PlayTimeSummarySnapshot
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -265,9 +278,10 @@ internal fun PlayTimeHeader(
  * - 24dp Activity & Insights card with 7 proportional rounded pill bars (Su..Sa),
  *   Daily Average & Peak Day inset cards, and View History Details button
  *
- * UI-only: reads existing cumulative tracking data from [appPreferences] and never invents fake
- * historical numbers. Optional [dailyPlayTimeMs] (Sunday=0 .. Saturday=6) stays empty/zero by
- * default until daily tracking buckets exist.
+ * Uses a single [PlayTimeSummarySnapshot] built from one timestamp and timezone so every filter,
+ * bar, average, peak day, calendar highlight, and history row stays consistent even across
+ * midnight or when daily rows older than 400 calendar days are pruned. Lifetime cumulative totals
+ * always read directly from [AppPreferences.musicPlayTimeMs] and [AppPreferences.videoPlayTimeMs].
  */
 @Composable
 internal fun SettingsPlayTimePage(
@@ -280,36 +294,61 @@ internal fun SettingsPlayTimePage(
     onDismissInfoDialog: () -> Unit,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
-    dailyPlayTimeMs: List<Long> = emptyList(),
 ) {
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
+    var snapshotNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val normalizedWeeklyMs = remember(dailyPlayTimeMs) {
-        List(7) { idx -> dailyPlayTimeMs.getOrNull(idx)?.coerceAtLeast(0L) ?: 0L }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                snapshotNowMs = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val hasDailyData = remember(normalizedWeeklyMs) { normalizedWeeklyMs.any { it > 0L } }
+
+    val dailyEntries = appPreferences.dailyPlayTime
+    val summary = remember(dailyEntries, snapshotNowMs) {
+        PlayTimeDailyHistory.snapshot(entries = dailyEntries, nowMs = snapshotNowMs)
+    }
 
     val periodValues = remember(
         selectedFilter,
         appPreferences.musicPlayTimeMs,
         appPreferences.videoPlayTimeMs,
+        summary,
     ) {
         when (selectedFilter) {
             PlayTimeFilter.TOTAL -> PlayTimePeriodValues(
-                musicMs = appPreferences.musicPlayTimeMs,
-                videoMs = appPreferences.videoPlayTimeMs,
+                musicMs = appPreferences.musicPlayTimeMs.coerceAtLeast(0L),
+                videoMs = appPreferences.videoPlayTimeMs.coerceAtLeast(0L),
                 hasBackingData = true,
             )
 
-            // Existing tracking store keeps cumulative totals only — never fabricate sub-period numbers.
-            PlayTimeFilter.THIS_MONTH,
-            PlayTimeFilter.THIS_WEEK,
-            PlayTimeFilter.TODAY,
-            PlayTimeFilter.YESTERDAY,
-            -> PlayTimePeriodValues(
-                musicMs = 0L,
-                videoMs = 0L,
-                hasBackingData = false,
+            PlayTimeFilter.THIS_MONTH -> PlayTimePeriodValues(
+                musicMs = summary.monthMusicMs,
+                videoMs = summary.monthVideoMs,
+                hasBackingData = true,
+            )
+
+            PlayTimeFilter.THIS_WEEK -> PlayTimePeriodValues(
+                musicMs = summary.weekMusicMs,
+                videoMs = summary.weekVideoMs,
+                hasBackingData = true,
+            )
+
+            PlayTimeFilter.TODAY -> PlayTimePeriodValues(
+                musicMs = summary.todayEntry?.musicMs ?: 0L,
+                videoMs = summary.todayEntry?.videoMs ?: 0L,
+                hasBackingData = true,
+            )
+
+            PlayTimeFilter.YESTERDAY -> PlayTimePeriodValues(
+                musicMs = summary.yesterdayEntry?.musicMs ?: 0L,
+                videoMs = summary.yesterdayEntry?.videoMs ?: 0L,
+                hasBackingData = true,
             )
         }
     }
@@ -317,6 +356,7 @@ internal fun SettingsPlayTimePage(
     val cardColor = rememberPlayTimeCardColor()
     val cardBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.34f)
     val dividerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LazyColumn(
         state = listState,
@@ -324,7 +364,7 @@ internal fun SettingsPlayTimePage(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .testTag("settings_subpage_playtime"),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = navBottomPadding + 36.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "filter_chips") {
@@ -360,8 +400,9 @@ internal fun SettingsPlayTimePage(
                 contentAlignment = Alignment.Center,
             ) {
                 PlayTimeActivityCard(
-                    weeklyPlayTimeMs = normalizedWeeklyMs,
-                    hasDailyData = hasDailyData,
+                    weeklyPlayTimeMs = summary.weeklyTotalsMs,
+                    elapsedDaysInWeek = summary.elapsedDaysInWeek,
+                    hasDailyData = summary.hasWeeklyData,
                     cardColor = cardColor,
                     borderColor = cardBorderColor,
                     onOpenHistoryDetails = { showHistoryDialog = true },
@@ -374,6 +415,8 @@ internal fun SettingsPlayTimePage(
     if (showCalendarDialog) {
         PlayTimeCalendarDialog(
             selectedFilter = selectedFilter,
+            summary = summary,
+            dailyPlayTime = dailyEntries,
             onSelectFilter = { filter ->
                 onSelectFilter(filter)
             },
@@ -389,8 +432,7 @@ internal fun SettingsPlayTimePage(
         PlayTimeHistoryDialog(
             musicTotalMs = appPreferences.musicPlayTimeMs.coerceAtLeast(0L),
             videoTotalMs = appPreferences.videoPlayTimeMs.coerceAtLeast(0L),
-            weeklyPlayTimeMs = normalizedWeeklyMs,
-            hasDailyData = hasDailyData,
+            summary = summary,
             onDismiss = { showHistoryDialog = false },
         )
     }
@@ -530,20 +572,6 @@ private fun PlayTimeSummaryCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    // Subtle tabular HH:MM:SS mirror keeps exact precision readable alongside dot-matrix display
-                    Text(
-                        text = formatPlayTimeMs(totalMs),
-                        style = TextStyle(
-                            fontFamily = VPlayerMonoFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 11.5.sp,
-                            letterSpacing = 0.4.sp,
-                            fontFeatureSettings = "tnum",
-                            textDirection = TextDirection.Ltr,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
-                        maxLines = 1,
-                    )
                 }
 
                 // Large dot-matrix duration — strictly LTR even in Arabic RTL mode
@@ -587,7 +615,7 @@ private fun PlayTimeSummaryCard(
 
                 if (!values.hasBackingData) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
                         border = BorderStroke(1.dp, dividerColor),
                     ) {
@@ -801,6 +829,7 @@ private fun PlayTimeBreakdownRow(
 @Composable
 private fun PlayTimeActivityCard(
     weeklyPlayTimeMs: List<Long>,
+    elapsedDaysInWeek: Int = 7,
     hasDailyData: Boolean,
     cardColor: Color,
     borderColor: Color,
@@ -809,8 +838,9 @@ private fun PlayTimeActivityCard(
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     val maxDayMs = remember(weeklyPlayTimeMs) { weeklyPlayTimeMs.maxOrNull()?.coerceAtLeast(0L) ?: 0L }
-    val averageMs = remember(weeklyPlayTimeMs, hasDailyData) {
-        if (!hasDailyData || weeklyPlayTimeMs.isEmpty()) 0L else weeklyPlayTimeMs.sum() / weeklyPlayTimeMs.size
+    val divisor = elapsedDaysInWeek.coerceIn(1, weeklyPlayTimeMs.size.coerceAtLeast(1))
+    val averageMs = remember(weeklyPlayTimeMs, hasDailyData, divisor) {
+        if (!hasDailyData || weeklyPlayTimeMs.isEmpty()) 0L else weeklyPlayTimeMs.sum() / divisor
     }
     val peakEntry = remember(weeklyPlayTimeMs, hasDailyData) {
         if (!hasDailyData) {
@@ -822,6 +852,7 @@ private fun PlayTimeActivityCard(
         }
     }
 
+    val noDailyDataText = stringResource(DsR.string.playtime_no_daily_data)
     val peakDayLabel = if (peakEntry != null) {
         val dayName = stringResource(WEEK_DAYS[peakEntry.first].fullLabelRes)
         stringResource(
@@ -830,14 +861,16 @@ private fun PlayTimeActivityCard(
             formatShortHourMinute(peakEntry.second),
         )
     } else {
-        stringResource(DsR.string.playtime_no_daily_data)
+        noDailyDataText
     }
+    val isPeakDayEmpty = peakEntry == null
 
     val dailyAverageLabel = if (hasDailyData) {
         formatShortHourMinute(averageMs)
     } else {
-        formatShortHourMinute(0L)
+        noDailyDataText
     }
+    val isDailyAverageEmpty = !hasDailyData
 
     val insetShape = RoundedCornerShape(16.dp)
     val insetBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
@@ -872,7 +905,7 @@ private fun PlayTimeActivityCard(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // 7 rounded vertical pill bars (Su Mo Tu We Th Fr Sa)
+            // 7 weekly bars (Su Mo Tu We Th Fr Sa) or intentional dot-matrix rhythm placeholder when empty
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -884,36 +917,49 @@ private fun PlayTimeActivityCard(
             ) {
                 WEEK_DAYS.forEachIndexed { index, daySpec ->
                     val dayMs = weeklyPlayTimeMs.getOrElse(index) { 0L }.coerceAtLeast(0L)
-                    val targetHeight: Dp = when {
-                        maxDayMs <= 0L || dayMs <= 0L -> 8.dp
-                        else -> {
-                            val ratio = (dayMs.toFloat() / maxDayMs.toFloat()).coerceIn(0f, 1f)
-                            (14f + ratio * 66f).dp
-                        }
-                    }
-                    val barHeight by animateDpAsState(
-                        targetValue = targetHeight,
-                        animationSpec = if (animationsEnabled) spring(dampingRatio = 0.78f, stiffness = 360f) else snap(),
-                        label = "playtime_bar_$index",
-                    )
-                    val barColor = if (dayMs > 0L) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
-                    }
-
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom,
                         modifier = Modifier.widthIn(min = 28.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(11.dp)
-                                .height(barHeight)
-                                .clip(RoundedCornerShape(50))
-                                .background(barColor),
-                        )
+                        if (!hasDailyData || maxDayMs <= 0L) {
+                            EmptyDotMatrixBarColumn(
+                                activeDots = EMPTY_DOT_RHYTHM.getOrElse(index) { 2 },
+                                activeDotColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f),
+                                trackDotColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .width(12.dp)
+                                    .height(74.dp),
+                            )
+                        } else {
+                            val targetHeight: Dp = if (dayMs <= 0L) {
+                                6.dp
+                            } else {
+                                val ratio = (dayMs.toFloat() / maxDayMs.toFloat()).coerceIn(0f, 1f)
+                                (14f + ratio * 66f).dp
+                            }
+                            val barHeight by animateDpAsState(
+                                targetValue = targetHeight,
+                                animationSpec = if (animationsEnabled) {
+                                    spring(dampingRatio = 0.78f, stiffness = 360f)
+                                } else {
+                                    snap()
+                                },
+                                label = "playtime_bar_$index",
+                            )
+                            val barColor = if (dayMs > 0L) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(11.dp)
+                                    .height(barHeight)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(barColor),
+                            )
+                        }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = stringResource(daySpec.shortLabelRes),
@@ -922,41 +968,76 @@ private fun PlayTimeActivityCard(
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 11.sp,
                             ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (hasDailyData) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.74f)
+                            },
                             maxLines = 1,
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            if (!hasDailyData) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = stringResource(DsR.string.playtime_insights_empty_hint),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = VPlayerArabicFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.84f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .testTag("playtime_insights_empty_hint"),
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            } else {
+                Spacer(modifier = Modifier.height(20.dp))
+            }
 
-            // Daily Average & Peak Day inset cards
+            // Daily Average & Peak Day inset cards (matched height via IntrinsicSize.Min)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 PlayTimeInsightInsetCard(
                     label = stringResource(DsR.string.playtime_daily_average),
                     value = dailyAverageLabel,
                     forceValueLtr = true,
+                    useMonoValue = true,
+                    isEmptyPlaceholder = isDailyAverageEmpty,
                     backgroundColor = insetBg,
                     border = insetBorder,
                     shape = insetShape,
                     onClick = onOpenHistoryDetails,
                     testTag = "playtime_daily_average_card",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 )
                 PlayTimeInsightInsetCard(
                     label = stringResource(DsR.string.playtime_peak_day),
                     value = peakDayLabel,
-                    forceValueLtr = false,
+                    forceValueLtr = isPeakDayEmpty,
+                    useMonoValue = isPeakDayEmpty,
+                    isEmptyPlaceholder = isPeakDayEmpty,
                     backgroundColor = insetBg,
                     border = insetBorder,
                     shape = insetShape,
                     onClick = onOpenHistoryDetails,
                     testTag = "playtime_peak_day_card",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 )
             }
 
@@ -1007,11 +1088,42 @@ private fun PlayTimeActivityCard(
     }
 }
 
+private val EMPTY_DOT_RHYTHM = listOf(2, 3, 2, 4, 3, 2, 2)
+
+@Composable
+private fun EmptyDotMatrixBarColumn(
+    activeDots: Int,
+    activeDotColor: Color,
+    trackDotColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val totalSlots = 6
+        val dotRadius = (size.width * 0.24f).coerceIn(2f, 4f)
+        val verticalSpan = (size.height - dotRadius * 2f).coerceAtLeast(1f)
+        val step = if (totalSlots > 1) verticalSpan / (totalSlots - 1) else 0f
+        val centerX = size.width / 2f
+
+        for (slot in 0 until totalSlots) {
+            val fromBottomIndex = totalSlots - 1 - slot
+            val y = dotRadius + slot * step
+            val color = if (fromBottomIndex < activeDots) activeDotColor else trackDotColor
+            drawCircle(
+                color = color,
+                radius = dotRadius,
+                center = Offset(centerX, y),
+            )
+        }
+    }
+}
+
 @Composable
 private fun PlayTimeInsightInsetCard(
     label: String,
     value: String,
     forceValueLtr: Boolean,
+    useMonoValue: Boolean,
+    isEmptyPlaceholder: Boolean,
     backgroundColor: Color,
     border: BorderStroke,
     shape: RoundedCornerShape,
@@ -1019,6 +1131,9 @@ private fun PlayTimeInsightInsetCard(
     testTag: String,
     modifier: Modifier = Modifier,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val resolvedValueAlign = if (isRtl) TextAlign.Right else TextAlign.Left
+
     Surface(
         modifier = modifier
             .heightIn(min = 78.dp)
@@ -1033,48 +1148,55 @@ private fun PlayTimeInsightInsetCard(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = VPlayerArabicFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.size(15.dp),
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = if (useMonoValue) VPlayerMonoFontFamily else VPlayerArabicFontFamily,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.5.sp,
+                    fontSize = if (isEmptyPlaceholder) 15.sp else 14.5.sp,
+                    letterSpacing = if (isEmptyPlaceholder) 1.2.sp else 0.sp,
                     fontFeatureSettings = "tnum",
                     textDirection = if (forceValueLtr) TextDirection.Ltr else TextDirection.ContentOrRtl,
                 ),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (isEmptyPlaceholder) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                textAlign = resolvedValueAlign,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -1087,15 +1209,16 @@ private fun PlayTimeInsightInsetCard(
 @Composable
 private fun PlayTimeCalendarDialog(
     selectedFilter: PlayTimeFilter,
+    summary: PlayTimeSummarySnapshot,
+    dailyPlayTime: Map<String, DailyPlayTimeEntry>,
     onSelectFilter: (PlayTimeFilter) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val configuration = LocalConfiguration.current
     val locale = configuration.locales[0] ?: Locale.getDefault()
 
-    val initialCal = remember { Calendar.getInstance() }
-    var displayedYear by rememberSaveable { mutableIntStateOf(initialCal.get(Calendar.YEAR)) }
-    var displayedMonth by rememberSaveable { mutableIntStateOf(initialCal.get(Calendar.MONTH)) }
+    var displayedYear by rememberSaveable { mutableIntStateOf(summary.todayYear) }
+    var displayedMonth by rememberSaveable { mutableIntStateOf(summary.todayMonthZeroBased) }
     var pickedDayOfMonth by rememberSaveable { mutableStateOf<Int?>(null) }
 
     val monthTitle = remember(displayedYear, displayedMonth, locale) {
@@ -1295,9 +1418,16 @@ private fun PlayTimeCalendarDialog(
                                 val cellIndex = week * 7 + dayOfWeek
                                 val dayNum = cellIndex - firstDayOffset + 1
                                 if (dayNum in 1..daysInMonth) {
-                                    val isToday = dayNum == initialCal.get(Calendar.DAY_OF_MONTH) &&
-                                        displayedMonth == initialCal.get(Calendar.MONTH) &&
-                                        displayedYear == initialCal.get(Calendar.YEAR)
+                                    val dayKey = PlayTimeDailyHistory.dateKeyFor(
+                                        year = displayedYear,
+                                        monthZeroBased = displayedMonth,
+                                        dayOfMonth = dayNum,
+                                    )
+                                    val dayEntry = dailyPlayTime[dayKey]
+                                    val hasDayActivity = (dayEntry?.totalMs ?: 0L) > 0L
+                                    val isToday = dayNum == summary.todayDayOfMonth &&
+                                        displayedMonth == summary.todayMonthZeroBased &&
+                                        displayedYear == summary.todayYear
                                     val isPicked = pickedDayOfMonth == dayNum
                                     Box(
                                         modifier = Modifier
@@ -1315,21 +1445,38 @@ private fun PlayTimeCalendarDialog(
                                             .clickable { pickedDayOfMonth = dayNum },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(
-                                            text = dayNum.toString(),
-                                            style = TextStyle(
-                                                fontFamily = VPlayerMonoFontFamily,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isPicked || isToday) FontWeight.Bold else FontWeight.Normal,
-                                                fontFeatureSettings = "tnum",
-                                                textDirection = TextDirection.Ltr,
-                                            ),
-                                            color = if (isPicked) {
-                                                MaterialTheme.colorScheme.background
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                        )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = String.format(Locale.US, "%d", dayNum),
+                                                style = TextStyle(
+                                                    fontFamily = VPlayerMonoFontFamily,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isPicked || isToday) FontWeight.Bold else FontWeight.Normal,
+                                                    fontFeatureSettings = "tnum",
+                                                    textDirection = TextDirection.Ltr,
+                                                ),
+                                                color = if (isPicked) {
+                                                    MaterialTheme.colorScheme.background
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                            )
+                                            if (hasDayActivity) {
+                                                Spacer(modifier = Modifier.height(1.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(4.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isPicked) {
+                                                                MaterialTheme.colorScheme.background
+                                                            } else {
+                                                                MaterialTheme.colorScheme.primary
+                                                            },
+                                                        ),
+                                                )
+                                            }
+                                        }
                                     }
                                 } else {
                                     Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
@@ -1339,15 +1486,81 @@ private fun PlayTimeCalendarDialog(
                     }
                 }
 
-                if (selectedDateFormatted != null) {
-                    Text(
-                        text = stringResource(DsR.string.playtime_calendar_selected_note, selectedDateFormatted),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = VPlayerArabicFontFamily,
-                            lineHeight = 16.sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (selectedDateFormatted != null && pickedDayOfMonth != null) {
+                    val pickedKey = PlayTimeDailyHistory.dateKeyFor(
+                        year = displayedYear,
+                        monthZeroBased = displayedMonth,
+                        dayOfMonth = pickedDayOfMonth!!,
                     )
+                    val pickedEntry = dailyPlayTime[pickedKey]
+                    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    val selectedDetailBg = lerp(rememberPlayTimeCardColor(), MaterialTheme.colorScheme.onSurface, 0.025f)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = selectedDetailBg,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = selectedDateFormatted,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = VPlayerArabicFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = pickedKey,
+                                    style = TextStyle(
+                                        fontFamily = VPlayerMonoFontFamily,
+                                        fontSize = 11.sp,
+                                        fontFeatureSettings = "tnum",
+                                        textDirection = TextDirection.Ltr,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = if (isRtl) TextAlign.Left else TextAlign.Right,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (pickedEntry != null && pickedEntry.totalMs > 0L) {
+                                HistoryStatLine(
+                                    label = stringResource(DsR.string.settings_playtime_total),
+                                    value = formatPlayTimeMs(pickedEntry.totalMs),
+                                )
+                                HistoryStatLine(
+                                    label = stringResource(DsR.string.settings_playtime_music),
+                                    value = formatPlayTimeMs(pickedEntry.musicMs),
+                                )
+                                HistoryStatLine(
+                                    label = stringResource(DsR.string.settings_playtime_video),
+                                    value = formatPlayTimeMs(pickedEntry.videoMs),
+                                )
+                            } else {
+                                Text(
+                                    text = stringResource(DsR.string.playtime_calendar_selected_empty, selectedDateFormatted),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = VPlayerArabicFontFamily,
+                                        lineHeight = 16.sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -1423,13 +1636,13 @@ private fun PlayTimeInfoDialog(
 private fun PlayTimeHistoryDialog(
     musicTotalMs: Long,
     videoTotalMs: Long,
-    weeklyPlayTimeMs: List<Long>,
-    hasDailyData: Boolean,
+    summary: PlayTimeSummarySnapshot,
     onDismiss: () -> Unit,
 ) {
     val totalMs = musicTotalMs + videoTotalMs
     val musicPct = if (totalMs > 0L) (musicTotalMs.toDouble() / totalMs) * 100.0 else 0.0
     val videoPct = if (totalMs > 0L) (videoTotalMs.toDouble() / totalMs) * 100.0 else 0.0
+    val recentEntries = summary.recentEntries
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1493,11 +1706,31 @@ private fun PlayTimeHistoryDialog(
                 WEEK_DAYS.forEachIndexed { idx, daySpec ->
                     HistoryStatLine(
                         label = stringResource(daySpec.fullLabelRes),
-                        value = formatPlayTimeMs(weeklyPlayTimeMs.getOrElse(idx) { 0L }),
+                        value = formatPlayTimeMs(summary.weeklyTotalsMs.getOrElse(idx) { 0L }),
                     )
                 }
 
-                if (!hasDailyData) {
+                if (recentEntries.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                    )
+                    Text(
+                        text = stringResource(DsR.string.playtime_history_daily_section),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = VPlayerArabicFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    recentEntries.forEach { entry ->
+                        HistoryStatLine(
+                            label = entry.dateKey,
+                            value = formatPlayTimeMs(entry.totalMs),
+                            labelLtr = true,
+                        )
+                    }
+                } else if (!summary.hasWeeklyData) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = stringResource(DsR.string.playtime_history_no_daily_hint),
@@ -1526,7 +1759,11 @@ private fun PlayTimeHistoryDialog(
 private fun HistoryStatLine(
     label: String,
     value: String,
+    labelLtr: Boolean = false,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val labelAlign = if (isRtl) TextAlign.Right else TextAlign.Left
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1535,9 +1772,12 @@ private fun HistoryStatLine(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontFamily = VPlayerArabicFontFamily,
+                fontFamily = if (labelLtr) VPlayerMonoFontFamily else VPlayerArabicFontFamily,
+                fontFeatureSettings = if (labelLtr) "tnum" else null,
+                textDirection = if (labelLtr) TextDirection.Ltr else TextDirection.ContentOrRtl,
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = labelAlign,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),

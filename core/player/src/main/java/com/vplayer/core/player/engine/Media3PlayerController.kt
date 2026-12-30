@@ -654,6 +654,7 @@ class Media3PlayerController private constructor(
         startIndex: Int,
         source: PlaybackSource,
         startPositionMs: Long,
+        markAllPlayNext: Boolean = false,
     ) {
         val resumeStartPositionMs = startPositionMs.coerceAtLeast(0L)
         clearPendingSeek()
@@ -668,8 +669,57 @@ class Media3PlayerController private constructor(
             excludedLongTracksById.clear()
         }
 
-        val queueToPlay: List<MediaTrack> = effectiveQueue
-        val startIndexToPlay: Int = startIndex
+        val queueToPlay: List<MediaTrack>
+        val startIndexToPlay: Int
+        if (track.mediaType == MediaType.AUDIO &&
+            isShuffleOn &&
+            source.isManualLibrarySelection()
+        ) {
+            val remaining = effectiveQueue.filterIndexed { i, _ -> i != startIndex }
+            val includeLong = includeLongTracksInShuffle
+            val customExcluded = appPreferencesStore.currentExcludedShuffleTrackIdsOrNull()
+                ?: customExcludedShuffleTrackIds
+            var shuffledRest = UniformShuffle.weightedShuffleTracks(
+                tracks = remaining,
+                includeLongTracks = includeLong,
+                excludedTrackIds = customExcluded,
+                avoidLeadingArtist = track.artist,
+                fallbackToAllIfEmpty = false,
+            )
+            if (shuffledRest.size >= 2 && sameTrackIdOrder(shuffledRest, remaining)) {
+                for (attempt in 0 until 4) {
+                    val retry = UniformShuffle.weightedShuffleTracks(
+                        tracks = remaining,
+                        includeLongTracks = includeLong,
+                        excludedTrackIds = customExcluded,
+                        avoidLeadingArtist = track.artist,
+                        fallbackToAllIfEmpty = false,
+                    )
+                    if (!sameTrackIdOrder(retry, remaining)) {
+                        shuffledRest = retry
+                        break
+                    }
+                }
+                if (sameTrackIdOrder(shuffledRest, remaining)) {
+                    shuffledRest = shuffledRest.reversed()
+                }
+            }
+            updateExcludedLongTracks(
+                candidatePool = remaining,
+                included = shuffledRest,
+                includeLong = includeLong,
+                customExcludedIds = customExcluded,
+            )
+            queueToPlay = ArrayList<MediaTrack>(1 + shuffledRest.size).apply {
+                add(track)
+                addAll(shuffledRest)
+            }
+            startIndexToPlay = 0
+            UniformShuffle.logShuffleResult(action = "manualLibraryPick", tracks = queueToPlay)
+        } else {
+            queueToPlay = effectiveQueue
+            startIndexToPlay = startIndex
+        }
 
         _uiState.update {
             it.copy(
@@ -692,6 +742,11 @@ class Media3PlayerController private constructor(
             tag = "MediaController.playTrack",
             message = "Selected trackId=${track.id} startIndex=$startIndexToPlay queueSize=${queueToPlay.size} resumeMs=$resumeStartPositionMs shuffleOn=$isShuffleOn source=$source uri=${track.contentUri}",
         )
+        val initialPlayNextIndices = if (markAllPlayNext) {
+            queueToPlay.indices.toSet()
+        } else {
+            emptySet()
+        }
         controllerScope.launch {
             runCatching {
                 playbackSessionStore.saveSession(
@@ -699,6 +754,7 @@ class Media3PlayerController private constructor(
                     positionMs = resumeStartPositionMs,
                     queue = queueToPlay,
                     shuffleOrder = emptyList(),
+                    playNextIndices = initialPlayNextIndices,
                 )
             }
         }
@@ -717,7 +773,7 @@ class Media3PlayerController private constructor(
             }
             try {
                 sendRegisterPlaybackSource(controller, track.id, source)
-                val items = queueToPlay.map { it.toMediaItem() }
+                val items = queueToPlay.map { it.toMediaItem(addedByPlayNext = markAllPlayNext) }
                 AppErrorLog.info(
                     tag = "MediaController.playTrack",
                     message = "Calling setMediaItems(count=${items.size}, startIndex=$startIndexToPlay, posMs=$resumeStartPositionMs, source=$source) firstRequestUri=${items.firstOrNull()?.requestMetadata?.mediaUri}",
@@ -1770,9 +1826,17 @@ class Media3PlayerController private constructor(
         val currentQueue = state.queue
         val activeTrack = state.currentTrack
 
-        // If nothing is currently loaded, start playing the selected tracks in their chosen order.
+        // If nothing is currently loaded, start playing the selected tracks in their chosen order
+        // while keeping the "added by user via Play next" flag so each counts once after threshold.
         if (activeTrack == null || currentQueue.isEmpty()) {
-            playTrack(track = remappedTracks.first(), queue = remappedTracks, source = PlaybackSource.PLAY_ALL)
+            dispatchPlayTrack(
+                track = remappedTracks.first(),
+                effectiveQueue = remappedTracks,
+                startIndex = 0,
+                source = PlaybackSource.PLAY_ALL,
+                startPositionMs = 0L,
+                markAllPlayNext = true,
+            )
             return
         }
 
@@ -1804,6 +1868,7 @@ class Media3PlayerController private constructor(
                             putString(PlaybackService.EXTRA_TRACK_ALBUM, track.album)
                             putString(PlaybackService.EXTRA_CONTENT_URI, track.contentUri)
                             putLong(PlaybackService.EXTRA_DATE_MODIFIED_SEC, track.dateModifiedSec)
+                            putLong(PlaybackService.EXTRA_DURATION_MS, track.durationMs)
                             putString(PlaybackService.EXTRA_ALBUM_ART_URI, track.albumArtUri)
                             putString(PlaybackService.EXTRA_MEDIA_TYPE, track.mediaType.name)
                         },
@@ -1817,7 +1882,7 @@ class Media3PlayerController private constructor(
                 // Fallback if connected to an older session without COMMAND_PLAY_NEXT
                 val safeCurrentIdx = controller.currentMediaItemIndex.coerceAtLeast(0)
                 val insertAt = (safeCurrentIdx + 1).coerceAtMost(controller.mediaItemCount)
-                controller.addMediaItems(insertAt, tracks.map { it.toMediaItem() })
+                controller.addMediaItems(insertAt, tracks.map { it.toMediaItem(addedByPlayNext = true) })
                 syncFromController()
             }
         }
@@ -3028,7 +3093,7 @@ class Media3PlayerController private constructor(
         else -> PlaybackErrorCode.GENERIC
     }
 
-    private fun MediaTrack.toMediaItem(): MediaItem {
+    private fun MediaTrack.toMediaItem(addedByPlayNext: Boolean = false): MediaItem {
         if (contentUri.isBlank()) {
             AppErrorLog.record(
                 tag = "MediaController.toMediaItem",
@@ -3045,6 +3110,13 @@ class Media3PlayerController private constructor(
             putLong(PlaybackService.EXTRA_SIZE_BYTES, sizeBytes)
             if (mediaType != MediaType.AUDIO) {
                 putString(PlaybackService.EXTRA_MEDIA_TYPE, mediaType.name)
+            }
+            if (addedByPlayNext) {
+                putBoolean(PlaybackService.EXTRA_ADDED_BY_PLAY_NEXT, true)
+                putString(
+                    PlaybackService.EXTRA_PLAY_NEXT_TOKEN,
+                    "pn_${System.nanoTime()}_$id",
+                )
             }
         }
         val safeArtUri = albumArtUri
