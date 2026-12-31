@@ -1029,13 +1029,15 @@ class LibraryViewModel @Inject constructor(
         isRecentlyPlayedPlaylistSelected.value = false
     }
 
-    fun resolveCurrentPlaybackSource(): PlaybackSource = when {
+    fun resolveCurrentPlaybackSource(tab: LibraryTab = selectedTab.value): PlaybackSource = when {
         searchQuery.value.isNotBlank() -> PlaybackSource.SEARCH
-        selectedPlaylistId.value != null ||
-            isFavoritesPlaylistSelected.value ||
-            isMostPlayedPlaylistSelected.value ||
-            isWithLyricsPlaylistSelected.value ||
-            isRecentlyPlayedPlaylistSelected.value -> PlaybackSource.PLAYLIST
+        tab == LibraryTab.PLAYLISTS && (
+            selectedPlaylistId.value != null ||
+                isFavoritesPlaylistSelected.value ||
+                isMostPlayedPlaylistSelected.value ||
+                isWithLyricsPlaylistSelected.value ||
+                isRecentlyPlayedPlaylistSelected.value
+            ) -> PlaybackSource.PLAYLIST
         else -> PlaybackSource.LIBRARY
     }
 

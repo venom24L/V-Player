@@ -25,11 +25,12 @@ class ManualPlayCountTrackerTest {
     }
 
     @Test
-    fun `manual click from library search or playlist increments exactly once after threshold`() {
+    fun `manual click from library search playlist or queue increments exactly once after threshold`() {
         listOf(
             PlaybackSource.LIBRARY,
             PlaybackSource.SEARCH,
             PlaybackSource.PLAYLIST,
+            PlaybackSource.QUEUE,
         ).forEach { source ->
             val clock = FakeClock()
             val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
@@ -209,7 +210,7 @@ class ManualPlayCountTrackerTest {
     }
 
     @Test
-    fun `shuffle auto-next repeat-all next previous notification headset widget queue and play-all do not increment`() {
+    fun `shuffle auto-next repeat-all next previous notification headset widget and play-all do not increment`() {
         val nonEligible = listOf(
             PlaybackSource.SHUFFLE,
             PlaybackSource.AUTO_NEXT,
@@ -220,7 +221,6 @@ class ManualPlayCountTrackerTest {
             PlaybackSource.HEADSET,
             PlaybackSource.WIDGET,
             PlaybackSource.PLAY_ALL,
-            PlaybackSource.QUEUE,
             PlaybackSource.RESTORE,
             PlaybackSource.UNKNOWN,
         )
@@ -463,5 +463,95 @@ class ManualPlayCountTrackerTest {
         clock.advance(60_000L)
         assertNull(tracker.onAdvanceClock())
         assertTrue(tracker.onNaturalTransitionEvents(3L, 4L, false, 0, false).isEmpty())
+    }
+
+    @Test
+    fun `onUserPlayed with isAlreadyPlaying preserves active session and adds nothing`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+
+        // Start track 10 manually and advance 15s (mid-threshold).
+        assertNull(tracker.onUserPlayed(trackId = 10L, source = PlaybackSource.LIBRARY, isAlreadyPlaying = false))
+        tracker.onActiveItemChanged(trackId = 10L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(15_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Tapping the same already-playing track must preserve the 15s progress and not reset or double-count.
+        assertNull(tracker.onUserPlayed(trackId = 10L, source = PlaybackSource.QUEUE, isAlreadyPlaying = true))
+        assertEquals(15_000L, tracker.remainingThresholdMs(durationMs = 180_000L))
+        assertEquals(false, tracker.hasPendingManualRequestFor(10L))
+
+        // Remaining 15s triggers the single count.
+        clock.advance(15_000L)
+        val event = tracker.onAdvanceClock()
+        assertNotNull(event)
+        assertEquals(10L, event?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, event?.reason)
+        assertTrue(tracker.hasCountedActiveTrack(10L))
+
+        // Tapping again after it has been counted must NOT re-arm or count again.
+        assertNull(tracker.onUserPlayed(trackId = 10L, source = PlaybackSource.LIBRARY, isAlreadyPlaying = true))
+        assertEquals(false, tracker.hasPendingManualRequestFor(10L))
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+    }
+
+    @Test
+    fun `manually selecting a Play Next item before its turn keeps and clears its token once`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+
+        // Case 1: Reaches threshold -> emits MANUAL_START carrying tok_B so caller clears it once.
+        assertNull(tracker.onUserPlayed(trackId = 2L, source = PlaybackSource.QUEUE, isAlreadyPlaying = false))
+        tracker.onActiveItemChanged(
+            trackId = 2L,
+            durationMs = 180_000L,
+            isPlayNextItem = true,
+            playNextToken = "tok_B",
+            isPlaying = true,
+        )
+        clock.advance(30_000L)
+        val event = tracker.onAdvanceClock()
+        assertNotNull(event)
+        assertEquals(2L, event?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, event?.reason)
+        assertEquals("tok_B", event?.playNextToken)
+
+        // Playing further or repeating must not count again.
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        // Case 2: Selected manually before its turn, then skipped before threshold -> returns token to clear.
+        assertNull(tracker.onUserPlayed(trackId = 3L, source = PlaybackSource.LIBRARY, isAlreadyPlaying = false))
+        tracker.onActiveItemChanged(
+            trackId = 3L,
+            durationMs = 180_000L,
+            isPlayNextItem = true,
+            playNextToken = "tok_C",
+            isPlaying = true,
+        )
+        clock.advance(10_000L)
+        assertNull(tracker.onAdvanceClock())
+        val clearedToken = tracker.onUserPlayed(trackId = 4L, source = PlaybackSource.QUEUE, isAlreadyPlaying = false)
+        assertEquals("tok_C", clearedToken)
+    }
+
+    @Test
+    fun `tapping a song in queue counts only that song and not the automatic follower`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+
+        tracker.onUserPlayed(trackId = 50L, source = PlaybackSource.QUEUE, isAlreadyPlaying = false)
+        tracker.onActiveItemChanged(trackId = 50L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        val event = tracker.onAdvanceClock()
+        assertEquals(50L, event?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, event?.reason)
+
+        // Follower track starts automatically -> must NOT count.
+        assertTrue(tracker.onNaturalTransitionEvents(50L, 51L, false, 0, false).isEmpty())
+        tracker.onActiveItemChanged(trackId = 51L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
     }
 }

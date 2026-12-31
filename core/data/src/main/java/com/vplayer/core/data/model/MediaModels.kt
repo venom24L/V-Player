@@ -169,8 +169,9 @@ sealed interface LibrarySyncResult {
 
 /**
  * Explicit origin of a playback request passed from UI/controller layers.
- * Manual play stats only count [LIBRARY], [SEARCH], and [PLAYLIST] starts (plus completed
- * user-defined repeats). Never inferred from `onMediaItemTransition`.
+ * Manual play stats only count explicit user song selections ([LIBRARY], [SEARCH], [PLAYLIST],
+ * and [QUEUE]), plus Play Next items and completed user-defined repeats. Never inferred from
+ * `onMediaItemTransition`.
  */
 enum class PlaybackSource(val isManualCountEligible: Boolean) {
     LIBRARY(true),
@@ -178,7 +179,7 @@ enum class PlaybackSource(val isManualCountEligible: Boolean) {
     PLAYLIST(true),
     PLAY_ALL(false),
     SHUFFLE(false),
-    QUEUE(false),
+    QUEUE(true),
     AUTO_NEXT(false),
     REPEAT_ALL(false),
     NEXT_BUTTON(false),

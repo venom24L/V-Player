@@ -1941,15 +1941,48 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * Single shared handler for every manual song selection dispatched from UI/controller layers.
+     *
+     * - Ignores taps on the song that is already playing (or already counted in the current active
+     *   session) so tapping it adds nothing and never disturbs its active threshold timer.
+     * - Clears any unconsumed Play Next token from the previous active item before arming the new
+     *   eligible selection.
+     */
+    private fun registerUserPlayed(trackId: Long, source: PlaybackSource, player: Player) {
+        cancelAutoTransitionGap(clearBoundary = true)
+        lastRequestedPlaybackSource = source
+        if (trackId < 0L) {
+            manualPlayCountTracker.onCancelledOrSkipped()?.let { token ->
+                markPlayNextTokenCleared(token, player)
+            }
+            cancelPlayCountThresholdCheck()
+            return
+        }
+        val currentItemTrackId = activeTrackId ?: player.currentMediaItem?.mediaId?.toLongOrNull()
+        val isAlreadyPlaying = source.isManualCountEligible &&
+            currentItemTrackId == trackId &&
+            (player.isPlaying || manualPlayCountTracker.hasCountedActiveTrack(trackId))
+        if (isAlreadyPlaying) {
+            return
+        }
+        manualPlayCountTracker.onUserPlayed(
+            trackId = trackId,
+            source = source,
+            isAlreadyPlaying = false,
+        )?.let { token ->
+            markPlayNextTokenCleared(token, player)
+        }
+        cancelPlayCountThresholdCheck()
+    }
+
     private fun handleManualPlayCountEvent(event: ManualPlayCountEvent, player: Player?) {
         persistManualPlayAsync(event.trackId)
-        if (event.reason == ManualPlayCountEvent.Reason.PLAY_NEXT) {
-            val token = event.playNextToken?.takeIf { it.isNotBlank() }
-            if (token != null) {
-                markPlayNextTokenCleared(token, player)
-            } else if (player != null) {
-                persistQueueOrderAsync(player)
-            }
+        val token = event.playNextToken?.takeIf { it.isNotBlank() }
+        if (token != null) {
+            markPlayNextTokenCleared(token, player)
+        } else if (event.reason == ManualPlayCountEvent.Reason.PLAY_NEXT && player != null) {
+            persistQueueOrderAsync(player)
         }
     }
 
@@ -2863,22 +2896,12 @@ class PlaybackService : MediaSessionService() {
                     }
 
                     COMMAND_REGISTER_PLAYBACK_SOURCE -> {
-                        cancelAutoTransitionGap(clearBoundary = true)
                         val trackId = args.getLong(EXTRA_TRACK_ID, -1L)
                         val rawSource = args.getString(EXTRA_PLAYBACK_SOURCE)
                         val source = runCatching {
                             if (rawSource != null) PlaybackSource.valueOf(rawSource) else PlaybackSource.UNKNOWN
                         }.getOrDefault(PlaybackSource.UNKNOWN)
-                        lastRequestedPlaybackSource = source
-                        if (trackId >= 0L) {
-                            manualPlayCountTracker.onPlayRequested(trackId, source)
-                        } else {
-                            manualPlayCountTracker.onCancelledOrSkipped()
-                        }
-                        manualPlayCountTracker.consumePendingUnconsumedPlayNextToken()?.let { token ->
-                            markPlayNextTokenCleared(token, player)
-                        }
-                        cancelPlayCountThresholdCheck()
+                        registerUserPlayed(trackId = trackId, source = source, player = player)
                         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 

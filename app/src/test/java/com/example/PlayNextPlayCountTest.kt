@@ -388,6 +388,108 @@ class PlayNextPlayCountTest {
         }
     }
 
+    @Test
+    fun `registerUserPlayed counts queue tap once ignores already playing and clears Play Next token when picked early`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        try {
+            val trackA = sampleAudioEntity(10L, "Song A", durationMs = 180_000L)
+            val trackB = sampleAudioEntity(20L, "Song B", durationMs = 180_000L)
+            val trackC = sampleAudioEntity(30L, "Song C", durationMs = 180_000L)
+            db.trackDao().insertNewTracks(listOf(trackA, trackB, trackC))
+
+            val repo = createRepository(app, db)
+            injectField(service, "mediaLibraryRepository", repo)
+            injectField(service, "ioDispatcher", Dispatchers.Unconfined)
+
+            var fakeNowMs = 1_000L
+            val tracker = ManualPlayCountTracker(clockMs = { fakeNowMs })
+            injectField(service, "manualPlayCountTracker", tracker)
+
+            val exo = getField<Player>(service, "exoPlayerInstance")
+            val itemA = serviceMediaItem(trackA)
+            val itemB = serviceMediaItem(trackB, addedByPlayNext = true, token = "tok_B_early")
+            val itemC = serviceMediaItem(trackC)
+            exo.setMediaItems(listOf(itemA, itemB, itemC), /* startIndex = */ 0, /* startPositionMs = */ 0L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            // 1. User taps Song A in the queue -> counts +1 after 30s.
+            invokeRegisterUserPlayed(service, trackA.id, PlaybackSource.QUEUE, exo)
+            exo.seekToDefaultPosition(0)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            tracker.onActiveItemChanged(trackA.id, trackA.duration, isPlayNextItem = false, isPlaying = true)
+            fakeNowMs += 30_000L
+            val eventA = tracker.onAdvanceClock(durationMs = trackA.duration)
+            assertEquals(trackA.id, eventA?.trackId)
+            invokeHandleManualPlayCountEvent(service, eventA!!, exo)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            awaitCondition { db.trackStatsDao().getByTrackId(trackA.id)?.manualPlayCount == 1 }
+
+            // 2. Tapping Song A while it is already playing (and already counted) adds nothing.
+            invokeRegisterUserPlayed(service, trackA.id, PlaybackSource.QUEUE, exo)
+            invokeRegisterUserPlayed(service, trackA.id, PlaybackSource.LIBRARY, exo)
+            fakeNowMs += 60_000L
+            assertEquals(null, tracker.onAdvanceClock(durationMs = trackA.duration))
+            assertEquals(1, db.trackStatsDao().getByTrackId(trackA.id)?.manualPlayCount)
+
+            // 3. User manually taps Song B (which carries Play Next flag "tok_B_early") before its turn.
+            assertTrue(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(1)))
+            invokeRegisterUserPlayed(service, trackB.id, PlaybackSource.QUEUE, exo)
+            exo.seekToDefaultPosition(1)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            tracker.onPlayingStateChanged(
+                trackId = trackB.id,
+                isPlaying = true,
+                durationMs = trackB.duration,
+                isPlayNextItem = true,
+                playNextToken = "tok_B_early",
+            )
+            fakeNowMs += 30_000L
+            val eventB = tracker.onAdvanceClock(durationMs = trackB.duration)
+            assertEquals(trackB.id, eventB?.trackId)
+            assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, eventB?.reason)
+            assertEquals("tok_B_early", eventB?.playNextToken)
+            invokeHandleManualPlayCountEvent(service, eventB!!, exo)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            awaitCondition { db.trackStatsDao().getByTrackId(trackB.id)?.manualPlayCount == 1 }
+
+            // B's Play Next token must be cleared so looping back never counts B a second time.
+            assertFalse(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(1)))
+
+            // 4. Song C follows automatically -> must NOT count.
+            exo.seekToDefaultPosition(2)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            tracker.onPlayingStateChanged(trackC.id, isPlaying = true, durationMs = trackC.duration)
+            fakeNowMs += 60_000L
+            assertEquals(null, tracker.onAdvanceClock(durationMs = trackC.duration))
+
+            val mostPlayed = db.trackStatsDao().observeTopMostPlayedRows(MediaType.AUDIO.name, limit = 100).first()
+            assertEquals(mapOf(10L to 1, 20L to 1), mostPlayed.associate { it.track.id to it.manualPlayCount })
+            val recentlyPlayed = db.trackStatsDao().observeRecentlyPlayedRows(MediaType.AUDIO.name, limit = 100).first()
+            assertEquals(listOf(20L, 10L), recentlyPlayed.map { it.track.id })
+            awaitCondition { db.trackDao().getTrackById(trackA.id)?.playCount == 1 && db.trackDao().getTrackById(trackB.id)?.playCount == 1 }
+            assertEquals(1, db.trackDao().getTrackById(trackA.id)?.playCount)
+            assertEquals(1, db.trackDao().getTrackById(trackB.id)?.playCount)
+            assertEquals(0, db.trackDao().getTrackById(trackC.id)?.playCount)
+        } finally {
+            serviceController.destroy()
+            db.close()
+        }
+    }
+
+    private suspend fun awaitCondition(timeoutMs: Long = 2_000L, predicate: suspend () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!predicate()) {
+            if (System.currentTimeMillis() >= deadline) return
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(10L)
+        }
+    }
+
     private fun sampleAudioEntity(id: Long, title: String, durationMs: Long): TrackEntity = TrackEntity(
         id = id,
         title = title,
@@ -487,5 +589,21 @@ class PlayNextPlayCountTest {
         val method = PlaybackService::class.java.getDeclaredMethod("isPlayNextFlagged", MediaItem::class.java)
         method.isAccessible = true
         return method.invoke(service, item) as Boolean
+    }
+
+    private fun invokeRegisterUserPlayed(
+        service: PlaybackService,
+        trackId: Long,
+        source: PlaybackSource,
+        player: Player,
+    ) {
+        val method = PlaybackService::class.java.getDeclaredMethod(
+            "registerUserPlayed",
+            Long::class.javaPrimitiveType,
+            PlaybackSource::class.java,
+            Player::class.java,
+        )
+        method.isAccessible = true
+        method.invoke(service, trackId, source, player)
     }
 }

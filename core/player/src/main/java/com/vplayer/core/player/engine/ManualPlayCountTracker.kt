@@ -24,8 +24,8 @@ data class ManualPlayCountEvent(
  *
  * Rules:
  * - A play is eligible if:
- *   1. The user started it manually from [PlaybackSource.LIBRARY], [PlaybackSource.SEARCH], or
- *      [PlaybackSource.PLAYLIST], OR
+ *   1. The user started it manually from [PlaybackSource.LIBRARY], [PlaybackSource.SEARCH],
+ *      [PlaybackSource.PLAYLIST], or [PlaybackSource.QUEUE], OR
  *   2. The queue item carries the "added by user via Play next" flag (`isPlayNextItem = true`).
  * - Eligibility never triggers a count at add-to-queue or play-start time. It counts ONCE only
  *   after **real active playback time** reaches `min(30s, duration / 2)`.
@@ -61,13 +61,34 @@ class ManualPlayCountTracker(
     private var lastSkippedOrUnconsumedPlayNextToken: String? = null
 
     /**
-     * Records an explicit playback request with its [source].
-     * Always clears any prior active/pending session so switching tracks never leaks counts.
+     * Single shared entry point for every playback request.
+     *
+     * - When [source] is manual-count-eligible and [isAlreadyPlaying] is `true`, the request is a
+     *   no-op for play counting: it adds nothing and preserves any in-progress or already-counted
+     *   active session for the current track.
+     * - Otherwise it clears any prior active/pending session (returning its unconsumed Play Next
+     *   token so callers can permanently clear that flag) and arms [pendingManualTrackId] only if
+     *   [source] is manual-count-eligible.
      */
-    fun onPlayRequested(trackId: Long, source: PlaybackSource) {
+    fun onUserPlayed(
+        trackId: Long,
+        source: PlaybackSource,
+        isAlreadyPlaying: Boolean = false,
+    ): String? {
+        if (source.isManualCountEligible && isAlreadyPlaying) {
+            return null
+        }
         captureUnconsumedActivePlayNextToken()
         clearActiveSession()
         pendingManualTrackId = if (source.isManualCountEligible) trackId else null
+        return consumePendingUnconsumedPlayNextToken()
+    }
+
+    /**
+     * Convenience wrapper delegating to [onUserPlayed].
+     */
+    fun onPlayRequested(trackId: Long, source: PlaybackSource) {
+        onUserPlayed(trackId = trackId, source = source, isAlreadyPlaying = false)
     }
 
     /**
@@ -77,6 +98,12 @@ class ManualPlayCountTracker(
      */
     fun hasPendingManualRequestFor(trackId: Long?): Boolean =
         trackId != null && pendingManualTrackId == trackId
+
+    /**
+     * Returns true when [trackId] is the active session track and has already been counted once.
+     */
+    fun hasCountedActiveTrack(trackId: Long?): Boolean =
+        trackId != null && activeTrackId == trackId && hasCountedActiveSession
 
     /**
      * Binds the currently active queue item to this tracker.
@@ -96,7 +123,7 @@ class ManualPlayCountTracker(
         playNextToken: String? = null,
         isPlaying: Boolean = isCurrentlyPlaying,
     ): String? {
-        val prevUnconsumedToken = if (activeOrigin == SessionOrigin.PLAY_NEXT && !hasCountedActiveSession) {
+        val prevUnconsumedToken = if (!activePlayNextToken.isNullOrBlank() && !hasCountedActiveSession) {
             activePlayNextToken
         } else {
             null
@@ -116,7 +143,9 @@ class ManualPlayCountTracker(
         if (trackId != null && origin != null) {
             activeTrackId = trackId
             activeOrigin = origin
-            activePlayNextToken = if (origin == SessionOrigin.PLAY_NEXT) playNextToken else null
+            // Keep the item's Play Next token even when selected manually before its turn, so the
+            // flag is always consumed once (on count or skip) and never triggers a second count.
+            activePlayNextToken = if (isPlayNextItem) playNextToken?.takeIf { it.isNotBlank() } else null
             activeDurationMs = durationMs.coerceAtLeast(0L)
             if (isPlaying) {
                 playingSinceMs = clockMs()
@@ -411,16 +440,14 @@ class ManualPlayCountTracker(
                 SessionOrigin.MANUAL -> ManualPlayCountEvent.Reason.MANUAL_START
                 SessionOrigin.PLAY_NEXT -> ManualPlayCountEvent.Reason.PLAY_NEXT
             },
-            playNextToken = if (origin == SessionOrigin.PLAY_NEXT) activePlayNextToken else null,
+            playNextToken = activePlayNextToken,
         )
     }
 
     private fun captureUnconsumedActivePlayNextToken() {
-        if (activeOrigin == SessionOrigin.PLAY_NEXT && !hasCountedActiveSession) {
-            val token = activePlayNextToken
-            if (!token.isNullOrBlank()) {
-                lastSkippedOrUnconsumedPlayNextToken = token
-            }
+        val token = activePlayNextToken
+        if (!hasCountedActiveSession && !token.isNullOrBlank()) {
+            lastSkippedOrUnconsumedPlayNextToken = token
         }
     }
 
