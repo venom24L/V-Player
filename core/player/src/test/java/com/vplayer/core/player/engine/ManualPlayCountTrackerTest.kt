@@ -410,5 +410,58 @@ class ManualPlayCountTrackerTest {
         assertNotNull(event)
         assertEquals(66L, event?.trackId)
         assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, event?.reason)
+        assertEquals("tok_66", event?.playNextToken)
+    }
+
+    @Test
+    fun `natural transition from Play Next B to automatic C emits B token and never counts C`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+
+        // A started manually
+        tracker.onPlayRequested(trackId = 1L, source = PlaybackSource.LIBRARY)
+        assertTrue(tracker.hasPendingManualRequestFor(1L))
+        tracker.onActiveItemChanged(trackId = 1L, durationMs = 180_000L, isPlayNextItem = false, isPlaying = true)
+        assertEquals(false, tracker.hasPendingManualRequestFor(1L))
+        clock.advance(30_000L)
+        val eventA = tracker.onAdvanceClock()
+        assertEquals(1L, eventA?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.MANUAL_START, eventA?.reason)
+        assertNull(eventA?.playNextToken)
+
+        // Transition naturally to B (Play Next with token)
+        assertTrue(tracker.onNaturalTransitionEvents(1L, 2L, false, 0, false).isEmpty())
+        tracker.onActiveItemChanged(
+            trackId = 2L,
+            durationMs = 20_000L,
+            isPlayNextItem = true,
+            playNextToken = "tok_B",
+            isPlaying = true,
+        )
+        // B plays 10s (= half duration) and transitions naturally to C before timer fires.
+        clock.advance(10_000L)
+        val eventsB = tracker.onNaturalTransitionEvents(
+            previousTrackId = 2L,
+            newTrackId = 3L,
+            isRepeatTransition = false,
+            remainingRepeatCountAfter = 0,
+            blockedBySleepTimer = false,
+        )
+        assertEquals(1, eventsB.size)
+        assertEquals(2L, eventsB[0].trackId)
+        assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, eventsB[0].reason)
+        assertEquals("tok_B", eventsB[0].playNextToken)
+
+        // C starts automatically (not Play Next, no manual request) -> must never count.
+        tracker.onActiveItemChanged(
+            trackId = 3L,
+            durationMs = 180_000L,
+            isPlayNextItem = false,
+            playNextToken = null,
+            isPlaying = true,
+        )
+        clock.advance(60_000L)
+        assertNull(tracker.onAdvanceClock())
+        assertTrue(tracker.onNaturalTransitionEvents(3L, 4L, false, 0, false).isEmpty())
     }
 }

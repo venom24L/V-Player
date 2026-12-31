@@ -156,7 +156,6 @@ class PlaybackService : MediaSessionService() {
     private var activeTrackDurationMs: Long = 0L
     private var activeTrackMediaType: MediaType = MediaType.AUDIO
     private var lastKnownPositionMs: Long = 0L
-    private var countedPlayForTrackId: Long? = null
     private var consecutivePlaybackErrors: Int = 0
     private var lastPublishedSnapshot: WidgetPlaybackSnapshot? = null
     private val trackRepeatController = TrackRepeatController()
@@ -703,7 +702,6 @@ class PlaybackService : MediaSessionService() {
             if (isPlaying) {
                 consecutivePlaybackErrors = 0
                 syncActiveTrackMetadata(player)
-                incrementPlayCountOnceForCurrentTrack()
                 val currentItem = player.currentMediaItem
                 val durationMs = resolveActiveTrackDurationMs(player)
                 activeTrackId?.let { id ->
@@ -783,7 +781,6 @@ class PlaybackService : MediaSessionService() {
                     markPlayNextTokenCleared(token, player)
                 }
                 lastKnownPositionMs = 0L
-                countedPlayForTrackId = null
                 persistSessionAsync(player, overridePosMs = 0L)
                 sleepTimerManager.onTrackEnded()
                 publishWidgetSnapshotIfChanged(player)
@@ -904,7 +901,6 @@ class PlaybackService : MediaSessionService() {
 
             syncActiveTrackMetadata(player)
             lastKnownPositionMs = if (isDelayedAuto) 0L else player.currentPosition.coerceAtLeast(0L)
-            countedPlayForTrackId = null
 
             val newTrackId = mediaItem?.mediaId?.toLongOrNull()
             val switchedToDifferentTrack = newTrackId != null &&
@@ -914,6 +910,12 @@ class PlaybackService : MediaSessionService() {
                 newTrackId != null &&
                 previousTrackId != null &&
                 newTrackId == previousTrackId
+            val isSameTrackPlaylistChange = !completedNaturally &&
+                !switchedToDifferentTrack &&
+                previousTrackId != null &&
+                newTrackId == previousTrackId &&
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                (isMutatingQueueInPlace || !manualPlayCountTracker.hasPendingManualRequestFor(newTrackId))
 
             if (isDelayedAuto) {
                 // End accounting (repeat decrement, manual play count, sleep timer, video reset)
@@ -964,7 +966,10 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
-            if (!isNaturalRepeatSameTrack && (switchedToDifferentTrack || previousTrackId == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)) {
+            if (!isNaturalRepeatSameTrack &&
+                !isSameTrackPlaylistChange &&
+                (switchedToDifferentTrack || previousTrackId == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+            ) {
                 manualPlayCountTracker.onActiveItemChanged(
                     trackId = newTrackId,
                     durationMs = resolveActiveTrackDurationMs(player),
@@ -1004,9 +1009,6 @@ class PlaybackService : MediaSessionService() {
                 publishShuffleStateToSession(appShuffleEnabled)
             }
 
-            if (player.isPlaying) {
-                incrementPlayCountOnceForCurrentTrack()
-            }
             if (switchedToDifferentTrack) {
                 triggerNotificationUpdate()
             }
@@ -1030,7 +1032,6 @@ class PlaybackService : MediaSessionService() {
             persistPositionAsync(finishedTrackId, 0L)
         }
         lastKnownPositionMs = 0L
-        countedPlayForTrackId = null
 
         val blockedBySleepTimer = sleepTimerManager.onTrackEnded()
         val remainingAfter = trackRepeatController.onTrackCompletedNaturally()
@@ -1098,7 +1099,6 @@ class PlaybackService : MediaSessionService() {
                     exo.prepare()
                 }
                 lastKnownPositionMs = 0L
-                countedPlayForTrackId = null
                 exo.play()
                 persistSessionAsync(exo, overridePosMs = 0L)
                 publishWidgetSnapshotIfChanged(exo)
@@ -1929,23 +1929,14 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun incrementPlayCountOnceForCurrentTrack() {
-        val trackId = activeTrackId ?: return
-        if (countedPlayForTrackId == trackId) return
-        countedPlayForTrackId = trackId
-        val playedAtMs = System.currentTimeMillis()
-        serviceScope.launch(ioDispatcher) {
-            runCatching {
-                mediaLibraryRepository.recordTrackPlayed(trackId, playedAtMs)
-            }
-        }
-    }
-
     private fun persistManualPlayAsync(trackId: Long) {
         val playedAtMs = System.currentTimeMillis()
         serviceScope.launch(ioDispatcher) {
             runCatching {
                 mediaLibraryRepository.recordManualPlay(trackId, playedAtMs)
+            }
+            runCatching {
+                mediaLibraryRepository.recordTrackPlayed(trackId, playedAtMs)
             }
         }
     }
@@ -1953,7 +1944,7 @@ class PlaybackService : MediaSessionService() {
     private fun handleManualPlayCountEvent(event: ManualPlayCountEvent, player: Player?) {
         persistManualPlayAsync(event.trackId)
         if (event.reason == ManualPlayCountEvent.Reason.PLAY_NEXT) {
-            val token = extractPlayNextToken(player?.currentMediaItem)
+            val token = event.playNextToken?.takeIf { it.isNotBlank() }
             if (token != null) {
                 markPlayNextTokenCleared(token, player)
             } else if (player != null) {
@@ -2008,7 +1999,7 @@ class PlaybackService : MediaSessionService() {
         val extras = item?.mediaMetadata?.extras ?: return false
         if (!extras.getBoolean(EXTRA_ADDED_BY_PLAY_NEXT, false)) return false
         val token = extras.getString(EXTRA_PLAY_NEXT_TOKEN)?.takeIf { it.isNotBlank() }
-        return token == null || token !in clearedPlayNextTokens
+        return token != null && token !in clearedPlayNextTokens
     }
 
     private fun markPlayNextTokenCleared(token: String, player: Player?) {
@@ -3518,7 +3509,6 @@ class PlaybackService : MediaSessionService() {
                 activeTrackId = null
                 activeTrackDurationMs = 0L
                 lastKnownPositionMs = 0L
-                countedPlayForTrackId = null
                 originalQueueMediaItems = emptyList()
                 excludedLongMediaItemsById.clear()
                 lastQueueSignature = emptyList()
@@ -3555,7 +3545,6 @@ class PlaybackService : MediaSessionService() {
                 if (wasPlaying) exo.play() else exo.pause()
                 syncActiveTrackMetadata(exo)
                 lastKnownPositionMs = 0L
-                countedPlayForTrackId = null
                 persistSessionAsync(exo, overridePosMs = 0L)
                 publishWidgetSnapshotIfChanged(exo)
                 triggerNotificationUpdate()

@@ -1,22 +1,39 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.vplayer.core.data.local.db.TrackEntity
+import com.vplayer.core.data.local.db.TrackFingerprint
 import com.vplayer.core.data.local.db.TrackStatsEntity
 import com.vplayer.core.data.local.db.VPlayerDatabase
-import com.vplayer.core.data.local.db.TrackFingerprint
+import com.vplayer.core.data.local.mediastore.AudioScanner
+import com.vplayer.core.data.local.mediastore.SafHiddenAudioScanner
 import com.vplayer.core.data.model.MediaType
+import com.vplayer.core.data.model.PlaybackSource
+import com.vplayer.core.data.repository.LocalMediaLibraryRepository
+import com.vplayer.core.player.engine.ManualPlayCountEvent
+import com.vplayer.core.player.engine.ManualPlayCountTracker
 import com.vplayer.core.player.engine.PlaybackSessionStore
+import com.vplayer.core.player.service.PlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -205,5 +222,270 @@ class PlayNextPlayCountTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `manual A then Play next B then automatic C counts A plus 1 B plus 1 C plus 0 in Most Played Recently Played and tracks playCount`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        try {
+            val trackA = sampleAudioEntity(1L, "Song A", durationMs = 180_000L)
+            val trackB = sampleAudioEntity(2L, "Song B", durationMs = 180_000L)
+            val trackC = sampleAudioEntity(3L, "Song C", durationMs = 180_000L)
+            db.trackDao().insertNewTracks(listOf(trackA, trackB, trackC))
+
+            val repo = createRepository(app, db)
+            injectField(service, "mediaLibraryRepository", repo)
+            injectField(service, "ioDispatcher", Dispatchers.Unconfined)
+
+            var fakeNowMs = 1_000L
+            val tracker = ManualPlayCountTracker(clockMs = { fakeNowMs })
+            injectField(service, "manualPlayCountTracker", tracker)
+
+            val listener = getField<Player.Listener>(service, "playbackListener")
+            val exo = getField<Player>(service, "exoPlayerInstance")
+
+            // Bind initial queue [B, A, C] with A at index 1 so Play Next must deduplicate B from index 0
+            // (shifting A's window index) and insert B at index 1 without calling setMediaItems.
+            val itemBInitial = serviceMediaItem(trackB)
+            val itemA = serviceMediaItem(trackA)
+            val itemC = serviceMediaItem(trackC)
+            exo.setMediaItems(listOf(itemBInitial, itemA, itemC), /* startIndex = */ 1, /* startPositionMs = */ 0L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            // 1. User plays Song A manually from Library.
+            tracker.onPlayRequested(trackA.id, PlaybackSource.LIBRARY)
+            injectField(service, "lastRequestedPlaybackSource", PlaybackSource.LIBRARY)
+            listener.onMediaItemTransition(itemA, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+            tracker.onPlayingStateChanged(trackA.id, isPlaying = true, durationMs = trackA.duration)
+            fakeNowMs += 30_000L
+            val eventA = tracker.onAdvanceClock(durationMs = trackA.duration)
+            assertEquals(trackA.id, eventA?.trackId)
+            invokeHandleManualPlayCountEvent(service, eventA!!, exo)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            // 2. While Song A is playing, user adds Song B with "Play next".
+            val playNextArgs = Bundle().apply {
+                putParcelableArrayList(
+                    PlaybackService.EXTRA_PLAY_NEXT_ITEMS,
+                    arrayListOf(
+                        Bundle().apply {
+                            putLong(PlaybackService.EXTRA_TRACK_ID, trackB.id)
+                            putString(PlaybackService.EXTRA_TRACK_TITLE, trackB.title)
+                            putString(PlaybackService.EXTRA_TRACK_ARTIST, trackB.artist)
+                            putString(PlaybackService.EXTRA_TRACK_ALBUM, trackB.album)
+                            putString(PlaybackService.EXTRA_CONTENT_URI, trackB.uri)
+                            putLong(PlaybackService.EXTRA_DURATION_MS, trackB.duration)
+                            putString(PlaybackService.EXTRA_MEDIA_TYPE, MediaType.AUDIO.name)
+                        },
+                    ),
+                )
+            }
+            invokeApplyPlayNextCommand(service, exo, playNextArgs)
+            // Simulate ExoPlayer emitting a same-track PLAYLIST_CHANGED transition after in-place mutation.
+            listener.onMediaItemTransition(exo.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            // Queue must be [A, B, C] with A still current and only B flagged as Play Next.
+            assertEquals(listOf("1", "2", "3"), (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId })
+            assertEquals("1", exo.currentMediaItem?.mediaId)
+            assertFalse(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(0)))
+            assertTrue(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(1)))
+            assertFalse(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(2)))
+
+            // Song A must STILL have count == 1 (no duplicate +1 when adding B with Play next).
+            assertEquals(1, db.trackStatsDao().getByTrackId(trackA.id)?.manualPlayCount)
+            assertEquals(1, db.trackDao().getTrackById(trackA.id)?.playCount)
+
+            // 3. Real transition from A -> B (already delivered by ExoPlayer's attached listener);
+            //    B plays for 30s and counts +1.
+            exo.seekToDefaultPosition(1)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            tracker.onPlayingStateChanged(trackB.id, isPlaying = true, durationMs = trackB.duration)
+            fakeNowMs += 30_000L
+            val eventB = tracker.onAdvanceClock(durationMs = trackB.duration)
+            assertEquals(trackB.id, eventB?.trackId)
+            assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, eventB?.reason)
+            invokeHandleManualPlayCountEvent(service, eventB!!, exo)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            // B's Play Next flag must be consumed once.
+            assertFalse(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(1)))
+
+            // 4. Real transition from B -> C; C plays for 60s and must NOT be counted.
+            exo.seekToDefaultPosition(2)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            tracker.onPlayingStateChanged(trackC.id, isPlaying = true, durationMs = trackC.duration)
+            fakeNowMs += 60_000L
+            assertEquals(null, tracker.onAdvanceClock(durationMs = trackC.duration))
+            listener.onIsPlayingChanged(true)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            // Verify exact counts in Most Played, Recently Played, and legacy tracks.playCount:
+            // A +1, B +1, C +0.
+            val mostPlayed = db.trackStatsDao().observeTopMostPlayedRows(MediaType.AUDIO.name, limit = 100).first()
+            assertEquals(mapOf(1L to 1, 2L to 1), mostPlayed.associate { it.track.id to it.manualPlayCount })
+            val recentlyPlayed = db.trackStatsDao().observeRecentlyPlayedRows(MediaType.AUDIO.name, limit = 100).first()
+            assertEquals(listOf(2L, 1L), recentlyPlayed.map { it.track.id })
+
+            assertEquals(1, db.trackDao().getTrackById(trackA.id)?.playCount)
+            assertEquals(1, db.trackDao().getTrackById(trackB.id)?.playCount)
+            assertEquals(0, db.trackDao().getTrackById(trackC.id)?.playCount)
+        } finally {
+            serviceController.destroy()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `clearing Play Next event clears the counted items own token even after currentMediaItem advances to C`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        try {
+            val trackB = sampleAudioEntity(2L, "Song B", durationMs = 20_000L)
+            val trackC = sampleAudioEntity(3L, "Song C", durationMs = 180_000L)
+            db.trackDao().insertNewTracks(listOf(trackB, trackC))
+            injectField(service, "mediaLibraryRepository", createRepository(app, db))
+            injectField(service, "ioDispatcher", Dispatchers.Unconfined)
+
+            val exo = getField<Player>(service, "exoPlayerInstance")
+            val itemB = serviceMediaItem(trackB, addedByPlayNext = true, token = "tok_B_exact")
+            val itemC = serviceMediaItem(trackC, addedByPlayNext = true, token = "tok_C_exact")
+            // currentMediaItem is already C (as happens during onMediaItemTransition(C, REASON_AUTO)).
+            exo.setMediaItems(listOf(itemB, itemC), /* startIndex = */ 1, /* startPositionMs = */ 0L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(invokeIsPlayNextFlagged(service, itemB))
+            assertTrue(invokeIsPlayNextFlagged(service, itemC))
+
+            invokeHandleManualPlayCountEvent(
+                service,
+                ManualPlayCountEvent(
+                    trackId = trackB.id,
+                    reason = ManualPlayCountEvent.Reason.PLAY_NEXT,
+                    playNextToken = "tok_B_exact",
+                ),
+                exo,
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse("B's exact token must be cleared", invokeIsPlayNextFlagged(service, itemB))
+            assertTrue("C's token must remain intact", invokeIsPlayNextFlagged(service, itemC))
+
+            // A tokenless item must never be stuck permanently flagged.
+            val tokenless = serviceMediaItem(trackC, addedByPlayNext = true, token = null)
+            assertFalse(invokeIsPlayNextFlagged(service, tokenless))
+        } finally {
+            serviceController.destroy()
+            db.close()
+        }
+    }
+
+    private fun sampleAudioEntity(id: Long, title: String, durationMs: Long): TrackEntity = TrackEntity(
+        id = id,
+        title = title,
+        artist = "Artist $id",
+        album = "Album $id",
+        folderName = "Music",
+        folderPath = "/Music",
+        duration = durationMs,
+        size = 1_000_000L + id,
+        mimeType = "audio/mpeg",
+        dateAdded = 100L + id,
+        uri = "content://media/external/audio/media/$id",
+        albumArtUri = null,
+        mediaType = MediaType.AUDIO.name,
+    )
+
+    private fun serviceMediaItem(
+        track: TrackEntity,
+        addedByPlayNext: Boolean = false,
+        token: String? = null,
+    ): MediaItem {
+        val extras = Bundle().apply {
+            putLong(PlaybackService.EXTRA_TRACK_ID, track.id)
+            putString(PlaybackService.EXTRA_CONTENT_URI, track.uri)
+            putLong(PlaybackService.EXTRA_DURATION_MS, track.duration)
+            putString(PlaybackService.EXTRA_MEDIA_TYPE, track.mediaType)
+            if (addedByPlayNext) {
+                putBoolean(PlaybackService.EXTRA_ADDED_BY_PLAY_NEXT, true)
+                if (token != null) {
+                    putString(PlaybackService.EXTRA_PLAY_NEXT_TOKEN, token)
+                }
+            }
+        }
+        return MediaItem.Builder()
+            .setMediaId(track.id.toString())
+            .setUri(track.uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setAlbumTitle(track.album)
+                    .setExtras(extras)
+                    .build(),
+            )
+            .build()
+    }
+
+    private fun createRepository(app: Application, db: VPlayerDatabase): LocalMediaLibraryRepository =
+        LocalMediaLibraryRepository(
+            context = app,
+            trackDao = db.trackDao(),
+            playlistDao = db.playlistDao(),
+            trackLyricsDao = db.trackLyricsDao(),
+            trackStatsDao = db.trackStatsDao(),
+            trackOverrideDao = db.trackOverrideDao(),
+            bookmarkDao = db.bookmarkDao(),
+            audioScanner = AudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+            safHiddenAudioScanner = SafHiddenAudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+            contentResolver = app.contentResolver,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+    private fun injectField(target: Any, name: String, value: Any?) {
+        val field = target.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        field.set(target, value)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getField(target: Any, name: String): T {
+        val field = target.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        return field.get(target) as T
+    }
+
+    private fun invokeApplyPlayNextCommand(service: PlaybackService, exo: Player, args: Bundle) {
+        val method = PlaybackService::class.java.declaredMethods.first { it.name == "applyPlayNextCommand" }
+        method.isAccessible = true
+        method.invoke(service, exo, args)
+    }
+
+    private fun invokeHandleManualPlayCountEvent(
+        service: PlaybackService,
+        event: ManualPlayCountEvent,
+        player: Player?,
+    ) {
+        val method = PlaybackService::class.java.getDeclaredMethod(
+            "handleManualPlayCountEvent",
+            ManualPlayCountEvent::class.java,
+            Player::class.java,
+        )
+        method.isAccessible = true
+        method.invoke(service, event, player)
+    }
+
+    private fun invokeIsPlayNextFlagged(service: PlaybackService, item: MediaItem?): Boolean {
+        val method = PlaybackService::class.java.getDeclaredMethod("isPlayNextFlagged", MediaItem::class.java)
+        method.isAccessible = true
+        return method.invoke(service, item) as Boolean
     }
 }

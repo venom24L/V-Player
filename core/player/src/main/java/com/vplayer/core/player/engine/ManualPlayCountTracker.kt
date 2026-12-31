@@ -9,6 +9,7 @@ import com.vplayer.core.data.model.PlaybackSource
 data class ManualPlayCountEvent(
     val trackId: Long,
     val reason: Reason,
+    val playNextToken: String? = null,
 ) {
     enum class Reason {
         MANUAL_START,
@@ -68,6 +69,14 @@ class ManualPlayCountTracker(
         clearActiveSession()
         pendingManualTrackId = if (source.isManualCountEligible) trackId else null
     }
+
+    /**
+     * Returns true when an explicit manual play request is pending for [trackId].
+     * Callers use this to distinguish an explicit restart of the current track from an unrelated
+     * `REASON_PLAYLIST_CHANGED` transition emitted while mutating the queue around it.
+     */
+    fun hasPendingManualRequestFor(trackId: Long?): Boolean =
+        trackId != null && pendingManualTrackId == trackId
 
     /**
      * Binds the currently active queue item to this tracker.
@@ -402,6 +411,7 @@ class ManualPlayCountTracker(
                 SessionOrigin.MANUAL -> ManualPlayCountEvent.Reason.MANUAL_START
                 SessionOrigin.PLAY_NEXT -> ManualPlayCountEvent.Reason.PLAY_NEXT
             },
+            playNextToken = if (origin == SessionOrigin.PLAY_NEXT) activePlayNextToken else null,
         )
     }
 
