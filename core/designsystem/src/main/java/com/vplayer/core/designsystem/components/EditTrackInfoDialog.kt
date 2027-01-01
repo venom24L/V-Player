@@ -261,15 +261,20 @@ fun EditTrackInfoDialog(
                     DottedDivider()
 
                     // 2. Main compact editor content (fits A06 without scroll; scrolls if keyboard/large font)
-                    Column(
+                    val editScrollState = rememberScrollState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
-                            .testTag("edit_info_scroll_column"),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                            .weight(1f),
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(editScrollState)
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                                .testTag("edit_info_scroll_column"),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                         // Display name input
                         OutlinedTextField(
                             value = titleInput,
@@ -628,6 +633,11 @@ fun EditTrackInfoDialog(
                                 .fillMaxWidth()
                                 .padding(horizontal = 2.dp, vertical = 1.dp)
                                 .testTag("edit_info_direct_file_hint"),
+                        )
+                    }
+                        VPlayerVerticalScrollbar(
+                            scrollState = editScrollState,
+                            modifier = Modifier.align(Alignment.CenterEnd),
                         )
                     }
 

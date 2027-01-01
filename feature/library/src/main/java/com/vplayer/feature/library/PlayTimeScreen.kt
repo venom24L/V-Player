@@ -92,7 +92,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.ThemeOrnamentGlyph
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.VPlayerVerticalScrollbar
 import com.vplayer.core.designsystem.components.buildNormalizedHeartPath
 import com.vplayer.core.designsystem.components.drawThemeOrnament
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
@@ -360,15 +362,19 @@ internal fun SettingsPlayTimePage(
     val dividerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    LazyColumn(
-        state = listState,
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .testTag("settings_subpage_playtime"),
-        contentPadding = PaddingValues(top = 6.dp, bottom = navBottomPadding + 36.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(MaterialTheme.colorScheme.background),
     ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_subpage_playtime"),
+            contentPadding = PaddingValues(top = 6.dp, bottom = navBottomPadding + 36.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
         item(key = "filter_chips") {
             PlayTimeFilterChipsRow(
                 selectedFilter = selectedFilter,
@@ -412,6 +418,13 @@ internal fun SettingsPlayTimePage(
                 )
             }
         }
+    }
+        VPlayerFastScroller(
+            listState = listState,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(bottom = navBottomPadding),
+        )
     }
 
     if (showCalendarDialog) {
@@ -1352,12 +1365,14 @@ private fun PlayTimeCalendarDialog(
             )
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            val calendarScrollState = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(calendarScrollState),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 Text(
                     text = stringResource(DsR.string.playtime_calendar_quick_ranges),
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -1644,6 +1659,11 @@ private fun PlayTimeCalendarDialog(
                     }
                 }
             }
+                VPlayerVerticalScrollbar(
+                    scrollState = calendarScrollState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
         },
         confirmButton = {
             TextButton(
@@ -1743,12 +1763,14 @@ private fun PlayTimeHistoryDialog(
             )
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            val historyScrollState = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(historyScrollState),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                 Text(
                     text = stringResource(DsR.string.playtime_history_cumulative_section),
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -1822,6 +1844,11 @@ private fun PlayTimeHistoryDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+                VPlayerVerticalScrollbar(
+                    scrollState = historyScrollState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         },
         confirmButton = {

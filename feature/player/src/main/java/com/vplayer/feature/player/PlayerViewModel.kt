@@ -96,6 +96,7 @@ class PlayerViewModel @Inject constructor(
         val pendingBeforeLastModifiedMs: Long = 0L,
         val pendingCandidatePaths: List<String> = emptyList(),
         val pendingWriteBeforeCommit: Boolean = false,
+        val lyricsText: String? = null,
     )
 
     private var pendingFileTitleEdit: PendingFileTitleEdit? = null
@@ -330,10 +331,12 @@ class PlayerViewModel @Inject constructor(
                 lyricsPreferencesStore.setLyricsDismissed(currentTrack.id, false)
                 lyricsPreferencesStore.removeManualLrcUri(currentTrack.id)
                 lyricsBundleFlow.value = LyricsBundle(lines = loaded.lines, rawText = loaded.rawText)
+                isLyricsLoadingFlow.value = false
+                embedLyricsIntoTrackFile(track = currentTrack, lyricsText = loaded.rawText)
             } else {
                 lyricsErrorFlow.value = appContext.getString(DsR.string.lyrics_pick_failed)
+                isLyricsLoadingFlow.value = false
             }
-            isLyricsLoadingFlow.value = false
         }
     }
 
@@ -357,6 +360,102 @@ class PlayerViewModel @Inject constructor(
             lyricsPreferencesStore.removeManualLrcUri(currentTrack.id)
             lyricsBundleFlow.value = LyricsBundle(lines = parsed, rawText = cleaned)
             isLyricsLoadingFlow.value = false
+            embedLyricsIntoTrackFile(track = currentTrack, lyricsText = cleaned)
+        }
+    }
+
+    private suspend fun embedLyricsIntoTrackFile(
+        track: MediaTrack,
+        lyricsText: String,
+        writePermissionGranted: Boolean = false,
+    ) {
+        val latestTrack = mediaLibraryRepository.resolveLatestTrack(track)
+        var playbackSnapshot = ActiveTrackPlaybackSnapshot(isActiveTrack = false)
+        val result = mediaLibraryRepository.applyTrackLyricsToFile(
+            track = latestTrack,
+            lyricsText = lyricsText,
+            beforeReplaceOriginal = {
+                playbackSnapshot = playerController.pauseAndPrepareForFileEdit(latestTrack.id)
+            },
+            onRollbackAfterPrepare = {
+                if (playbackSnapshot.isActiveTrack) {
+                    playerController.reloadTrackAfterFileEdit(
+                        trackId = latestTrack.id,
+                        displayTitle = latestTrack.title,
+                        fontKey = latestTrack.fontKey,
+                        contentUri = latestTrack.contentUri,
+                        dateModifiedSec = latestTrack.dateModifiedSec,
+                        positionMs = playbackSnapshot.positionMs,
+                        wasPlaying = playbackSnapshot.wasPlaying,
+                        sizeBytes = latestTrack.sizeBytes,
+                    )
+                }
+            },
+            writePermissionGranted = writePermissionGranted,
+        )
+        when (result) {
+            is AudioFileUpdateResult.Success -> {
+                val resolvedTrackId = result.newTrackId.takeIf { it > 0L } ?: latestTrack.id
+                val idOrUriChanged = resolvedTrackId != latestTrack.id || result.newContentUri != latestTrack.contentUri
+                val displayTitle = latestTrack.title.ifBlank { result.newTitle }
+                if (playbackSnapshot.isActiveTrack) {
+                    playerController.reloadTrackAfterFileEdit(
+                        trackId = latestTrack.id,
+                        displayTitle = displayTitle,
+                        fontKey = latestTrack.fontKey,
+                        contentUri = result.newContentUri,
+                        dateModifiedSec = result.newDateModifiedSec,
+                        positionMs = playbackSnapshot.positionMs,
+                        wasPlaying = playbackSnapshot.wasPlaying,
+                        newTrackId = resolvedTrackId,
+                        sizeBytes = result.newSizeBytes,
+                    )
+                } else if (idOrUriChanged ||
+                    playerController.uiState.value.queue.any { it.id == latestTrack.id }
+                ) {
+                    playerController.reloadTrackAfterFileEdit(
+                        trackId = latestTrack.id,
+                        displayTitle = displayTitle,
+                        fontKey = latestTrack.fontKey,
+                        contentUri = result.newContentUri,
+                        dateModifiedSec = result.newDateModifiedSec,
+                        positionMs = 0L,
+                        wasPlaying = false,
+                        newTrackId = resolvedTrackId,
+                        sizeBytes = result.newSizeBytes,
+                    )
+                }
+                _fileEditMessageResId.value = DsR.string.lyrics_embedded_saved
+            }
+
+            is AudioFileUpdateResult.Failure -> {
+                val intentSender = result.recoverableIntentSender
+                if (intentSender != null) {
+                    _pendingRecoverableEdit.value = PendingRecoverableEditAction(
+                        intentSender = intentSender,
+                        track = latestTrack,
+                        newTitle = "",
+                        fontKey = latestTrack.fontKey,
+                        permissionTargetUri = result.permissionTargetUri,
+                        backupFilePath = result.backupFilePath,
+                        pendingDateModifiedSec = result.pendingDateModifiedSec,
+                        pendingDateAddedSec = result.pendingDateAddedSec,
+                        pendingWriteBeforeCommit = result.pendingWriteBeforeCommit,
+                        lyricsText = lyricsText,
+                    )
+                    return
+                }
+                if (result.message != "File editing not available" &&
+                    result.message != "AudioFileTitleUpdater unavailable"
+                ) {
+                    _fileEditMessageResId.value = when (result.kind) {
+                        AudioFileEditFailureKind.EMPTY_NAME -> null
+                        AudioFileEditFailureKind.UNSUPPORTED_FORMAT -> DsR.string.lyrics_embedded_local_only_unsupported
+                        AudioFileEditFailureKind.PERMISSION_DENIED -> DsR.string.lyrics_embedded_permission_denied
+                        AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED -> DsR.string.lyrics_embedded_save_failed
+                    }
+                }
+            }
         }
     }
 
@@ -565,7 +664,11 @@ class PlayerViewModel @Inject constructor(
         action: PendingRecoverableEditAction,
     ) {
         if (!granted) {
-            notifyFileEditPermissionCancelled()
+            if (action.lyricsText != null) {
+                _fileEditMessageResId.value = DsR.string.lyrics_embedded_permission_denied
+            } else {
+                notifyFileEditPermissionCancelled()
+            }
             return
         }
         val targetUri = action.permissionTargetUri
@@ -691,7 +794,11 @@ class PlayerViewModel @Inject constructor(
                         sizeBytes = action.track.sizeBytes,
                     )
                 }
-                _fileEditMessageResId.value = DsR.string.edit_info_file_failed
+                _fileEditMessageResId.value = if (action.lyricsText != null) {
+                    DsR.string.lyrics_embedded_save_failed
+                } else {
+                    DsR.string.edit_info_file_failed
+                }
             }
             return
         }
@@ -702,6 +809,16 @@ class PlayerViewModel @Inject constructor(
             id = parsedId ?: action.track.id,
             contentUri = targetUri ?: action.track.contentUri,
         )
+        if (action.lyricsText != null) {
+            viewModelScope.launch {
+                embedLyricsIntoTrackFile(
+                    track = retryTrack,
+                    lyricsText = action.lyricsText,
+                    writePermissionGranted = true,
+                )
+            }
+            return
+        }
         val retryDonorIds = (action.donorTrackIds + action.track.id)
             .filter { it > 0L && it != retryTrack.id }
             .distinct()

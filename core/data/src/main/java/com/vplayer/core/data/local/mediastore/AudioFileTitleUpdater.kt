@@ -114,12 +114,14 @@ class AudioFileTitleUpdater @Inject constructor(
         beforeReplaceOriginal: suspend () -> Unit = {},
         onRollbackAfterPrepare: suspend () -> Unit = {},
         coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+        lyricsEdit: AudioLyricsEdit = AudioLyricsEdit.Keep,
         renameFile: Boolean = false,
         writePermissionGranted: Boolean = false,
     ): AudioFileUpdateResult = withContext(ioDispatcher) {
         val cleanTitle = requestedTitle.trim()
         val hasCoverEdit = coverEdit !is AudioCoverEdit.Keep
-        if (cleanTitle.isEmpty() && !hasCoverEdit) {
+        val hasLyricsEdit = lyricsEdit !is AudioLyricsEdit.Keep
+        if (cleanTitle.isEmpty() && !hasCoverEdit && !hasLyricsEdit) {
             AppErrorLog.warn(TAG, "Aborted edit: requested title is blank for trackId=${track.id}")
             return@withContext AudioFileUpdateResult.Failure(
                 kind = AudioFileEditFailureKind.EMPTY_NAME,
@@ -176,7 +178,8 @@ class AudioFileTitleUpdater @Inject constructor(
         AppErrorLog.info(
             tag = TAG,
             message = "Start edit trackId=${track.id} currentFile='$currentFileName' requestedTitle='$effectiveTitle' " +
-                "renameFile=$renameFile coverEdit=${coverEdit.javaClass.simpleName} uri=$sourceUri saf=$isSafTrack volume=$savedVolumeName " +
+                "renameFile=$renameFile coverEdit=${coverEdit.javaClass.simpleName} lyricsEdit=${lyricsEdit.javaClass.simpleName} " +
+                "uri=$sourceUri saf=$isSafTrack volume=$savedVolumeName " +
                 "relPath='$savedRelativePath' dataPath='${snapshot.dataPath.orEmpty()}' size=$savedSizeBytes",
         )
         AppErrorLog.info(
@@ -318,6 +321,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 newTitle = cleanTitle.ifBlank { null },
                 mimeType = track.mimeType,
                 coverEdit = coverEdit,
+                lyricsEdit = lyricsEdit,
             )
             val verifiedTagTitle = when (tagResult) {
                 is TagEditResult.Failure -> {
@@ -420,6 +424,7 @@ class AudioFileTitleUpdater @Inject constructor(
 
             // Step 5: Decide if file bytes need rewriting.
             val contentBytesChanged = coverEdit !is AudioCoverEdit.Keep ||
+                lyricsEdit !is AudioLyricsEdit.Keep ||
                 !areFilesByteIdentical(backupFile, workingFile)
 
             // Step 5 (MediaStore — Android 15 safe order): UPDATE MediaStore BEFORE openFileDescriptor("w")!
@@ -842,6 +847,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 expectedTitle = cleanTitle.ifBlank { null },
                 mimeType = track.mimeType,
                 coverEdit = coverEdit,
+                lyricsEdit = lyricsEdit,
                 isSafTrack = isSafTrack,
                 volumeName = savedVolumeName,
                 snapshot = snapshot,
@@ -998,29 +1004,30 @@ class AudioFileTitleUpdater @Inject constructor(
                         "GENERATION_MODIFIED=${postScanRow?.generationModified} " +
                         "expectedTagTitle='$expectedTagTitle' scan=$scanStatus touch=$touchStatus",
                 )
-                if (expectedTagTitle.isNotEmpty()) {
-                    val actualMediaStoreTitle = postScanRow?.title?.trim()
-                    if (postScanRow == null || actualMediaStoreTitle != expectedTagTitle) {
-                        val mismatchMsg = if (postScanRow == null) {
-                            "MediaStore row missing after scanFile for $finalUri (expected TITLE='$expectedTagTitle')"
-                        } else {
-                            "MediaStore TITLE mismatch after scanFile (mediaStore='${postScanRow.title.orEmpty()}', fileTag='$expectedTagTitle')"
-                        }
-                        AppErrorLog.record(
-                            tag = TAG,
-                            message = "Step 7 FAILED: $mismatchMsg uri=$finalUri " +
-                                "TITLE='${postScanRow?.title}' ALBUM_ID=${postScanRow?.albumId} " +
-                                "DATE_MODIFIED=${postScanRow?.dateModifiedSec} " +
-                                "GENERATION_MODIFIED=${postScanRow?.generationModified}",
-                        )
-                        keepArtifactsOnFailure = true
-                        onRollbackAfterPrepare()
-                        return@withContext AudioFileUpdateResult.Failure(
-                            kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
-                            message = mismatchMsg,
-                            backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
-                        )
+                val actualMediaStoreTitle = postScanRow?.title?.trim()
+                val titleMismatch = cleanTitle.isNotEmpty() &&
+                    expectedTagTitle.isNotEmpty() &&
+                    actualMediaStoreTitle != expectedTagTitle
+                if (postScanRow == null || titleMismatch) {
+                    val mismatchMsg = if (postScanRow == null) {
+                        "MediaStore row missing after scanFile for $finalUri"
+                    } else {
+                        "MediaStore TITLE mismatch after scanFile (mediaStore='${postScanRow.title.orEmpty()}', fileTag='$expectedTagTitle')"
                     }
+                    AppErrorLog.record(
+                        tag = TAG,
+                        message = "Step 7 FAILED: $mismatchMsg uri=$finalUri " +
+                            "TITLE='${postScanRow?.title}' ALBUM_ID=${postScanRow?.albumId} " +
+                            "DATE_MODIFIED=${postScanRow?.dateModifiedSec} " +
+                            "GENERATION_MODIFIED=${postScanRow?.generationModified}",
+                    )
+                    keepArtifactsOnFailure = true
+                    onRollbackAfterPrepare()
+                    return@withContext AudioFileUpdateResult.Failure(
+                        kind = AudioFileEditFailureKind.IO_OR_VERIFICATION_FAILED,
+                        message = mismatchMsg,
+                        backupFilePath = if (backupFile.exists()) backupFile.absolutePath else null,
+                    )
                 }
             }
 
@@ -2052,6 +2059,7 @@ class AudioFileTitleUpdater @Inject constructor(
         expectedTitle: String?,
         mimeType: String,
         coverEdit: AudioCoverEdit,
+        lyricsEdit: AudioLyricsEdit = AudioLyricsEdit.Keep,
         isSafTrack: Boolean,
         volumeName: String?,
         snapshot: FileSnapshot,
@@ -2068,6 +2076,7 @@ class AudioFileTitleUpdater @Inject constructor(
                 expectedTitle = expectedTitle,
                 mimeType = mimeType,
                 coverEdit = coverEdit,
+                lyricsEdit = lyricsEdit,
             )
             if (err == null) return VerifyOutcome(verifiedUri = activeUri, error = null)
             lastError = err
@@ -2099,6 +2108,7 @@ class AudioFileTitleUpdater @Inject constructor(
                         expectedTitle = expectedTitle,
                         mimeType = mimeType,
                         coverEdit = coverEdit,
+                        lyricsEdit = lyricsEdit,
                     )
                     if (altErr == null) {
                         AppErrorLog.info(TAG, "Step 7 verification succeeded after re-resolving URI from $activeUri to $altUri")
@@ -2131,6 +2141,7 @@ class AudioFileTitleUpdater @Inject constructor(
         expectedTitle: String?,
         mimeType: String,
         coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+        lyricsEdit: AudioLyricsEdit = AudioLyricsEdit.Keep,
     ): String? {
         val streamReadBytes = readUriByteCount(finalUri)
 
@@ -2148,6 +2159,7 @@ class AudioFileTitleUpdater @Inject constructor(
             expectedTitle = expectedTitle,
             mimeType = mimeType,
             coverEdit = coverEdit,
+            lyricsEdit = lyricsEdit,
         )) {
             is TagEditResult.Success -> null
             is TagEditResult.Failure -> verify.reason

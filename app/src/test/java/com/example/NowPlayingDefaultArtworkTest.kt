@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertHasNoClickAction
@@ -25,6 +27,7 @@ import com.vplayer.core.data.model.MediaTrack
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemePresets
 import com.vplayer.core.designsystem.theme.VPlayerThemeSpec
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import com.vplayer.core.player.model.PlayerUiState
 import com.vplayer.core.player.service.DefaultVinylArtwork
 import com.vplayer.core.player.service.NotificationArtworkBitmapLoader
@@ -288,5 +291,34 @@ class NowPlayingDefaultArtworkTest {
         assertTrue("Art bottom <= title top", artBounds.bottom <= titleBounds.top + 1.dp)
         assertTrue("Art top >= slot top", artBounds.top >= pullAreaBounds.top - 1.dp)
         assertTrue("Art bottom <= slot bottom", artBounds.bottom <= pullAreaBounds.bottom + 1.dp)
+    }
+
+    @Test
+    fun `velvet dusk song artwork toggles between heart frame and rounded frame`() {
+        val track = sampleTrack(id = 709L)
+        var showHeart by androidx.compose.runtime.mutableStateOf(true)
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Rtl,
+                languageTag = "ar",
+                themeSpec = VPlayerThemeSpec(
+                    themeStyle = VPlayerThemeStyle.VELVET_DUSK,
+                    showMiniPlayerHeart = showHeart,
+                ),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    renderNowPlaying(track)
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_heart_artwork_frame").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_rounded_artwork_frame").assertDoesNotExist()
+
+        composeRule.runOnIdle { showHeart = false }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("np_rounded_artwork_frame").assertIsDisplayed()
+        composeRule.onNodeWithTag("np_heart_artwork_frame").assertDoesNotExist()
     }
 }

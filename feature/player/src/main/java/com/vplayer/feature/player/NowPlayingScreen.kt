@@ -1128,6 +1128,7 @@ private fun DottedArtworkFrame(
             defaultFallback = defaultFallback,
             isPlaying = isPlaying,
             edgeSoftness = edgeSoftness,
+            useHeartShape = VPlayerThemeExtras.themeSpec.showMiniPlayerHeart,
             contentDescription = contentDescription,
             modifier = modifier,
         )
@@ -1257,9 +1258,10 @@ private fun DottedArtworkFrame(
 }
 
 /**
- * Distinct VelvetDusk heart-shaped album cover frame.
- * Keeps the outer container strictly square for layout bounds consistency while clipping the
- * artwork smoothly into [HeartShape] surrounded by a soft dusty-rose glow and delicate outline.
+ * Distinct VelvetDusk album cover frame.
+ * When [useHeartShape] is true, clips the artwork smoothly into [HeartShape] surrounded by a soft
+ * dusty-rose glow and delicate outline; when false, uses a soft rounded Velvet frame so the full
+ * artwork stays visible without clipping.
  */
 @Composable
 private fun VelvetHeartArtworkFrame(
@@ -1267,6 +1269,7 @@ private fun VelvetHeartArtworkFrame(
     defaultFallback: ResolvedArtwork,
     isPlaying: Boolean,
     edgeSoftness: Float,
+    useHeartShape: Boolean = true,
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
@@ -1278,8 +1281,10 @@ private fun VelvetHeartArtworkFrame(
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "velvet_heart_outline",
     )
-    val calmPulse = rememberCalmHeartPulseScale(active = isPlaying, peakScale = 1.025f, cycleDurationMs = 1800)
+    val calmPulse = rememberCalmHeartPulseScale(active = isPlaying && useHeartShape, peakScale = 1.025f, cycleDurationMs = 1800)
     val clampedSoftness = edgeSoftness.coerceIn(0f, 1f)
+    val fallbackShape = MaterialTheme.shapes.large
+    val clipShape = if (useHeartShape) HeartShape else fallbackShape
 
     Box(
         modifier = modifier
@@ -1304,28 +1309,37 @@ private fun VelvetHeartArtworkFrame(
             modifier = Modifier
                 .fillMaxSize(0.92f)
                 .graphicsLayer {
-                    if (isPlaying) {
+                    if (isPlaying && useHeartShape) {
                         val s = calmPulse.value
                         scaleX = s
                         scaleY = s
                     }
                 }
                 .drawBehind {
-                    val heartPath = buildNormalizedHeartPath()
-                    val matrix = androidx.compose.ui.graphics.Matrix().apply {
-                        translate(size.width / 2f, size.height / 2f + size.height * 0.02f)
-                        scale(size.width * 1.01f, size.height * 1.01f)
+                    if (useHeartShape) {
+                        val heartPath = buildNormalizedHeartPath()
+                        val matrix = androidx.compose.ui.graphics.Matrix().apply {
+                            translate(size.width / 2f, size.height / 2f + size.height * 0.02f)
+                            scale(size.width * 1.01f, size.height * 1.01f)
+                        }
+                        heartPath.transform(matrix)
+                        drawPath(
+                            path = heartPath,
+                            color = outlineColor,
+                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    } else {
+                        val radiusPx = 28.dp.toPx()
+                        drawRoundRect(
+                            color = outlineColor,
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            style = Stroke(width = 1.6.dp.toPx()),
+                        )
                     }
-                    heartPath.transform(matrix)
-                    drawPath(
-                        path = heartPath,
-                        color = outlineColor,
-                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-                    )
                 }
-                .clip(HeartShape)
+                .clip(clipShape)
                 .background(MaterialTheme.colorScheme.surface)
-                .testTag("np_dotted_artwork_frame"),
+                .testTag(if (useHeartShape) "np_heart_artwork_frame" else "np_rounded_artwork_frame"),
             contentAlignment = Alignment.Center,
         ) {
             Crossfade(

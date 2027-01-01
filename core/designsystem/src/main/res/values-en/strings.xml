@@ -798,4 +798,12 @@
     <string name="velvet_home_title_saved">Title saved</string>
     <string name="velvet_edit_home_title_hint">V-Player</string>
     <string name="velvet_edit_home_title_reset">Reset</string>
+    <string name="theme_velvet_mini_player_heart_title">Heart-shaped song cover</string>
+    <string name="theme_velvet_mini_player_heart_subtitle">Display song artwork inside a heart frame on the player screen</string>
+
+    <!-- Embedded Lyrics File Saving -->
+    <string name="lyrics_embedded_saved">Lyrics saved and embedded in audio file</string>
+    <string name="lyrics_embedded_permission_denied">Lyrics saved in app only (file write permission cancelled)</string>
+    <string name="lyrics_embedded_local_only_unsupported">Lyrics saved in app only (this audio format cannot embed lyrics)</string>
+    <string name="lyrics_embedded_save_failed">Lyrics saved in app, could not embed into audio file</string>
 </resources>

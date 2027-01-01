@@ -64,26 +64,30 @@ object BackgroundImageStorage {
     }
 
     /**
-     * Copies and downscales [sourceUri] into internal app storage, deletes older copies,
-     * and returns the new absolute file path (or null on failure).
+     * Copies and downscales [sourceUri] into internal app storage, deletes older copies
+     * belonging to [templateKey], and returns the new absolute file path (or null on failure).
      */
     suspend fun copyAndDownscale(
         context: Context,
         sourceUri: Uri,
+        templateKey: String = "nothing",
     ): String? = withContext(Dispatchers.IO) {
         val metrics = context.resources.displayMetrics
         val targetMaxEdge = max(metrics.widthPixels, metrics.heightPixels).coerceIn(720, MAX_EDGE_PX)
         val bitmap = decodeDownscaled(context, sourceUri, targetMaxEdge) ?: return@withContext null
 
         val dir = File(context.filesDir, DIR_NAME).apply { mkdirs() }
-        // Remove previous copies so storage never accumulates stale wallpapers.
+        val scopedPrefix = "${FILE_PREFIX}${sanitizeTemplateKey(templateKey)}_"
+        // Remove previous copies for this template only so the other template's wallpaper stays intact.
         dir.listFiles()?.forEach { existing ->
-            if (existing.name.startsWith(FILE_PREFIX)) {
+            val matchesTemplate = existing.name.startsWith(scopedPrefix) ||
+                (templateKey == "nothing" && isLegacyUnscopedFile(existing.name))
+            if (matchesTemplate) {
                 runCatching { existing.delete() }
             }
         }
 
-        val outFile = File(dir, "$FILE_PREFIX${System.currentTimeMillis()}$FILE_EXT")
+        val outFile = File(dir, "$scopedPrefix${System.currentTimeMillis()}$FILE_EXT")
         val saved = runCatching {
             FileOutputStream(outFile).use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)
@@ -101,16 +105,36 @@ object BackgroundImageStorage {
     }
 
     /**
-     * Removes any copied background image from app storage and evicts the in-memory cache.
+     * Removes copied background image(s) for [templateKey] (or all templates when `null`)
+     * from app storage and evicts the in-memory cache.
      */
-    suspend fun deleteStoredBackground(context: Context): Unit = withContext(Dispatchers.IO) {
+    suspend fun deleteStoredBackground(
+        context: Context,
+        templateKey: String? = null,
+    ): Unit = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, DIR_NAME)
+        val scopedPrefix = templateKey?.let { "${FILE_PREFIX}${sanitizeTemplateKey(it)}_" }
         dir.listFiles()?.forEach { file ->
-            if (file.name.startsWith(FILE_PREFIX)) {
+            val shouldDelete = if (scopedPrefix == null) {
+                file.name.startsWith(FILE_PREFIX)
+            } else {
+                file.name.startsWith(scopedPrefix) ||
+                    (templateKey == "nothing" && isLegacyUnscopedFile(file.name))
+            }
+            if (shouldDelete) {
                 runCatching { file.delete() }
             }
         }
         ThemeBackgroundCache.clear()
+    }
+
+    private fun sanitizeTemplateKey(templateKey: String): String =
+        templateKey.lowercase().replace(Regex("[^a-z0-9]"), "").ifEmpty { "nothing" }
+
+    private fun isLegacyUnscopedFile(fileName: String): Boolean {
+        if (!fileName.startsWith(FILE_PREFIX)) return false
+        val afterPrefix = fileName.removePrefix(FILE_PREFIX)
+        return afterPrefix.firstOrNull()?.isDigit() == true
     }
 
     private fun decodeDownscaled(

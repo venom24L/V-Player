@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,6 +44,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -76,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
+import com.vplayer.core.designsystem.components.HeartShape
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingPillTab
@@ -83,6 +87,7 @@ import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.ThemeOrnamentGlyph
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.buildNormalizedHeartPath
@@ -137,6 +142,7 @@ fun AppThemePreferences.toThemeSpec(): VPlayerThemeSpec = VPlayerThemeSpec(
     fontScale = fontScale,
     backgroundImagePath = backgroundImagePath,
     backgroundDimPercent = backgroundDimPercent,
+    showMiniPlayerHeart = showMiniPlayerHeart,
 )
 
 @StringRes
@@ -227,6 +233,7 @@ fun ThemeSettingsRoute(
         onSelectCardColor = viewModel::setCustomCardColor,
         onSelectCornerStyle = { style -> viewModel.setThemeCornerStyle(style.key) },
         onFontScaleChange = viewModel::setThemeFontScale,
+        onMiniPlayerHeartChange = viewModel::setVelvetMiniPlayerHeartEnabled,
         onPickBackgroundImage = {
             imagePickerLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -275,6 +282,7 @@ fun ThemeSettingsScreen(
     onSelectCardColor: (Long) -> Unit,
     onSelectCornerStyle: (VPlayerCornerStyle) -> Unit,
     onFontScaleChange: (Float) -> Unit,
+    onMiniPlayerHeartChange: (Boolean) -> Unit = {},
     onPickBackgroundImage: () -> Unit,
     onRemoveBackgroundImage: () -> Unit,
     onDimPercentChange: (Int) -> Unit,
@@ -392,18 +400,21 @@ fun ThemeSettingsScreen(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
                         ),
                 ) { tab ->
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("theme_settings_list"),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 10.dp,
-                            bottom = 28.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
+                    val listState = rememberLazyListState()
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("theme_settings_list"),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 10.dp,
+                                bottom = 28.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
                         when (tab) {
                             ThemeTab.COLORS -> {
                                 item(key = "theme_style_templates") {
@@ -452,6 +463,12 @@ fun ThemeSettingsScreen(
                                         HomeTitleEditorCard(
                                             currentTitle = customHomeTitle,
                                             onSaveTitle = onCustomHomeTitleChange,
+                                        )
+                                    }
+                                    item(key = "theme_velvet_mini_player_heart") {
+                                        VelvetMiniPlayerHeartCard(
+                                            enabled = themeSpec.showMiniPlayerHeart,
+                                            onToggle = onMiniPlayerHeartChange,
                                         )
                                     }
                                 } else {
@@ -541,7 +558,7 @@ fun ThemeSettingsScreen(
                                                 }
                                             }
 
-                                            // 4x4 Grid = 16 curated swatches
+                                            // 4x7 Grid = 28 curated swatches
                                             ColorSwatchGrid(
                                                 swatches = activeSwatches,
                                                 selectedColor = activeColor,
@@ -839,6 +856,11 @@ fun ThemeSettingsScreen(
                             }
                         }
                     }
+                        VPlayerFastScroller(
+                            listState = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
+                    }
                 }
             }
         }
@@ -907,10 +929,12 @@ private fun ThemePreviewCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val showHeartCoverPreview =
+                            themeSpec.themeStyle == VPlayerThemeStyle.VELVET_DUSK && themeSpec.showMiniPlayerHeart
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(MaterialTheme.shapes.small)
+                                .size(if (showHeartCoverPreview) 40.dp else 38.dp)
+                                .clip(if (showHeartCoverPreview) HeartShape else MaterialTheme.shapes.small)
                                 .background(MaterialTheme.colorScheme.background),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -918,7 +942,7 @@ private fun ThemePreviewCard(
                                 painter = painterResource(VPlayerUiIcons.MusicNote),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(if (showHeartCoverPreview) 18.dp else 20.dp),
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -963,19 +987,14 @@ private fun ThemePreviewCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(10.dp)
-                                .then(
-                                    Modifier.background(Color.Transparent),
-                                )
+                                .background(Color.Transparent)
                                 .clip(CircleShape)
-                                .let { mod ->
-                                    mod.then(
-                                        Modifier.drawWithPreviewHearts(
-                                            progress = 0.58f,
-                                            activeColor = activeBarColor,
-                                            inactiveColor = inactiveBarColor,
-                                        ),
-                                    )
-                                },
+                                .drawWithPreviewHearts(
+                                    progress = 0.58f,
+                                    activeColor = activeBarColor,
+                                    inactiveColor = inactiveBarColor,
+                                    showHeartThumb = true,
+                                ),
                         )
                     } else {
                         Box(
@@ -1004,9 +1023,11 @@ private fun Modifier.drawWithPreviewHearts(
     progress: Float,
     activeColor: Color,
     inactiveColor: Color,
+    showHeartThumb: Boolean,
 ): Modifier = drawWithCache {
     val heartPath = buildNormalizedHeartPath()
     val headDia = 12.dp.toPx()
+    val dotRadius = 4.dp.toPx()
     val strokePx = 3.5.dp.toPx()
     val startX = headDia / 2f
     val endX = (size.width - headDia / 2f).coerceAtLeast(startX)
@@ -1028,13 +1049,21 @@ private fun Modifier.drawWithPreviewHearts(
             strokeWidth = strokePx,
             cap = androidx.compose.ui.graphics.StrokeCap.Round,
         )
-        drawThemeOrnament(
-            style = VPlayerOrnamentStyle.HEARTS,
-            color = activeColor,
-            center = androidx.compose.ui.geometry.Offset(thumbX, centerY),
-            diameterPx = headDia,
-            heartPath = heartPath,
-        )
+        if (showHeartThumb) {
+            drawThemeOrnament(
+                style = VPlayerOrnamentStyle.HEARTS,
+                color = activeColor,
+                center = androidx.compose.ui.geometry.Offset(thumbX, centerY),
+                diameterPx = headDia,
+                heartPath = heartPath,
+            )
+        } else {
+            drawCircle(
+                color = activeColor,
+                radius = dotRadius,
+                center = androidx.compose.ui.geometry.Offset(thumbX, centerY),
+            )
+        }
     }
 }
 
@@ -1503,6 +1532,52 @@ private fun HomeTitleEditorCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VelvetMiniPlayerHeartCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    SettingsGroupCard(
+        title = stringResource(DsR.string.theme_velvet_mini_player_heart_title),
+        subtitle = stringResource(DsR.string.theme_velvet_mini_player_heart_subtitle),
+        iconPainter = painterResource(VPlayerUiIcons.HeartFilled),
+        testTag = "theme_group_mini_player_heart",
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clickable { onToggle(!enabled) }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(DsR.string.theme_velvet_mini_player_heart_title),
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag("theme_mini_player_heart_switch"),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.background,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                ),
+            )
         }
     }
 }

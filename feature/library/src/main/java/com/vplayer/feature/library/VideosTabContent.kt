@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -92,6 +93,7 @@ import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
@@ -656,32 +658,46 @@ internal fun VideosTabContent(
                     }
 
                     subTab == VideoSubTab.FOLDERS -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("video_folders_list"),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 8.dp,
-                                bottom = if (selectionMode) 88.dp else 20.dp,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(folders, key = { it.path }) { folder ->
-                                VideoFolderRow(
-                                    folder = folder,
-                                    onClick = { selectedFolderPath = folder.path },
-                                )
+                        val foldersListState = rememberLazyListState()
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = foldersListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("video_folders_list"),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 8.dp,
+                                    bottom = if (selectionMode) 88.dp else 20.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(folders, key = { it.path }) { folder ->
+                                    VideoFolderRow(
+                                        folder = folder,
+                                        onClick = { selectedFolderPath = folder.path },
+                                    )
+                                }
                             }
+                            VPlayerFastScroller(
+                                listState = foldersListState,
+                                itemCount = folders.size,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(bottom = if (selectionMode) 88.dp else 0.dp),
+                            )
                         }
                     }
 
                     else -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("video_all_list"),
+                        val allVideosListState = rememberLazyListState()
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = allVideosListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("video_all_list"),
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
@@ -711,6 +727,14 @@ internal fun VideosTabContent(
                                     },
                                 )
                             }
+                        }
+                            VPlayerFastScroller(
+                                listState = allVideosListState,
+                                itemCount = filteredVideos.size,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(bottom = if (selectionMode) 88.dp else 0.dp),
+                            )
                         }
                     }
                 }
@@ -1007,29 +1031,44 @@ private fun VideoFolderDetailList(
             }
         }
         DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
-        LazyColumn(
+        val folderVideosListState = rememberLazyListState()
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .testTag("video_folder_detail_list"),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 10.dp,
-                bottom = bottomPadding,
-            ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            items(folder.videos, key = { it.stableKey }) { video ->
-                VideoItemCard(
-                    video = video,
-                    savedPositionMs = savedPositions[video.stableKey] ?: 0L,
-                    selectionMode = selectionMode,
-                    isSelected = video.stableKey in selectedKeys,
-                    onClick = { onVideoClick(video) },
-                    onLongClick = { onVideoLongClick(video) },
-                    onEditMp4 = { onEditMp4(video) },
-                )
+            LazyColumn(
+                state = folderVideosListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("video_folder_detail_list"),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 10.dp,
+                    bottom = bottomPadding,
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(folder.videos, key = { it.stableKey }) { video ->
+                    VideoItemCard(
+                        video = video,
+                        savedPositionMs = savedPositions[video.stableKey] ?: 0L,
+                        selectionMode = selectionMode,
+                        isSelected = video.stableKey in selectedKeys,
+                        onClick = { onVideoClick(video) },
+                        onLongClick = { onVideoLongClick(video) },
+                        onEditMp4 = { onEditMp4(video) },
+                    )
+                }
             }
+            VPlayerFastScroller(
+                listState = folderVideosListState,
+                itemCount = folder.videos.size,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(bottom = bottomPadding),
+            )
         }
     }
 }

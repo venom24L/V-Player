@@ -798,4 +798,12 @@
     <string name="velvet_home_title_saved">تم حفظ العنوان</string>
     <string name="velvet_edit_home_title_hint">V-Player</string>
     <string name="velvet_edit_home_title_reset">استعادة الافتراضي</string>
+    <string name="theme_velvet_mini_player_heart_title">إطار الغلاف على شكل قلب</string>
+    <string name="theme_velvet_mini_player_heart_subtitle">عرض صورة الأغنية داخل شكل قلب في شاشة التشغيل</string>
+
+    <!-- Embedded Lyrics File Saving -->
+    <string name="lyrics_embedded_saved">تم حفظ الكلمات وتضمينها داخل الملف</string>
+    <string name="lyrics_embedded_permission_denied">تم حفظ الكلمات داخل التطبيق فقط (لم يُمنح إذن تعديل الملف)</string>
+    <string name="lyrics_embedded_local_only_unsupported">تم حفظ الكلمات داخل التطبيق (هذه الصيغة لا تدعم تضمين الكلمات داخل الملف)</string>
+    <string name="lyrics_embedded_save_failed">تم حفظ الكلمات داخل التطبيق وتعذر تضمينها داخل الملف</string>
 </resources>

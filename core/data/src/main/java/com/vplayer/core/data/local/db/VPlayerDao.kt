@@ -403,6 +403,7 @@ interface TrackDao {
         clearCoverOverride: Boolean = false,
         edgeSoftnessOverride: Float? = null,
         donorTrackIds: List<Long> = emptyList(),
+        clearCustomTitle: Boolean = true,
     ): String {
         val targetId = if (newTrackId > 0L) newTrackId else trackId
         val existingTrack = getTrackById(trackId)
@@ -543,14 +544,19 @@ interface TrackDao {
                 else -> oldOverride?.edgeSoftness ?: targetOverride?.edgeSoftness
             }
             val mergedFontKey = normalizedFontKey ?: oldOverride?.fontKey ?: targetOverride?.fontKey
-            if (mergedFontKey == null && preservedCoverPath.isNullOrBlank() && preservedEdgeSoftness == null) {
+            val preservedCustomTitle = if (clearCustomTitle) {
+                null
+            } else {
+                oldOverride?.customTitle ?: targetOverride?.customTitle
+            }
+            if (preservedCustomTitle == null && mergedFontKey == null && preservedCoverPath.isNullOrBlank() && preservedEdgeSoftness == null) {
                 deleteTrackOverrideByTrackId(targetId)
             } else {
                 upsertTrackOverrideInternal(
                     TrackOverrideEntity(
                         trackId = targetId,
                         fingerprint = newFingerprint,
-                        customTitle = null,
+                        customTitle = preservedCustomTitle,
                         fontKey = mergedFontKey,
                         coverPath = preservedCoverPath,
                         edgeSoftness = preservedEdgeSoftness,
@@ -589,7 +595,7 @@ interface TrackDao {
                 preserveEdgeSoftness = preservedEdgeSoftness,
                 preferredFontKey = mergedFontKey,
                 explicitDonorTrackIds = donorTrackIds,
-                clearCustomTitle = true,
+                clearCustomTitle = clearCustomTitle,
             )
             return newFingerprint
         }
@@ -615,7 +621,9 @@ interface TrackDao {
             edgeSoftnessOverride != null -> edgeSoftnessOverride.coerceIn(0f, 1f)
             else -> existingOverride?.edgeSoftness
         }
+        val preservedCustomTitle = if (clearCustomTitle) null else existingOverride?.customTitle
         if (
+            preservedCustomTitle == null &&
             normalizedFontKey == null &&
             preservedCoverPath.isNullOrBlank() &&
             preservedEdgeSoftness == null
@@ -626,7 +634,7 @@ interface TrackDao {
                 TrackOverrideEntity(
                     trackId = effectiveUpdateId,
                     fingerprint = newFingerprint,
-                    customTitle = null,
+                    customTitle = preservedCustomTitle,
                     fontKey = normalizedFontKey,
                     coverPath = preservedCoverPath,
                     edgeSoftness = preservedEdgeSoftness,
@@ -659,7 +667,7 @@ interface TrackDao {
             preserveEdgeSoftness = preservedEdgeSoftness,
             preferredFontKey = normalizedFontKey,
             explicitDonorTrackIds = allExplicitDonors,
-            clearCustomTitle = true,
+            clearCustomTitle = clearCustomTitle,
         )
         return newFingerprint
     }

@@ -69,6 +69,7 @@ import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
@@ -299,19 +300,23 @@ fun LyricsSheet(
                 }
 
                 else -> {
-                    LazyColumn(
-                        state = listState,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .then(
-                                if (hasSyncedLines) {
-                                    Modifier.nestedScroll(userScrollDetector)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .testTag("lyrics_lazy_column"),
+                            .weight(1f, fill = false),
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (hasSyncedLines) {
+                                        Modifier.nestedScroll(userScrollDetector)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .testTag("lyrics_lazy_column"),
                         contentPadding = if (hasSyncedLines) {
                             PaddingValues(vertical = 80.dp)
                         } else {
@@ -345,6 +350,12 @@ fun LyricsSheet(
                                 )
                             }
                         }
+                    }
+                        VPlayerFastScroller(
+                            listState = listState,
+                            itemCount = lyrics.size,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
                     }
                 }
             }

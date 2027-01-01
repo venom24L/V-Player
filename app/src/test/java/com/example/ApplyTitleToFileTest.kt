@@ -4931,6 +4931,232 @@ class ApplyTitleToFileTest {
             }
         }
 
+    @Test
+    fun `adding lyrics via PlayerViewModel embeds them in audio file preserves DATE_ADDED keeps newest sort order and preserves playback`(): Unit =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+
+            val olderTrackId = 1000991101L
+            val newerTrackId = 1000991102L
+            val olderDateAddedSec = 1_500_000_000L
+            val newerDateAddedSec = 1_750_000_000L
+            val initialDateModifiedSec = 1_500_000_100L
+            val rawMp3 = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00) + ByteArray(256) { 0x19 }
+            val backingFile = createTempAudioFile("older_lyrics_song.mp3", rawMp3)
+
+            var currentDateAdded = olderDateAddedSec
+            var currentDateMod = initialDateModifiedSec
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/mpeg"
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor {
+                    val cols = projection ?: arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.SIZE,
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATE_MODIFIED,
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        MediaStore.Audio.Media.DATA,
+                    )
+                    return MatrixCursor(cols).apply {
+                        addRow(cols.map { col ->
+                            when (col) {
+                                MediaStore.Audio.Media._ID -> olderTrackId
+                                MediaStore.Audio.Media.DISPLAY_NAME -> "older_lyrics_song.mp3"
+                                MediaStore.Audio.Media.TITLE -> "Older Lyrics Song"
+                                MediaStore.Audio.Media.SIZE -> backingFile.length()
+                                MediaStore.Audio.Media.DATE_ADDED -> currentDateAdded
+                                MediaStore.Audio.Media.DATE_MODIFIED -> currentDateMod
+                                MediaStore.Audio.Media.RELATIVE_PATH -> "Music/"
+                                MediaStore.Audio.Media.DATA -> backingFile.absolutePath
+                                else -> null
+                            }
+                        })
+                    }
+                }
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    val flags = if (mode.contains("w")) {
+                        currentDateMod = newerDateAddedSec + 99_000L
+                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+                    } else {
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    }
+                    return ParcelFileDescriptor.open(backingFile, flags)
+                }
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                    values?.getAsLong(MediaStore.Audio.Media.DATE_ADDED)?.let { currentDateAdded = it }
+                    return 1
+                }
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            }
+            registerMediaStoreProvider(app, provider)
+
+            db.trackDao().insertNewTracks(
+                listOf(
+                    TrackEntity(
+                        id = olderTrackId,
+                        title = "Older Lyrics Song",
+                        artist = "Artist",
+                        album = "Album",
+                        folderName = "Music",
+                        folderPath = "Music/",
+                        duration = 180_000L,
+                        size = rawMp3.size.toLong(),
+                        mimeType = "audio/mpeg",
+                        dateAdded = olderDateAddedSec,
+                        dateModified = initialDateModifiedSec,
+                        uri = "content://media/external_primary/audio/media/$olderTrackId",
+                        albumArtUri = null,
+                        fileName = "older_lyrics_song.mp3",
+                    ),
+                    TrackEntity(
+                        id = newerTrackId,
+                        title = "Newer Track",
+                        artist = "Artist",
+                        album = "Album",
+                        folderName = "Music",
+                        folderPath = "Music/",
+                        duration = 180_000L,
+                        size = 4_096L,
+                        mimeType = "audio/mpeg",
+                        dateAdded = newerDateAddedSec,
+                        dateModified = newerDateAddedSec,
+                        uri = "content://media/external_primary/audio/media/$newerTrackId",
+                        albumArtUri = null,
+                        fileName = "newer_track.mp3",
+                    ),
+                ),
+            )
+            // Also keep an existing customTitle alias to make sure embedding lyrics does not clear it.
+            val oldFp = TrackFingerprint.fromTrack(db.trackDao().getTrackById(olderTrackId)!!)
+            db.trackOverrideDao().upsert(
+                TrackOverrideEntity(
+                    trackId = olderTrackId,
+                    fingerprint = oldFp,
+                    customTitle = "My Custom Alias",
+                    fontKey = "cairo",
+                ),
+            )
+
+            // Tag editor that uses EmbeddedLyricsWriter directly (without native MediaExtractor JNI in JVM Robolectric).
+            val lyricsCapableTagEditor = object : AudioFileTagEditor {
+                override fun writeTitleAndVerify(tempFile: File, newTitle: String, mimeType: String): TagEditResult =
+                    TagEditResult.Success(newTitle)
+
+                override fun writeTagsAndVerify(
+                    tempFile: File,
+                    newTitle: String?,
+                    mimeType: String,
+                    coverEdit: com.vplayer.core.data.local.mediastore.AudioCoverEdit,
+                    lyricsEdit: com.vplayer.core.data.local.mediastore.AudioLyricsEdit,
+                ): TagEditResult {
+                    return when (val r = com.vplayer.core.data.local.lyrics.EmbeddedLyricsWriter.writeAndVerify(tempFile, lyricsEdit)) {
+                        is com.vplayer.core.data.local.lyrics.EmbeddedLyricsWriter.WriteResult.Updated -> TagEditResult.Success("")
+                        is com.vplayer.core.data.local.lyrics.EmbeddedLyricsWriter.WriteResult.UnsupportedFormat ->
+                            TagEditResult.Failure(r.reason, isUnsupportedFormat = true)
+                        is com.vplayer.core.data.local.lyrics.EmbeddedLyricsWriter.WriteResult.Failed ->
+                            TagEditResult.Failure(r.reason, cause = r.cause)
+                    }
+                }
+            }
+
+            val updater = AudioFileTitleUpdater(
+                app,
+                app.contentResolver,
+                lyricsCapableTagEditor,
+                Dispatchers.Unconfined,
+            ).apply {
+                hasWritePermissionOverride = { true }
+                mediaScannerOverride = { _, _ ->
+                    Uri.parse("content://media/external_primary/audio/media/$olderTrackId")
+                }
+            }
+
+            val repo = LocalMediaLibraryRepository(
+                context = app,
+                trackDao = db.trackDao(),
+                playlistDao = db.playlistDao(),
+                trackLyricsDao = db.trackLyricsDao(),
+                trackStatsDao = db.trackStatsDao(),
+                trackOverrideDao = db.trackOverrideDao(),
+                bookmarkDao = db.bookmarkDao(),
+                audioScanner = AudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                safHiddenAudioScanner = SafHiddenAudioScanner(app, app.contentResolver, Dispatchers.Unconfined),
+                contentResolver = app.contentResolver,
+                ioDispatcher = Dispatchers.Unconfined,
+                audioFileTitleUpdater = updater,
+            )
+
+            val activeTrack = db.trackDao().getTrackById(olderTrackId)!!.toDomain()
+            val playerController = FakeRecordingPlayerController(
+                PlayerUiState(
+                    currentTrack = activeTrack,
+                    queue = listOf(activeTrack),
+                    positionMs = 45_000L,
+                    isPlaying = true,
+                ),
+            )
+            val eqManager = object : EqualizerManager {
+                override val state: StateFlow<EqualizerUiState> = MutableStateFlow(EqualizerUiState()).asStateFlow()
+                override fun attachAudioSession(audioSessionId: Int) {}
+                override fun setEnabled(enabled: Boolean) {}
+                override fun selectPreset(preset: com.vplayer.core.player.model.EqualizerPreset) {}
+                override fun setBandLevel(bandIndex: Short, levelMb: Short) {}
+                override fun setBassBoostStrength(strength: Int) {}
+                override fun release() {}
+            }
+            val vm = PlayerViewModel(
+                appContext = app,
+                playerController = playerController,
+                equalizerManager = eqManager,
+                sleepTimerManager = DefaultSleepTimerManager(),
+                mediaLibraryRepository = repo,
+                lyricsPreferencesStore = LyricsPreferencesStore(app, Dispatchers.Unconfined),
+            )
+
+            val lyricsInput = "[00:03.00]Lyrics visible in all apps\n[00:07.00]كلمات مدمجة"
+            vm.savePastedOrEditedLyrics(lyricsInput)
+            withTimeout(5_000L) {
+                while (vm.fileEditMessageResId.value == null) {
+                    delay(20)
+                }
+            }
+
+            // 1. Lyrics must be saved in Room AND physically embedded in the audio file bytes!
+            assertEquals(lyricsInput, repo.getTrackLyrics(olderTrackId))
+            assertEquals(
+                lyricsInput,
+                backingFile.inputStream().use { com.vplayer.core.data.local.lyrics.EmbeddedLyricsReader.readEmbeddedLyrics(it) },
+            )
+            assertEquals(DsR.string.lyrics_embedded_saved, vm.fileEditMessageResId.value)
+
+            // 2. Active playback state (positionMs & wasPlaying) must be restored cleanly!
+            assertEquals(45_000L, playerController.lastReload?.positionMs)
+            assertEquals(true, playerController.lastReload?.wasPlaying)
+
+            // 3. customTitle override and DATE_ADDED must be preserved; newest sort keeps newerTrackId first!
+            assertEquals("My Custom Alias", db.trackOverrideDao().getByTrackId(olderTrackId)?.customTitle)
+            assertEquals(olderDateAddedSec, currentDateAdded)
+            val orderedIds = db.trackDao()
+                .observeTracksByDateDesc(MediaType.AUDIO.name, includeShort = true, includeSystemHidden = true)
+                .first()
+                .map { it.id }
+            assertEquals(listOf(newerTrackId, olderTrackId), orderedIds)
+        }
+
     private fun registerMediaStoreProvider(app: Application, provider: ContentProvider) {
         val info = ProviderInfo().apply {
             authority = MediaStore.AUTHORITY

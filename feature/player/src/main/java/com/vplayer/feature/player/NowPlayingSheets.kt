@@ -68,6 +68,7 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import androidx.compose.ui.res.pluralStringResource
@@ -574,12 +575,17 @@ fun QueueBottomSheet(
                     )
                 }
             } else {
-                LazyColumn(
-                    state = listState,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("queue_lazy_column"),
+                        .weight(1f, fill = false),
                 ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("queue_lazy_column"),
+                    ) {
                     itemsIndexed(
                         items = queue,
                         key = { index, track -> "${track.id}#$index" },
@@ -751,6 +757,13 @@ fun QueueBottomSheet(
                             DottedDivider(modifier = Modifier.padding(horizontal = 8.dp))
                         }
                     }
+                }
+                    VPlayerFastScroller(
+                        listState = listState,
+                        itemCount = queue.size,
+                        enabled = draggingIndex == null,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
                 }
             }
         }

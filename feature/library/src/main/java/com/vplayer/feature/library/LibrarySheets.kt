@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +58,7 @@ import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -751,14 +753,20 @@ fun PlaylistAddTracksDialog(
                         )
                     }
                 } else {
-                    LazyColumn(
+                    val listState = rememberLazyListState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 120.dp, max = 260.dp)
-                            .testTag("playlist_add_tracks_list"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .heightIn(min = 120.dp, max = 260.dp),
                     ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("playlist_add_tracks_list"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                         items(
                             items = filteredTracks,
                             key = { it.id },
@@ -845,6 +853,12 @@ fun PlaylistAddTracksDialog(
                                 }
                             }
                         }
+                    }
+                        VPlayerFastScroller(
+                            listState = listState,
+                            itemCount = filteredTracks.size,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
                     }
                 }
 

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.kyant.taglib.Picture
 import com.kyant.taglib.TagLib
+import com.vplayer.core.data.local.lyrics.EmbeddedLyricsReader
+import com.vplayer.core.data.local.lyrics.EmbeddedLyricsWriter
 import com.vplayer.core.data.logging.AppErrorLog
 import org.json.JSONObject
 import java.io.File
@@ -153,6 +155,20 @@ sealed interface AudioCoverEdit {
     data object Remove : AudioCoverEdit
 }
 
+/**
+ * Desired embedded lyrics operation when editing an audio file.
+ */
+sealed interface AudioLyricsEdit {
+    /** Leave existing embedded lyrics untouched. */
+    data object Keep : AudioLyricsEdit
+
+    /** Replace or add embedded lyrics inside the audio file with [lyricsText]. */
+    data class Replace(val lyricsText: String) : AudioLyricsEdit
+
+    /** Remove embedded lyrics from the audio file. */
+    data object Remove : AudioLyricsEdit
+}
+
 sealed interface TagEditResult {
     data class Success(
         val verifiedTitle: String,
@@ -167,9 +183,9 @@ sealed interface TagEditResult {
 }
 
 /**
- * Edits embedded `TITLE` metadata and/or embedded cover pictures on an audio file working copy,
- * and verifies tag persistence, picture integrity, and container playability before the original
- * file is ever modified.
+ * Edits embedded `TITLE` metadata, embedded cover pictures, and/or embedded lyrics on an audio
+ * file working copy, and verifies tag persistence, picture integrity, and container playability
+ * before the original file is ever modified.
  */
 interface AudioFileTagEditor {
     fun writeTitleAndVerify(
@@ -194,6 +210,42 @@ interface AudioFileTagEditor {
         return TagEditResult.Success(verifiedTitle = "")
     }
 
+    /**
+     * Writes [newTitle] (when non-null), applies [coverEdit], and/or applies [lyricsEdit] on [tempFile].
+     */
+    fun writeTagsAndVerify(
+        tempFile: File,
+        newTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+        lyricsEdit: AudioLyricsEdit = AudioLyricsEdit.Keep,
+    ): TagEditResult {
+        val base = if (newTitle != null || coverEdit !is AudioCoverEdit.Keep) {
+            writeTagsAndVerify(
+                tempFile = tempFile,
+                newTitle = newTitle,
+                mimeType = mimeType,
+                coverEdit = coverEdit,
+            )
+        } else {
+            TagEditResult.Success(verifiedTitle = "")
+        }
+        if (base is TagEditResult.Failure || lyricsEdit is AudioLyricsEdit.Keep) {
+            return base
+        }
+        return when (val lyricsResult = EmbeddedLyricsWriter.writeAndVerify(tempFile, lyricsEdit)) {
+            is EmbeddedLyricsWriter.WriteResult.Updated -> base
+            is EmbeddedLyricsWriter.WriteResult.UnsupportedFormat -> TagEditResult.Failure(
+                reason = lyricsResult.reason,
+                isUnsupportedFormat = true,
+            )
+            is EmbeddedLyricsWriter.WriteResult.Failed -> TagEditResult.Failure(
+                reason = lyricsResult.reason,
+                cause = lyricsResult.cause,
+            )
+        }
+    }
+
     fun verifyDestinationUri(
         context: Context,
         contentResolver: ContentResolver,
@@ -216,6 +268,51 @@ interface AudioFileTagEditor {
         expectedTitle = expectedTitle.orEmpty(),
         mimeType = mimeType,
     )
+
+    fun verifyDestinationUri(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        expectedTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit = AudioCoverEdit.Keep,
+        lyricsEdit: AudioLyricsEdit = AudioLyricsEdit.Keep,
+    ): TagEditResult {
+        val base = verifyDestinationUri(
+            context = context,
+            contentResolver = contentResolver,
+            uri = uri,
+            expectedTitle = expectedTitle,
+            mimeType = mimeType,
+            coverEdit = coverEdit,
+        )
+        if (base is TagEditResult.Failure || lyricsEdit is AudioLyricsEdit.Keep) {
+            return base
+        }
+        val readBackLyrics = runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                EmbeddedLyricsReader.readEmbeddedLyrics(stream)
+            }
+        }.getOrNull()?.trim()
+        return when (lyricsEdit) {
+            AudioLyricsEdit.Keep -> base
+            is AudioLyricsEdit.Replace -> {
+                val expectedLyrics = lyricsEdit.lyricsText.removePrefix("\uFEFF").trim()
+                if (readBackLyrics == expectedLyrics) {
+                    base
+                } else {
+                    TagEditResult.Failure(reason = "Destination embedded lyrics mismatch after write")
+                }
+            }
+            AudioLyricsEdit.Remove -> {
+                if (readBackLyrics.isNullOrBlank()) {
+                    base
+                } else {
+                    TagEditResult.Failure(reason = "Destination embedded lyrics still present after removal")
+                }
+            }
+        }
+    }
 
     /**
      * Reads the embedded `TITLE` tag from [file], returning `null` if unavailable or untagged.
@@ -270,6 +367,24 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
         expectedTitle: String?,
         mimeType: String,
         coverEdit: AudioCoverEdit,
+    ): TagEditResult = verifyDestinationUri(
+        context = context,
+        contentResolver = contentResolver,
+        uri = uri,
+        expectedTitle = expectedTitle,
+        mimeType = mimeType,
+        coverEdit = coverEdit,
+        lyricsEdit = AudioLyricsEdit.Keep,
+    )
+
+    override fun verifyDestinationUri(
+        context: Context,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        expectedTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit,
+        lyricsEdit: AudioLyricsEdit,
     ): TagEditResult {
         return try {
             val cleanExpected = expectedTitle?.trim()?.takeIf { it.isNotEmpty() }
@@ -283,15 +398,19 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                     return TagEditResult.Failure(reason = "Destination URI has 0 bytes after write/rename")
                 }
 
-                // Read back metadata & pictures from destination URI FD.
-                val metadata = runCatching {
-                    descriptor.dup().use { dupPfd ->
-                        TagLib.getMetadata(
-                            dupPfd.detachFd(),
-                            readPictures = coverEdit !is AudioCoverEdit.Keep,
-                        )
-                    }
-                }.getOrNull()
+                // Read back metadata & pictures from destination URI FD only when title or cover changed.
+                val metadata = if (cleanExpected != null || coverEdit !is AudioCoverEdit.Keep) {
+                    runCatching {
+                        descriptor.dup().use { dupPfd ->
+                            TagLib.getMetadata(
+                                dupPfd.detachFd(),
+                                readPictures = coverEdit !is AudioCoverEdit.Keep,
+                            )
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
 
                 if (cleanExpected != null) {
                     val readBackTitle = metadata
@@ -382,6 +501,32 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
                 runCatching { retriever.release() }
             }
 
+            if (lyricsEdit !is AudioLyricsEdit.Keep) {
+                val readBackLyrics = runCatching {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        EmbeddedLyricsReader.readEmbeddedLyrics(stream)
+                    }
+                }.getOrNull()?.trim()
+                when (lyricsEdit) {
+                    is AudioLyricsEdit.Replace -> {
+                        val expectedLyrics = lyricsEdit.lyricsText.removePrefix("\uFEFF").trim()
+                        if (readBackLyrics != expectedLyrics) {
+                            return TagEditResult.Failure(
+                                reason = "Destination embedded lyrics mismatch after write",
+                            )
+                        }
+                    }
+                    AudioLyricsEdit.Remove -> {
+                        if (!readBackLyrics.isNullOrBlank()) {
+                            return TagEditResult.Failure(
+                                reason = "Destination embedded lyrics still present after removal",
+                            )
+                        }
+                    }
+                    AudioLyricsEdit.Keep -> Unit
+                }
+            }
+
             TagEditResult.Success(
                 verifiedTitle = cleanExpected.orEmpty(),
                 verifiedHasPicture = verifiedHasPicture,
@@ -410,6 +555,20 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
         newTitle: String?,
         mimeType: String,
         coverEdit: AudioCoverEdit,
+    ): TagEditResult = writeTagsAndVerify(
+        tempFile = tempFile,
+        newTitle = newTitle,
+        mimeType = mimeType,
+        coverEdit = coverEdit,
+        lyricsEdit = AudioLyricsEdit.Keep,
+    )
+
+    override fun writeTagsAndVerify(
+        tempFile: File,
+        newTitle: String?,
+        mimeType: String,
+        coverEdit: AudioCoverEdit,
+        lyricsEdit: AudioLyricsEdit,
     ): TagEditResult {
         val cleanTitle = newTitle?.trim()?.takeIf { it.isNotEmpty() }
         if (newTitle != null && cleanTitle == null) {
@@ -432,142 +591,166 @@ class TagLibAudioFileTagEditor @Inject constructor() : AudioFileTagEditor {
         val originalDurationMs = readDurationMs(tempFile)
 
         return try {
-            val existingMetadata = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                TagLib.getMetadata(pfd.dup().detachFd(), readPictures = true)
-            }
-            val existingMap = existingMetadata?.propertyMap
-            val existingPictures = existingMetadata?.pictures.orEmpty()
-                .filter { it.data.isNotEmpty() }
-                .toTypedArray()
+            val needTagLibMutation = cleanTitle != null || coverEdit !is AudioCoverEdit.Keep
+            var verifiedHasPicture: Boolean? = null
 
-            val coverChanged = coverEdit !is AudioCoverEdit.Keep
-            val nowMs = System.currentTimeMillis()
-            val propertyUpdate = Custom1JsonTagUpdater.buildUpdatedPropertyMap(
-                existingMap = existingMap,
-                newTitle = cleanTitle,
-                coverChanged = coverChanged,
-                nowMs = nowMs,
-            )
+            if (needTagLibMutation) {
+                val existingMetadata = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    TagLib.getMetadata(pfd.dup().detachFd(), readPictures = true)
+                }
+                val existingMap = existingMetadata?.propertyMap
+                val existingPictures = existingMetadata?.pictures.orEmpty()
+                    .filter { it.data.isNotEmpty() }
+                    .toTypedArray()
 
-            // 1. Save updated TITLE and/or existing apple.iTunes:CUSTOM1 JSON while preserving all other tags.
-            if (propertyUpdate != null) {
-                val savedProps = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
-                    TagLib.savePropertyMap(rwPfd.dup().detachFd(), propertyUpdate.propertyMap)
-                }
-                if (!savedProps) {
-                    return TagEditResult.Failure(reason = "TagLib.savePropertyMap returned false")
-                }
-                if (propertyUpdate.updatedCustom1Key != null) {
-                    AppErrorLog.info(
-                        tag = "TagLibAudioFileTagEditor",
-                        message = "Updated existing '${propertyUpdate.updatedCustom1Key}' JSON: metaLastModified=$nowMs coverChanged=$coverChanged",
-                    )
-                }
-            }
-
-            // 2. Apply cover picture change (or restore existing pictures if savePropertyMap dropped them).
-            val targetPictures: Array<Picture>? = when (coverEdit) {
-                AudioCoverEdit.Keep -> {
-                    if (existingPictures.isNotEmpty() && propertyUpdate != null) {
-                        val afterPropsPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
-                            TagLib.getPictures(roPfd.dup().detachFd()).orEmpty().filter { it.data.isNotEmpty() }
-                        }
-                        if (afterPropsPics.isEmpty()) existingPictures else null
-                    } else {
-                        null
-                    }
-                }
-                is AudioCoverEdit.Replace -> arrayOf(
-                    Picture(
-                        data = coverEdit.imageBytes,
-                        description = coverEdit.description,
-                        pictureType = "Front Cover",
-                        mimeType = coverEdit.mimeType,
-                    ),
+                val coverChanged = coverEdit !is AudioCoverEdit.Keep
+                val nowMs = System.currentTimeMillis()
+                val propertyUpdate = Custom1JsonTagUpdater.buildUpdatedPropertyMap(
+                    existingMap = existingMap,
+                    newTitle = cleanTitle,
+                    coverChanged = coverChanged,
+                    nowMs = nowMs,
                 )
-                AudioCoverEdit.Remove -> emptyArray()
-            }
 
-            if (targetPictures != null) {
-                val savedPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
-                    TagLib.savePictures(rwPfd.dup().detachFd(), targetPictures)
-                }
-                if (!savedPics) {
-                    return TagEditResult.Failure(
-                        reason = when (coverEdit) {
-                            is AudioCoverEdit.Replace -> "TagLib.savePictures returned false while embedding cover"
-                            AudioCoverEdit.Remove -> "TagLib.savePictures returned false while removing cover"
-                            AudioCoverEdit.Keep -> "TagLib.savePictures failed restoring existing embedded cover"
-                        },
-                        isUnsupportedFormat = coverEdit !is AudioCoverEdit.Keep,
-                    )
-                }
-            }
-
-            if (!tempFile.exists() || tempFile.length() <= 0L) {
-                return TagEditResult.Failure(reason = "Modified temp file became empty")
-            }
-
-            // Verify 1: Freshly reopen and read back both TITLE tag and pictures.
-            val readBackMetadata = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
-                TagLib.getMetadata(roPfd.dup().detachFd(), readPictures = true)
-            }
-            if (cleanTitle != null) {
-                val readBackTitle = readBackMetadata
-                    ?.propertyMap
-                    ?.entries
-                    ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
-                    ?.value
-                    ?.firstOrNull()
-                    ?.trim()
-                if (readBackTitle != cleanTitle) {
-                    return TagEditResult.Failure(
-                        reason = "Tag verification mismatch: expected='$cleanTitle' actual='$readBackTitle'",
-                    )
-                }
-            }
-
-            if (propertyUpdate?.updatedCustom1Key != null) {
-                val updatedKey = propertyUpdate.updatedCustom1Key
-                val readBackKey = Custom1JsonTagUpdater.findKey(readBackMetadata?.propertyMap) ?: updatedKey
-                val readBackCustom1 = readBackMetadata
-                    ?.propertyMap
-                    ?.get(readBackKey)
-                    ?.firstOrNull()
-                    ?.trim()
-                if (readBackCustom1.isNullOrEmpty() || !readBackCustom1.contains(nowMs.toString())) {
-                    AppErrorLog.warn(
-                        tag = "TagLibAudioFileTagEditor",
-                        message = "Read-back check for '$updatedKey' did not reflect metaLastModified=$nowMs (actual='${readBackCustom1.orEmpty()}')",
-                    )
-                }
-            }
-
-            val readBackPics = readBackMetadata?.pictures.orEmpty().filter { it.data.isNotEmpty() }
-            val verifiedHasPicture: Boolean? = when (coverEdit) {
-                AudioCoverEdit.Keep -> {
-                    if (existingPictures.isNotEmpty() && readBackPics.isEmpty()) {
-                        return TagEditResult.Failure(
-                            reason = "Existing embedded cover was lost during tag edit",
+                // 1. Save updated TITLE and/or existing apple.iTunes:CUSTOM1 JSON while preserving all other tags.
+                if (propertyUpdate != null) {
+                    val savedProps = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
+                        TagLib.savePropertyMap(rwPfd.dup().detachFd(), propertyUpdate.propertyMap)
+                    }
+                    if (!savedProps) {
+                        return TagEditResult.Failure(reason = "TagLib.savePropertyMap returned false")
+                    }
+                    if (propertyUpdate.updatedCustom1Key != null) {
+                        AppErrorLog.info(
+                            tag = "TagLibAudioFileTagEditor",
+                            message = "Updated existing '${propertyUpdate.updatedCustom1Key}' JSON: metaLastModified=$nowMs coverChanged=$coverChanged",
                         )
                     }
-                    readBackPics.isNotEmpty()
                 }
-                is AudioCoverEdit.Replace -> {
-                    if (readBackPics.isEmpty()) {
+
+                // 2. Apply cover picture change (or restore existing pictures if savePropertyMap dropped them).
+                val targetPictures: Array<Picture>? = when (coverEdit) {
+                    AudioCoverEdit.Keep -> {
+                        if (existingPictures.isNotEmpty() && propertyUpdate != null) {
+                            val afterPropsPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
+                                TagLib.getPictures(roPfd.dup().detachFd()).orEmpty().filter { it.data.isNotEmpty() }
+                            }
+                            if (afterPropsPics.isEmpty()) existingPictures else null
+                        } else {
+                            null
+                        }
+                    }
+                    is AudioCoverEdit.Replace -> arrayOf(
+                        Picture(
+                            data = coverEdit.imageBytes,
+                            description = coverEdit.description,
+                            pictureType = "Front Cover",
+                            mimeType = coverEdit.mimeType,
+                        ),
+                    )
+                    AudioCoverEdit.Remove -> emptyArray()
+                }
+
+                if (targetPictures != null) {
+                    val savedPics = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE).use { rwPfd ->
+                        TagLib.savePictures(rwPfd.dup().detachFd(), targetPictures)
+                    }
+                    if (!savedPics) {
                         return TagEditResult.Failure(
-                            reason = "Embedded cover verification failed: no picture found after save",
+                            reason = when (coverEdit) {
+                                is AudioCoverEdit.Replace -> "TagLib.savePictures returned false while embedding cover"
+                                AudioCoverEdit.Remove -> "TagLib.savePictures returned false while removing cover"
+                                AudioCoverEdit.Keep -> "TagLib.savePictures failed restoring existing embedded cover"
+                            },
+                            isUnsupportedFormat = coverEdit !is AudioCoverEdit.Keep,
                         )
                     }
-                    true
                 }
-                AudioCoverEdit.Remove -> {
-                    if (readBackPics.isNotEmpty()) {
+
+                if (!tempFile.exists() || tempFile.length() <= 0L) {
+                    return TagEditResult.Failure(reason = "Modified temp file became empty")
+                }
+
+                // Verify 1: Freshly reopen and read back both TITLE tag and pictures.
+                val readBackMetadata = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { roPfd ->
+                    TagLib.getMetadata(roPfd.dup().detachFd(), readPictures = true)
+                }
+                if (cleanTitle != null) {
+                    val readBackTitle = readBackMetadata
+                        ?.propertyMap
+                        ?.entries
+                        ?.firstOrNull { it.key.equals("TITLE", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (readBackTitle != cleanTitle) {
                         return TagEditResult.Failure(
-                            reason = "Embedded cover removal verification failed: picture still present",
+                            reason = "Tag verification mismatch: expected='$cleanTitle' actual='$readBackTitle'",
                         )
                     }
-                    false
+                }
+
+                if (propertyUpdate?.updatedCustom1Key != null) {
+                    val updatedKey = propertyUpdate.updatedCustom1Key
+                    val readBackKey = Custom1JsonTagUpdater.findKey(readBackMetadata?.propertyMap) ?: updatedKey
+                    val readBackCustom1 = readBackMetadata
+                        ?.propertyMap
+                        ?.get(readBackKey)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (readBackCustom1.isNullOrEmpty() || !readBackCustom1.contains(nowMs.toString())) {
+                        AppErrorLog.warn(
+                            tag = "TagLibAudioFileTagEditor",
+                            message = "Read-back check for '$updatedKey' did not reflect metaLastModified=$nowMs (actual='${readBackCustom1.orEmpty()}')",
+                        )
+                    }
+                }
+
+                val readBackPics = readBackMetadata?.pictures.orEmpty().filter { it.data.isNotEmpty() }
+                verifiedHasPicture = when (coverEdit) {
+                    AudioCoverEdit.Keep -> {
+                        if (existingPictures.isNotEmpty() && readBackPics.isEmpty()) {
+                            return TagEditResult.Failure(
+                                reason = "Existing embedded cover was lost during tag edit",
+                            )
+                        }
+                        readBackPics.isNotEmpty()
+                    }
+                    is AudioCoverEdit.Replace -> {
+                        if (readBackPics.isEmpty()) {
+                            return TagEditResult.Failure(
+                                reason = "Embedded cover verification failed: no picture found after save",
+                            )
+                        }
+                        true
+                    }
+                    AudioCoverEdit.Remove -> {
+                        if (readBackPics.isNotEmpty()) {
+                            return TagEditResult.Failure(
+                                reason = "Embedded cover removal verification failed: picture still present",
+                            )
+                        }
+                        false
+                    }
+                }
+            }
+
+            // 3. Apply embedded lyrics write/update directly using pure-Kotlin container editor.
+            if (lyricsEdit !is AudioLyricsEdit.Keep) {
+                when (val lyricsResult = EmbeddedLyricsWriter.writeAndVerify(tempFile, lyricsEdit)) {
+                    is EmbeddedLyricsWriter.WriteResult.Updated -> Unit
+                    is EmbeddedLyricsWriter.WriteResult.UnsupportedFormat -> {
+                        return TagEditResult.Failure(
+                            reason = lyricsResult.reason,
+                            isUnsupportedFormat = true,
+                        )
+                    }
+                    is EmbeddedLyricsWriter.WriteResult.Failed -> {
+                        return TagEditResult.Failure(
+                            reason = lyricsResult.reason,
+                            cause = lyricsResult.cause,
+                        )
+                    }
                 }
             }
 

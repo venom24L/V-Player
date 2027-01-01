@@ -94,6 +94,7 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -1065,12 +1066,16 @@ fun RecentlyDeletedScreen(
                                 )
                             }
                         } else {
-                            LazyColumn(
-                                state = listState,
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxWidth()
-                                    .testTag("recently_deleted_list"),
+                                    .fillMaxWidth(),
+                            ) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("recently_deleted_list"),
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
@@ -1110,6 +1115,14 @@ fun RecentlyDeletedScreen(
                                     )
                                 }
                             }
+                                VPlayerFastScroller(
+                                    listState = listState,
+                                    itemCount = trashedTracks.size,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(bottom = innerPadding.calculateBottomPadding()),
+                                )
+                            }
                         }
                     }
 
@@ -1131,11 +1144,17 @@ fun RecentlyDeletedScreen(
                                 )
                             }
                         } else {
-                            LazyColumn(
+                            val videoListState = rememberLazyListState()
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxWidth()
-                                    .testTag("recently_deleted_video_list"),
+                                    .fillMaxWidth(),
+                            ) {
+                                LazyColumn(
+                                    state = videoListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("recently_deleted_video_list"),
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
@@ -1175,6 +1194,14 @@ fun RecentlyDeletedScreen(
                                         onDeleteForever = { onPermanentDeleteVideo(item) },
                                     )
                                 }
+                            }
+                                VPlayerFastScroller(
+                                    listState = videoListState,
+                                    itemCount = trashedVideos.size,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(bottom = innerPadding.calculateBottomPadding()),
+                                )
                             }
                         }
                     }

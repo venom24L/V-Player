@@ -1294,7 +1294,7 @@ private fun VelvetFloatingMiniPlayer(
                     }
                 }
 
-                // Smooth thin progress line with strictly ONE tiny single heart thumb indicator
+                // Smooth thin progress line with single heart thumb indicator
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Spacer(
                         modifier = Modifier

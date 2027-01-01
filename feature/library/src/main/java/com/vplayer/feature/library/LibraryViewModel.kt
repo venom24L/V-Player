@@ -40,6 +40,7 @@ import com.vplayer.core.player.engine.ActiveTrackPlaybackSnapshot
 import com.vplayer.core.player.engine.AppLanguage
 import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppPreferencesStore
+import com.vplayer.core.player.engine.AppThemeStyle
 import com.vplayer.core.player.engine.PlayerController
 import com.vplayer.core.player.model.PlayerUiState
 import com.vplayer.core.player.widget.PlaybackWidgetUpdater
@@ -1614,15 +1615,36 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun setVelvetMiniPlayerHeartEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferencesStore.setVelvetMiniPlayerHeartEnabled(enabled)
+        }
+    }
+
+    private fun activeBackgroundTemplateKey(): String =
+        if (AppThemeStyle.fromStorageKey(appPreferences.value.theme.themeStyleKey) == AppThemeStyle.VELVET_DUSK) {
+            "velvet"
+        } else {
+            "nothing"
+        }
+
     suspend fun importThemeBackgroundImage(uri: Uri): Boolean {
-        val copiedPath = BackgroundImageStorage.copyAndDownscale(context, uri) ?: return false
+        val templateKey = activeBackgroundTemplateKey()
+        val copiedPath = BackgroundImageStorage.copyAndDownscale(
+            context = context,
+            sourceUri = uri,
+            templateKey = templateKey,
+        ) ?: return false
         appPreferencesStore.setThemeBackgroundImage(copiedPath)
         return true
     }
 
     fun clearThemeBackgroundImage() {
         viewModelScope.launch {
-            BackgroundImageStorage.deleteStoredBackground(context)
+            BackgroundImageStorage.deleteStoredBackground(
+                context = context,
+                templateKey = activeBackgroundTemplateKey(),
+            )
             appPreferencesStore.setThemeBackgroundImage(null)
         }
     }
@@ -1635,7 +1657,10 @@ class LibraryViewModel @Inject constructor(
 
     fun resetThemeToDefault() {
         viewModelScope.launch {
-            BackgroundImageStorage.deleteStoredBackground(context)
+            BackgroundImageStorage.deleteStoredBackground(
+                context = context,
+                templateKey = activeBackgroundTemplateKey(),
+            )
             appPreferencesStore.resetThemeToDefault()
         }
     }

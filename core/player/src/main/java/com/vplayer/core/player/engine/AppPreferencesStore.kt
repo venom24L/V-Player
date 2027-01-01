@@ -76,6 +76,7 @@ data class AppThemePreferences(
     val fontScale: Float = 1.0f,
     val backgroundImagePath: String? = null,
     val backgroundDimPercent: Int = DEFAULT_DIM_PERCENT,
+    val showMiniPlayerHeart: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_THEME_STYLE_KEY = "nothing_dot"
@@ -204,21 +205,42 @@ class AppPreferencesStore @Inject constructor(
                 seekIntervalSeconds = AppPreferences.clampSeekIntervalSeconds(
                     prefs[KEY_SEEK_INTERVAL_SECONDS] ?: AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
                 ),
-                theme = AppThemePreferences(
-                    themeStyleKey = prefs[KEY_THEME_STYLE]
-                        ?: AppThemePreferences.DEFAULT_THEME_STYLE_KEY,
-                    presetId = prefs[KEY_THEME_PRESET_ID] ?: AppThemePreferences.DEFAULT_PRESET_ID,
-                    customAccentArgb = prefs[KEY_THEME_ACCENT_ARGB],
-                    customBackgroundArgb = prefs[KEY_THEME_BG_ARGB],
-                    customCardArgb = prefs[KEY_THEME_CARD_ARGB],
-                    cornerStyleKey = prefs[KEY_THEME_CORNER_STYLE]
-                        ?: AppThemePreferences.DEFAULT_CORNER_STYLE_KEY,
-                    fontScale = (prefs[KEY_THEME_FONT_SCALE] ?: 1.0f)
-                        .coerceIn(AppThemePreferences.MIN_FONT_SCALE, AppThemePreferences.MAX_FONT_SCALE),
-                    backgroundImagePath = prefs[KEY_THEME_BG_IMAGE_PATH],
-                    backgroundDimPercent = (prefs[KEY_THEME_BG_DIM_PERCENT]
-                        ?: AppThemePreferences.DEFAULT_DIM_PERCENT).coerceIn(0, 100),
-                ),
+                theme = run {
+                    val activeStyle = AppThemeStyle.fromStorageKey(prefs[KEY_THEME_STYLE])
+                    if (activeStyle == AppThemeStyle.VELVET_DUSK) {
+                        AppThemePreferences(
+                            themeStyleKey = AppThemeStyle.VELVET_DUSK.storageKey,
+                            presetId = AppThemeStyle.VELVET_DUSK.storageKey,
+                            customAccentArgb = prefs[KEY_VELVET_ACCENT_ARGB],
+                            customBackgroundArgb = prefs[KEY_VELVET_BG_ARGB],
+                            customCardArgb = prefs[KEY_VELVET_CARD_ARGB],
+                            cornerStyleKey = prefs[KEY_VELVET_CORNER_STYLE]
+                                ?: AppThemePreferences.DEFAULT_CORNER_STYLE_KEY,
+                            fontScale = (prefs[KEY_VELVET_FONT_SCALE] ?: 1.0f)
+                                .coerceIn(AppThemePreferences.MIN_FONT_SCALE, AppThemePreferences.MAX_FONT_SCALE),
+                            backgroundImagePath = prefs[KEY_VELVET_BG_IMAGE_PATH],
+                            backgroundDimPercent = (prefs[KEY_VELVET_BG_DIM_PERCENT]
+                                ?: AppThemePreferences.DEFAULT_DIM_PERCENT).coerceIn(0, 100),
+                            showMiniPlayerHeart = prefs[KEY_VELVET_MINI_PLAYER_HEART] ?: true,
+                        )
+                    } else {
+                        AppThemePreferences(
+                            themeStyleKey = AppThemeStyle.NOTHING_DOT.storageKey,
+                            presetId = prefs[KEY_THEME_PRESET_ID] ?: AppThemePreferences.DEFAULT_PRESET_ID,
+                            customAccentArgb = prefs[KEY_THEME_ACCENT_ARGB],
+                            customBackgroundArgb = prefs[KEY_THEME_BG_ARGB],
+                            customCardArgb = prefs[KEY_THEME_CARD_ARGB],
+                            cornerStyleKey = prefs[KEY_THEME_CORNER_STYLE]
+                                ?: AppThemePreferences.DEFAULT_CORNER_STYLE_KEY,
+                            fontScale = (prefs[KEY_THEME_FONT_SCALE] ?: 1.0f)
+                                .coerceIn(AppThemePreferences.MIN_FONT_SCALE, AppThemePreferences.MAX_FONT_SCALE),
+                            backgroundImagePath = prefs[KEY_THEME_BG_IMAGE_PATH],
+                            backgroundDimPercent = (prefs[KEY_THEME_BG_DIM_PERCENT]
+                                ?: AppThemePreferences.DEFAULT_DIM_PERCENT).coerceIn(0, 100),
+                            showMiniPlayerHeart = true,
+                        )
+                    }
+                },
                 onboardingPermissionsCompleted = prefs[KEY_ONBOARDING_PERMISSIONS_COMPLETED] ?: false,
                 sortByKey = prefs[KEY_SORT_BY] ?: AppPreferences.DEFAULT_SORT_BY_KEY,
                 sortDirectionKey = prefs[KEY_SORT_DIRECTION] ?: AppPreferences.DEFAULT_SORT_DIRECTION_KEY,
@@ -353,9 +375,6 @@ class AppPreferencesStore @Inject constructor(
         val resolvedKey = AppThemeStyle.fromStorageKey(styleKey).storageKey
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_THEME_STYLE] = resolvedKey
-            prefs.remove(KEY_THEME_ACCENT_ARGB)
-            prefs.remove(KEY_THEME_BG_ARGB)
-            prefs.remove(KEY_THEME_CARD_ARGB)
         }
     }
 
@@ -371,50 +390,65 @@ class AppPreferencesStore @Inject constructor(
 
     suspend fun setCustomAccentColor(argb: Long?): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
-            if (argb == null) prefs.remove(KEY_THEME_ACCENT_ARGB) else prefs[KEY_THEME_ACCENT_ARGB] = argb
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_ACCENT_ARGB else KEY_THEME_ACCENT_ARGB
+            if (argb == null) prefs.remove(key) else prefs[key] = argb
         }
     }
 
     suspend fun setCustomBackgroundColor(argb: Long?): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
-            if (argb == null) prefs.remove(KEY_THEME_BG_ARGB) else prefs[KEY_THEME_BG_ARGB] = argb
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_BG_ARGB else KEY_THEME_BG_ARGB
+            if (argb == null) prefs.remove(key) else prefs[key] = argb
         }
     }
 
     suspend fun setCustomCardColor(argb: Long?): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
-            if (argb == null) prefs.remove(KEY_THEME_CARD_ARGB) else prefs[KEY_THEME_CARD_ARGB] = argb
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_CARD_ARGB else KEY_THEME_CARD_ARGB
+            if (argb == null) prefs.remove(key) else prefs[key] = argb
         }
     }
 
     suspend fun setThemeCornerStyle(styleKey: String): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_THEME_CORNER_STYLE] = styleKey
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_CORNER_STYLE else KEY_THEME_CORNER_STYLE
+            prefs[key] = styleKey
         }
     }
 
     suspend fun setThemeFontScale(scale: Float): Unit = withContext(ioDispatcher) {
+        val clamped = scale.coerceIn(
+            AppThemePreferences.MIN_FONT_SCALE,
+            AppThemePreferences.MAX_FONT_SCALE,
+        )
         context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_THEME_FONT_SCALE] = scale.coerceIn(
-                AppThemePreferences.MIN_FONT_SCALE,
-                AppThemePreferences.MAX_FONT_SCALE,
-            )
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_FONT_SCALE else KEY_THEME_FONT_SCALE
+            prefs[key] = clamped
         }
     }
 
     suspend fun setThemeBackgroundImage(path: String?): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_BG_IMAGE_PATH else KEY_THEME_BG_IMAGE_PATH
             if (path.isNullOrBlank()) {
-                prefs.remove(KEY_THEME_BG_IMAGE_PATH)
+                prefs.remove(key)
             } else {
-                prefs[KEY_THEME_BG_IMAGE_PATH] = path
+                prefs[key] = path
             }
         }
     }
 
     suspend fun setThemeBackgroundDimPercent(percent: Int): Unit = withContext(ioDispatcher) {
+        val clamped = percent.coerceIn(0, 100)
         context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_THEME_BG_DIM_PERCENT] = percent.coerceIn(0, 100)
+            val key = if (isVelvetSelected(prefs)) KEY_VELVET_BG_DIM_PERCENT else KEY_THEME_BG_DIM_PERCENT
+            prefs[key] = clamped
+        }
+    }
+
+    suspend fun setVelvetMiniPlayerHeartEnabled(enabled: Boolean): Unit = withContext(ioDispatcher) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_VELVET_MINI_PLAYER_HEART] = enabled
         }
     }
 
@@ -443,17 +477,31 @@ class AppPreferencesStore @Inject constructor(
 
     suspend fun resetThemeToDefault(): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_THEME_STYLE] = AppThemePreferences.DEFAULT_THEME_STYLE_KEY
-            prefs[KEY_THEME_PRESET_ID] = AppThemePreferences.DEFAULT_PRESET_ID
-            prefs.remove(KEY_THEME_ACCENT_ARGB)
-            prefs.remove(KEY_THEME_BG_ARGB)
-            prefs.remove(KEY_THEME_CARD_ARGB)
-            prefs[KEY_THEME_CORNER_STYLE] = AppThemePreferences.DEFAULT_CORNER_STYLE_KEY
-            prefs[KEY_THEME_FONT_SCALE] = 1.0f
-            prefs.remove(KEY_THEME_BG_IMAGE_PATH)
-            prefs[KEY_THEME_BG_DIM_PERCENT] = AppThemePreferences.DEFAULT_DIM_PERCENT
+            if (isVelvetSelected(prefs)) {
+                prefs.remove(KEY_VELVET_ACCENT_ARGB)
+                prefs.remove(KEY_VELVET_BG_ARGB)
+                prefs.remove(KEY_VELVET_CARD_ARGB)
+                prefs[KEY_VELVET_CORNER_STYLE] = AppThemePreferences.DEFAULT_CORNER_STYLE_KEY
+                prefs[KEY_VELVET_FONT_SCALE] = 1.0f
+                prefs.remove(KEY_VELVET_BG_IMAGE_PATH)
+                prefs[KEY_VELVET_BG_DIM_PERCENT] = AppThemePreferences.DEFAULT_DIM_PERCENT
+                prefs[KEY_VELVET_MINI_PLAYER_HEART] = true
+            } else {
+                prefs[KEY_THEME_STYLE] = AppThemePreferences.DEFAULT_THEME_STYLE_KEY
+                prefs[KEY_THEME_PRESET_ID] = AppThemePreferences.DEFAULT_PRESET_ID
+                prefs.remove(KEY_THEME_ACCENT_ARGB)
+                prefs.remove(KEY_THEME_BG_ARGB)
+                prefs.remove(KEY_THEME_CARD_ARGB)
+                prefs[KEY_THEME_CORNER_STYLE] = AppThemePreferences.DEFAULT_CORNER_STYLE_KEY
+                prefs[KEY_THEME_FONT_SCALE] = 1.0f
+                prefs.remove(KEY_THEME_BG_IMAGE_PATH)
+                prefs[KEY_THEME_BG_DIM_PERCENT] = AppThemePreferences.DEFAULT_DIM_PERCENT
+            }
         }
     }
+
+    private fun isVelvetSelected(prefs: Preferences): Boolean =
+        AppThemeStyle.fromStorageKey(prefs[KEY_THEME_STYLE]) == AppThemeStyle.VELVET_DUSK
 
     suspend fun addPlayTime(
         musicDeltaMs: Long,
@@ -528,6 +576,14 @@ class AppPreferencesStore @Inject constructor(
         val KEY_THEME_FONT_SCALE = floatPreferencesKey("theme_font_scale")
         val KEY_THEME_BG_IMAGE_PATH = stringPreferencesKey("theme_bg_image_path")
         val KEY_THEME_BG_DIM_PERCENT = intPreferencesKey("theme_bg_dim_percent")
+        val KEY_VELVET_ACCENT_ARGB = longPreferencesKey("velvet_theme_accent_argb")
+        val KEY_VELVET_BG_ARGB = longPreferencesKey("velvet_theme_bg_argb")
+        val KEY_VELVET_CARD_ARGB = longPreferencesKey("velvet_theme_card_argb")
+        val KEY_VELVET_CORNER_STYLE = stringPreferencesKey("velvet_theme_corner_style")
+        val KEY_VELVET_FONT_SCALE = floatPreferencesKey("velvet_theme_font_scale")
+        val KEY_VELVET_BG_IMAGE_PATH = stringPreferencesKey("velvet_theme_bg_image_path")
+        val KEY_VELVET_BG_DIM_PERCENT = intPreferencesKey("velvet_theme_bg_dim_percent")
+        val KEY_VELVET_MINI_PLAYER_HEART = booleanPreferencesKey("velvet_mini_player_heart_enabled")
         val KEY_ONBOARDING_PERMISSIONS_COMPLETED = booleanPreferencesKey("onboarding_permissions_completed")
         val KEY_SORT_BY = stringPreferencesKey("library_sort_by")
         val KEY_SORT_DIRECTION = stringPreferencesKey("library_sort_direction")

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -60,6 +61,7 @@ import com.vplayer.core.data.video.formatVideoFileSize
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -125,14 +127,20 @@ internal fun VideoPlayerPlaylistSheet(
                     )
                 }
             } else {
-                LazyColumn(
+                val listState = rememberLazyListState()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .testTag("video_player_sheet_list"),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .heightIn(max = 420.dp),
                 ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("video_player_sheet_list"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                     items(videos, key = { it.stableKey }) { video ->
                         val isCurrent = video.stableKey == currentVideoKey
                         NothingSurfaceCard(
@@ -233,6 +241,12 @@ internal fun VideoPlayerPlaylistSheet(
                             }
                         }
                     }
+                }
+                    VPlayerFastScroller(
+                        listState = listState,
+                        itemCount = videos.size,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
                 }
             }
         }

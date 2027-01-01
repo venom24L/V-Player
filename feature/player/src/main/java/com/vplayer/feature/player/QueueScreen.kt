@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -820,6 +821,12 @@ fun QueueScreen(
                             }
                         }
                     }
+                    VPlayerFastScroller(
+                        listState = listState,
+                        itemCount = displayEntries.size,
+                        enabled = !isDraggingActive,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
                 }
             }
 

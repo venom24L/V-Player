@@ -84,4 +84,64 @@ class AppPreferencesPersistenceTest {
             writer.setCustomHomeTitle(null)
         }
     }
+
+    @Test
+    fun `switching between VelvetDusk and NothingDot preserves each templates independent edits and heart setting`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = AppPreferencesStore(context, Dispatchers.IO)
+        try {
+            // 1. Customize VelvetDusk
+            store.setThemeStyle(com.vplayer.core.designsystem.theme.VPlayerThemeStyle.VELVET_DUSK.key)
+            store.setCustomAccentColor(0xFF42A5F5L)
+            store.setCustomBackgroundColor(0xFF101820L)
+            store.setCustomCardColor(0xFF1B2836L)
+            store.setThemeCornerStyle(com.vplayer.core.designsystem.theme.VPlayerCornerStyle.ROUNDED.key)
+            store.setThemeFontScale(1.15f)
+            store.setVelvetMiniPlayerHeartEnabled(false)
+
+            val velvetAfterEdit = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first().theme
+            assertEquals(0xFF42A5F5L, velvetAfterEdit.customAccentArgb)
+            assertEquals(0xFF101820L, velvetAfterEdit.customBackgroundArgb)
+            assertEquals(0xFF1B2836L, velvetAfterEdit.customCardArgb)
+            assertEquals(com.vplayer.core.designsystem.theme.VPlayerCornerStyle.ROUNDED.key, velvetAfterEdit.cornerStyleKey)
+            assertEquals(1.15f, velvetAfterEdit.fontScale, 0.001f)
+            assertEquals(false, velvetAfterEdit.showMiniPlayerHeart)
+
+            // 2. Switch to NothingDot and make distinct edits
+            store.setThemeStyle(com.vplayer.core.designsystem.theme.VPlayerThemeStyle.NOTHING_DOT.key)
+            store.setCustomAccentColor(0xFFFFCA28L)
+            store.setCustomBackgroundColor(0xFF0A1220L)
+            store.setThemeCornerStyle(com.vplayer.core.designsystem.theme.VPlayerCornerStyle.SHARP.key)
+            store.setThemeFontScale(0.95f)
+
+            val nothingAfterEdit = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first().theme
+            assertEquals(0xFFFFCA28L, nothingAfterEdit.customAccentArgb)
+            assertEquals(0xFF0A1220L, nothingAfterEdit.customBackgroundArgb)
+            assertEquals(com.vplayer.core.designsystem.theme.VPlayerCornerStyle.SHARP.key, nothingAfterEdit.cornerStyleKey)
+            assertEquals(0.95f, nothingAfterEdit.fontScale, 0.001f)
+
+            // 3. Switch back to VelvetDusk -> original Velvet edits must remain intact!
+            store.setThemeStyle(com.vplayer.core.designsystem.theme.VPlayerThemeStyle.VELVET_DUSK.key)
+            val velvetRestored = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first().theme
+            assertEquals(0xFF42A5F5L, velvetRestored.customAccentArgb)
+            assertEquals(0xFF101820L, velvetRestored.customBackgroundArgb)
+            assertEquals(0xFF1B2836L, velvetRestored.customCardArgb)
+            assertEquals(com.vplayer.core.designsystem.theme.VPlayerCornerStyle.ROUNDED.key, velvetRestored.cornerStyleKey)
+            assertEquals(1.15f, velvetRestored.fontScale, 0.001f)
+            assertEquals(false, velvetRestored.showMiniPlayerHeart)
+
+            // 4. Switch back to NothingDot -> original Nothing edits must remain intact!
+            store.setThemeStyle(com.vplayer.core.designsystem.theme.VPlayerThemeStyle.NOTHING_DOT.key)
+            val nothingRestored = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first().theme
+            assertEquals(0xFFFFCA28L, nothingRestored.customAccentArgb)
+            assertEquals(0xFF0A1220L, nothingRestored.customBackgroundArgb)
+            assertEquals(com.vplayer.core.designsystem.theme.VPlayerCornerStyle.SHARP.key, nothingRestored.cornerStyleKey)
+            assertEquals(0.95f, nothingRestored.fontScale, 0.001f)
+        } finally {
+            store.setThemeStyle(com.vplayer.core.designsystem.theme.VPlayerThemeStyle.VELVET_DUSK.key)
+            store.resetThemeToDefault()
+            store.setThemeStyle(com.vplayer.core.designsystem.theme.VPlayerThemeStyle.NOTHING_DOT.key)
+            store.resetThemeToDefault()
+        }
+    }
 }

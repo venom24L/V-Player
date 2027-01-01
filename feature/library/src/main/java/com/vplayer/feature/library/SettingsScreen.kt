@@ -123,7 +123,9 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.VPlayerVerticalScrollbar
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
@@ -665,14 +667,15 @@ private fun SettingsHubContent(
         formatPlayTimeMs(appPreferences.musicPlayTimeMs + appPreferences.videoPlayTimeMs)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-            .testTag("settings_list"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .testTag("settings_list"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         // Row 1: Theme & Language
         Row(
             modifier = Modifier
@@ -779,6 +782,11 @@ private fun SettingsHubContent(
             onClick = onOpenErrorLog,
             testTag = "settings_error_log_row",
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+        VPlayerVerticalScrollbar(
+            scrollState = scrollState,
+            modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
 }
@@ -998,14 +1006,15 @@ private fun SettingsLanguagePage(
     listState: LazyListState = rememberLazyListState(),
     onSelectLanguage: (AppLanguage) -> Unit,
 ) {
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_subpage_language"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_subpage_language"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
         item {
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_language_label),
@@ -1039,6 +1048,11 @@ private fun SettingsLanguagePage(
             }
         }
     }
+        VPlayerFastScroller(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
 }
 
 @Composable
@@ -1065,14 +1079,15 @@ private fun SettingsFilesPage(
     val allRuntimePermissionsGranted = hasAudioPermission && hasVideoPermission && hasNotificationPermission
     val allPermissionsGranted = allRuntimePermissionsGranted && isIgnoringBatteryOptimizations
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_subpage_files"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_subpage_files"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
         item(key = "recovery_tool") {
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_recovery_title),
@@ -1378,6 +1393,11 @@ private fun SettingsFilesPage(
             }
         }
     }
+        VPlayerFastScroller(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
 }
 
 @Composable
@@ -1390,14 +1410,15 @@ private fun SettingsRecoveryPage(
 ) {
     val context = LocalContext.current
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_subpage_recovery"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_subpage_recovery"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
         item(key = "recovery_controls") {
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_recovery_title),
@@ -1613,6 +1634,11 @@ private fun SettingsRecoveryPage(
             }
         }
     }
+        VPlayerFastScroller(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
 }
 
 @Composable
@@ -1700,14 +1726,15 @@ private fun SettingsPlaybackPage(
     onRequestBatteryOptimization: () -> Unit,
     onOpenBatterySettings: () -> Unit,
 ) {
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_subpage_playback"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_subpage_playback"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
         item(key = "seek_interval") {
             SettingsGroupCard(
                 title = stringResource(DsR.string.settings_seek_interval_label),
@@ -2039,6 +2066,11 @@ private fun SettingsPlaybackPage(
             }
         }
     }
+        VPlayerFastScroller(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
 }
 
 @Composable
@@ -2260,22 +2292,28 @@ private fun SettingsErrorLogPage(
                     )
                 }
             } else {
-                SelectionContainer {
-                    Text(
-                        text = logText,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = VPlayerThemeExtras.fonts.mono,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            textDirection = TextDirection.Ltr,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(verticalScrollState)
-                            .horizontalScroll(horizontalScrollState)
-                            .padding(12.dp)
-                            .testTag("error_log_content"),
+                Box(modifier = Modifier.fillMaxSize()) {
+                    SelectionContainer {
+                        Text(
+                            text = logText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = VPlayerThemeExtras.fonts.mono,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                textDirection = TextDirection.Ltr,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(verticalScrollState)
+                                .horizontalScroll(horizontalScrollState)
+                                .padding(12.dp)
+                                .testTag("error_log_content"),
+                        )
+                    }
+                    VPlayerVerticalScrollbar(
+                        scrollState = verticalScrollState,
+                        modifier = Modifier.align(Alignment.CenterEnd),
                     )
                 }
             }

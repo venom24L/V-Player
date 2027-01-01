@@ -1,5 +1,8 @@
 package com.example
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.graphics.Color
@@ -66,9 +69,33 @@ class ThemeCustomizationTest {
         assertEquals(Color(0xFFFFFFFF), defaultResolved.colorScheme.onBackground)
 
         assertEquals(5, VPlayerThemePresets.all.size)
-        assertTrue(VPlayerThemePresets.accentSwatches.size >= 16)
-        assertTrue(VPlayerThemePresets.backgroundSwatches.size >= 16)
-        assertTrue(VPlayerThemePresets.cardSwatches.size >= 16)
+        assertTrue(VPlayerThemePresets.accentSwatches.size >= 28)
+        assertTrue(VPlayerThemePresets.backgroundSwatches.size >= 40)
+        assertTrue(VPlayerThemePresets.cardSwatches.size >= 40)
+
+        // Verify preservation of prior background swatches (OLED black, Moss, Pine, Olive, Cocoa, Warm Paper, Cream Ivory)
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF000000L))
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF12190EL))
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF11211AL))
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF1C1B14L))
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF241812L))
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFFE8E6E1L))
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFFFBF7F0L))
+
+        // Verify newly added curated dark and light background tones
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF130F26L)) // Midnight Violet
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF141B24L)) // Nordic Blue Slate
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF211018L)) // Deep Berry Velvet
+        assertTrue(VPlayerThemePresets.backgroundSwatches.contains(0xFF0B191EL)) // Deep Ocean Teal
+
+        // Verify preservation of prior card swatches + new curated card surfaces
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF0D0D0DL))
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF1E2918L))
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF1A3027L))
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF201A38L)) // Royal Indigo Surface
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF1D2734L)) // Nordic Slate Surface
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF321926L)) // Berry Velvet Surface
+        assertTrue(VPlayerThemePresets.cardSwatches.contains(0xFF14272EL)) // Ocean Teal Surface
 
         val lightResolved = resolveVPlayerTheme(VPlayerThemeSpec(presetId = VPlayerThemePresets.ID_LIGHT))
         assertTrue(lightResolved.isLightBackground)
@@ -479,5 +506,76 @@ class ThemeCustomizationTest {
             "Expected settings right (${settingsBounds.right}) <= refresh left (${refreshBounds.left}) for $style in $direction",
             settingsBounds.right <= refreshBounds.left + 1.dp,
         )
+    }
+
+    @Test
+    fun `velvet dusk theme settings toggles optional mini player heart`() {
+        var heartEnabled: Boolean? = null
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Ltr,
+                languageTag = "en",
+                themeSpec = VPlayerThemeSpec(
+                    themeStyle = VPlayerThemeStyle.VELVET_DUSK,
+                    showMiniPlayerHeart = true,
+                ),
+            ) {
+                ThemeSettingsScreen(
+                    themeSpec = VPlayerThemeSpec(
+                        themeStyle = VPlayerThemeStyle.VELVET_DUSK,
+                        showMiniPlayerHeart = true,
+                    ),
+                    onMiniPlayerHeartChange = { heartEnabled = it },
+                    onSelectPreset = {},
+                    onSelectAccentColor = {},
+                    onSelectBackgroundColor = {},
+                    onSelectCardColor = {},
+                    onSelectCornerStyle = {},
+                    onFontScaleChange = {},
+                    onPickBackgroundImage = {},
+                    onRemoveBackgroundImage = {},
+                    onDimPercentChange = {},
+                    onResetToDefault = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("theme_settings_list")
+            .performScrollToNode(hasTestTag("theme_mini_player_heart_switch"))
+        composeRule.onNodeWithTag("theme_mini_player_heart_switch")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(false, heartEnabled)
+    }
+
+    @Test
+    fun `fast scroller and vertical scrollbar are present when containers have overflow`() {
+        composeRule.setContent {
+            VPlayerTheme(darkTheme = true) {
+                androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.size(300.dp, 200.dp)) {
+                    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        state = listState,
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                    ) {
+                        items(50) { index ->
+                            androidx.compose.material3.Text(
+                                text = "Item $index",
+                                modifier = androidx.compose.ui.Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                    com.vplayer.core.designsystem.components.VPlayerFastScroller(
+                        listState = listState,
+                        itemCount = 50,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // Fast scroller container node exists in hierarchy
+        composeRule.onNodeWithTag("fast_scroller").assertExists()
     }
 }

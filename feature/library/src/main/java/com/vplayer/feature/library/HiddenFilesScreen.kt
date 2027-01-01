@@ -64,6 +64,7 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.VPlayerFastScroller
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
@@ -342,15 +343,19 @@ fun HiddenFilesScreen(
                     )
                 } else {
                     val selectionMode = selectedIds.isNotEmpty()
-                    LazyColumn(
-                        state = listState,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
-                            )
-                            .testTag("hidden_files_list"),
+                            ),
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("hidden_files_list"),
                         contentPadding = PaddingValues(
                             start = 16.dp,
                             end = 16.dp,
@@ -418,6 +423,11 @@ fun HiddenFilesScreen(
                                 )
                             }
                         }
+                    }
+                        VPlayerFastScroller(
+                            listState = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
                     }
                 }
             }

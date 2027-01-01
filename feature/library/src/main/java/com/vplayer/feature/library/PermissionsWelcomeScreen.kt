@@ -53,6 +53,7 @@ import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.VPlayerVerticalScrollbar
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 
 /**
@@ -121,14 +122,19 @@ fun PermissionsWelcomeScreen(
                 .padding(horizontal = VPlayerThemeExtras.spacing.screenHorizontal, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(VPlayerThemeExtras.spacing.sectionSpacing),
         ) {
-            Column(
+            val welcomeScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .fillMaxWidth(),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(welcomeScrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                 Spacer(modifier = Modifier.height(8.dp))
 
                 val heroAccent = MaterialTheme.colorScheme.primary
@@ -218,6 +224,11 @@ fun PermissionsWelcomeScreen(
                         color = VPlayerThemeExtras.colors.onBackgroundVariant,
                     )
                 }
+            }
+                VPlayerVerticalScrollbar(
+                    scrollState = welcomeScrollState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
 
             Column(

@@ -189,7 +189,7 @@ object VPlayerThemePresets {
     fun byId(id: String?): VPlayerThemePreset =
         all.firstOrNull { it.id == id } ?: NothingBlack
 
-    // 16 accent colors (4x4 grid)
+    // 28 accent colors (7x4 grid)
     val accentSwatches: List<Long> = listOf(
         0xFFD71921L, // Nothing Red
         0xFFFF3B47L, // Crimson
@@ -207,46 +207,126 @@ object VPlayerThemePresets {
         0xFFD48A9EL, // Dusty Rose
         0xFFC29B61L, // Sand Gold
         0xFFFFFFFFL, // Pure White
+        0xFFFF6B6BL, // Soft Coral
+        0xFFFF9F68L, // Warm Peach
+        0xFFFFD166L, // Buttercream Gold
+        0xFF7AE582L, // Soft Sage
+        0xFF2EC4B6L, // Aqua Teal
+        0xFF64B5F6L, // Sky Blue
+        0xFF818CF8L, // Periwinkle
+        0xFFC084FCL, // Lavender
+        0xFFE879F9L, // Soft Orchid
+        0xFFF48FB1L, // Blush Pink
+        0xFF9C5A75L, // Deep Berry
+        0xFFEAD7D1L, // Warm Champagne
     )
 
-    // 16 background colors (4x4 grid)
+    // 40 background colors (10x4 grid: 9 dark tonal rows + 1 light row, keeping all prior colors + new curated tones)
     val backgroundSwatches: List<Long> = listOf(
+        // Row 0: Pure Blacks & Neutral Charcoals
         0xFF000000L, // Pure OLED Black
         0xFF0A0A0CL, // Deep Obsidian
         0xFF121215L, // Carbon
         0xFF18191CL, // Charcoal Gray
+        // Row 1: Midnight Blues & Deep Slates
         0xFF0A1220L, // Midnight Navy
         0xFF0C1821L, // Abyss Slate
-        0xFF071A19L, // Deep Teal
-        0xFF081A16L, // Deep Forest
-        0xFF12190EL, // Dark Moss
+        0xFF101926L, // Twilight Indigo
+        0xFF12182BL, // Deep Sapphire
+        // Row 2: Velvet Plum, Rose & Mauve
+        0xFF1A1216L, // Velvet Dusk
+        0xFF21141EL, // Deep Mauve
+        0xFF241319L, // Rosewood Dark
+        0xFF2B2226L, // Smoky Mauve
+        // Row 3: Burgundy, Wine, Plum & Amethyst
         0xFF170708L, // Dark Burgundy
         0xFF1D0D12L, // Wine Shadow
         0xFF191221L, // Night Plum
+        0xFF1D1528L, // Dark Amethyst
+        // Row 4: Deep Teal, Peacock & Emerald Nights
+        0xFF071A19L, // Deep Teal
+        0xFF0E1D21L, // Deep Peacock
+        0xFF081A16L, // Deep Forest
+        0xFF0D1E19L, // Midnight Emerald
+        // Row 5: Warm Espresso, Mocha, Garnet & Dusk Lavender
         0xFF1A1612L, // Espresso
-        0xFFE8E6E1L, // Warm Paper
-        0xFFF4F4F4L, // Soft Light
+        0xFF1E1715L, // Dark Mocha
+        0xFF241818L, // Warm Garnet
+        0xFF1F1924L, // Dusk Lavender
+        // Row 6: Clean Light & Pastel Backgrounds
         0xFFFFFFFFL, // Pure White
+        0xFFF4F4F4L, // Soft Light
+        0xFFEBE8E2L, // Warm Paper
+        0xFFFAF0F4L, // Soft Blush Light
+        // Row 7: Earthy Moss, Pine, Olive & Cocoa
+        0xFF12190EL, // Dark Moss
+        0xFF11211AL, // Velvet Pine
+        0xFF1C1B14L, // Dark Olive
+        0xFF241812L, // Roasted Cocoa
+        // Row 8: Curated Midnight Violet, Nordic Slate, Berry Velvet & Ocean Teal
+        0xFF130F26L, // Midnight Violet
+        0xFF141B24L, // Nordic Blue Slate
+        0xFF211018L, // Deep Berry Velvet
+        0xFF0B191EL, // Deep Ocean Teal
+        // Row 9: Warm Ivory & Soft Mist Light Backgrounds
+        0xFFE8E6E1L, // Warm Paper Classic
+        0xFFFBF7F0L, // Cream Ivory
+        0xFFF2EDF7L, // Soft Lavender Mist
+        0xFFEEF3F8L, // Cool Mist Blue
     )
 
-    // 16 card/surface colors (4x4 grid)
+    // 40 card/surface colors (10x4 grid: 9 elevated dark tonal rows + 1 light row, keeping all prior colors + new curated tones)
     val cardSwatches: List<Long> = listOf(
+        // Row 0: Neutral Dark Surfaces
         0xFF0D0D0DL, // OLED Card
         0xFF16161AL, // Graphite Card
         0xFF1E1F24L, // Slate Card
         0xFF282930L, // Raised Gray
+        // Row 1: Navy, Steel & Indigo Surfaces
         0xFF131F36L, // Navy Surface
         0xFF162836L, // Steel Blue Surface
-        0xFF0E2B29L, // Teal Surface
-        0xFF112923L, // Forest Surface
-        0xFF1E2918L, // Moss Surface
+        0xFF1A283DL, // Twilight Surface
+        0xFF1F273FL, // Sapphire Surface
+        // Row 2: Velvet Plum, Mauve & Rosewood Surfaces
+        0xFF261A20L, // Velvet Dusk Surface
+        0xFF33212BL, // Plum Dusk Surface
+        0xFF381E27L, // Rosewood Surface
+        0xFF3C3035L, // Smoky Mauve Surface
+        // Row 3: Crimson, Wine, Plum & Amethyst Surfaces
         0xFF260E10L, // Crimson Surface
         0xFF311620L, // Wine Surface
         0xFF261C33L, // Plum Surface
+        0xFF2C213BL, // Amethyst Surface
+        // Row 4: Deep Teal, Peacock & Emerald Surfaces
+        0xFF0E2B29L, // Teal Surface
+        0xFF172D33L, // Peacock Surface
+        0xFF112923L, // Forest Surface
+        0xFF173028L, // Emerald Surface
+        // Row 5: Warm Espresso, Mocha, Garnet & Dusk Surfaces
         0xFF2B241DL, // Espresso Surface
-        0xFFE2DED7L, // Warm Sand Card
-        0xFFF1F1F3L, // Soft Light Card
+        0xFF322520L, // Mocha Surface
+        0xFF332224L, // Garnet Surface
+        0xFF2B2433L, // Dusk Lavender Surface
+        // Row 6: Clean Light & Blush Cards
         0xFFFFFFFFL, // Pure White Card
+        0xFFF1F1F3L, // Soft Light Card
+        0xFFE4E0D9L, // Warm Sand Card
+        0xFFF5E3EBL, // Blush Cream Card
+        // Row 7: Earthy Moss, Pine, Olive & Cocoa Surfaces
+        0xFF1E2918L, // Moss Surface
+        0xFF1A3027L, // Pine Surface
+        0xFF29281DL, // Olive Surface
+        0xFF34241CL, // Cocoa Surface
+        // Row 8: Curated Royal Indigo, Nordic Slate, Berry Velvet & Ocean Teal Surfaces
+        0xFF201A38L, // Royal Indigo Surface
+        0xFF1D2734L, // Nordic Slate Surface
+        0xFF321926L, // Berry Velvet Surface
+        0xFF14272EL, // Ocean Teal Surface
+        // Row 9: Warm Ivory & Soft Mist Light Cards
+        0xFFE2DED7L, // Warm Sand Classic
+        0xFFF5EFE6L, // Warm Ivory Card
+        0xFFEAE3F2L, // Soft Lavender Card
+        0xFFE3ECF5L, // Cool Mist Card
     )
 }
 
@@ -264,6 +344,7 @@ data class VPlayerThemeSpec(
     val fontScale: Float = 1.0f,
     val backgroundImagePath: String? = null,
     val backgroundDimPercent: Int = DEFAULT_BACKGROUND_DIM_PERCENT,
+    val showMiniPlayerHeart: Boolean = true,
 ) {
     val safeFontScale: Float
         get() = fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
