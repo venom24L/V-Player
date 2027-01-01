@@ -118,6 +118,7 @@ import com.vplayer.core.data.video.VideoPlaybackStore
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.ConfirmDeleteDialog
 import com.vplayer.core.designsystem.components.DottedDivider
+import com.vplayer.core.designsystem.components.ThemeOrnamentGlyph
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
@@ -126,6 +127,7 @@ import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.AppLanguage
@@ -678,10 +680,16 @@ private fun SettingsHubContent(
                 .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val activeThemeStyle = com.vplayer.core.designsystem.theme.VPlayerThemeStyle.fromKey(appPreferences.theme.themeStyleKey)
+            val themeStyleBadge = if (activeThemeStyle == com.vplayer.core.designsystem.theme.VPlayerThemeStyle.VELVET_DUSK) {
+                "${stringResource(DsR.string.theme_style_badge_velvet)} · $directionBadge"
+            } else {
+                directionBadge
+            }
             SettingsHubGridCard(
                 painter = painterResource(VPlayerUiIcons.Theme),
                 label = stringResource(DsR.string.settings_nav_theme),
-                badgeText = directionBadge,
+                badgeText = themeStyleBadge,
                 onClick = onOpenTheme,
                 testTag = "settings_theme_row",
                 modifier = Modifier
@@ -781,7 +789,7 @@ private fun SettingsHubIconBadge(
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     Surface(
-        shape = RoundedCornerShape(13.dp),
+        shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.background,
         border = BorderStroke(
             width = 1.dp,
@@ -852,12 +860,19 @@ private fun SettingsHubGridCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (showAlertDot) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.error),
-                        )
+                        if (VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 10.dp, height = 6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.error),
+                            )
+                        } else {
+                            ThemeOrnamentGlyph(
+                                color = MaterialTheme.colorScheme.error,
+                                size = 8.dp,
+                            )
+                        }
                     }
                     if (!badgeText.isNullOrBlank()) {
                         SettingsHubBadgePill(
@@ -1616,7 +1631,7 @@ private fun PermissionStatusLine(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(8.dp),
+            shape = MaterialTheme.shapes.small,
             color = if (granted) {
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
             } else {
@@ -1768,7 +1783,7 @@ private fun SettingsPlaybackPage(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = if (isIgnoringBatteryOptimizations) {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                             } else {
@@ -1833,7 +1848,7 @@ private fun SettingsPlaybackPage(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = if (hasNotificationPermission) {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                             } else {
@@ -2088,7 +2103,7 @@ private fun SettingsErrorLogPage(
                         Text(
                             text = lastCrashText.lineSequence().firstOrNull().orEmpty(),
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = VPlayerThemeExtras.fonts.mono,
                                 textDirection = TextDirection.Ltr,
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2249,7 +2264,7 @@ private fun SettingsErrorLogPage(
                     Text(
                         text = logText,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = VPlayerThemeExtras.fonts.mono,
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
                             textDirection = TextDirection.Ltr,
@@ -2705,7 +2720,7 @@ fun SettingsGroupCard(
                 if (iconPainter != null || icon != null) {
                     val badgeAccent = MaterialTheme.colorScheme.primary
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = badgeAccent.copy(alpha = 0.12f),
                         border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.25f)),
                         modifier = Modifier.size(32.dp),
@@ -2795,12 +2810,19 @@ fun SettingsOptionRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isSelected) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                        )
+                        if (VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 10.dp, height = 6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        } else {
+                            ThemeOrnamentGlyph(
+                                color = MaterialTheme.colorScheme.primary,
+                                size = 8.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -2910,7 +2932,7 @@ private fun SettingsNavRow(
     ) {
         if (iconPainter != null || icon != null) {
             Surface(
-                shape = RoundedCornerShape(9.dp),
+                shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
                 modifier = Modifier.size(30.dp),

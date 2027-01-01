@@ -80,7 +80,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -96,12 +95,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vplayer.core.designsystem.components.CrossfadePlayPauseIcon
 import com.vplayer.core.designsystem.components.NothingIconButton
+import com.vplayer.core.designsystem.components.ThemeOrnamentGlyph
 import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
+import com.vplayer.core.designsystem.components.buildNormalizedHeartPath
+import com.vplayer.core.designsystem.components.drawThemeOrnament
 import com.vplayer.core.designsystem.components.formatDurationMs
+import com.vplayer.core.designsystem.components.rememberCalmHeartPulseScale
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.LocalDefaultArtwork
 import com.vplayer.core.designsystem.theme.VPlayerMotion
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import com.vplayer.core.designsystem.theme.pressScale
 import com.vplayer.core.player.model.PlayerUiState
 import kotlin.math.PI
@@ -123,27 +128,34 @@ fun DottedSearchBar(
 ) {
     val outlineColor = MaterialTheme.colorScheme.outline
     val surfaceColor = MaterialTheme.colorScheme.surface
-    val shape = CircleShape
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    val shape = if (isHearts) MaterialTheme.shapes.large else CircleShape
 
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(shape)
             .background(surfaceColor)
-            .drawWithCache {
-                val stroke = Stroke(
-                    width = 1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx()), 0f),
-                )
-                val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                onDrawBehind {
-                    drawRoundRect(
-                        color = outlineColor,
-                        cornerRadius = radius,
-                        style = stroke,
-                    )
-                }
-            }
+            .then(
+                if (isHearts) {
+                    Modifier.border(width = 1.dp, color = outlineColor, shape = shape)
+                } else {
+                    Modifier.drawWithCache {
+                        val stroke = Stroke(
+                            width = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx()), 0f),
+                        )
+                        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                        onDrawBehind {
+                            drawRoundRect(
+                                color = outlineColor,
+                                cornerRadius = radius,
+                                style = stroke,
+                            )
+                        }
+                    }
+                },
+            )
             .padding(start = 14.dp, end = 4.dp)
             .testTag(barTestTag),
         verticalAlignment = Alignment.CenterVertically,
@@ -379,35 +391,71 @@ fun RedWaveIndicator(
         }
     }
 
-    Canvas(modifier = modifier.size(width = 14.dp, height = 12.dp)) {
-        val barWidth = 2.dp.toPx()
-        val gap = (size.width - barWidth * 3f) / 2f
-        val currentPhase = phase.value
-        val twoPi = (2.0 * PI).toFloat()
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+    if (isVelvet) {
+        // Strict heart rule: no adjacent hearts — render 3 soft rounded rose equalizer bars instead.
+        Canvas(modifier = modifier.size(width = 16.dp, height = 14.dp)) {
+            val barWidth = 3.dp.toPx()
+            val gap = (size.width - barWidth * 3f) / 2f
+            val currentPhase = phase.value
+            val twoPi = (2.0 * PI).toFloat()
 
-        for (i in 0..2) {
-            val fraction = when {
-                shouldAnimate -> {
-                    val angle = currentPhase * twoPi + i * 1.45f
-                    0.35f + 0.65f * ((sin(angle) + 1f) * 0.5f)
+            for (i in 0..2) {
+                val fraction = when {
+                    shouldAnimate -> {
+                        val angle = currentPhase * twoPi + i * 1.45f
+                        0.32f + 0.68f * ((sin(angle) + 1f) * 0.5f)
+                    }
+
+                    isPlaying -> when (i) {
+                        0 -> 0.52f
+                        1 -> 1.0f
+                        else -> 0.70f
+                    }
+
+                    else -> 0.30f
                 }
-
-                isPlaying -> when (i) {
-                    0 -> 0.55f
-                    1 -> 1.0f
-                    else -> 0.72f
-                }
-
-                else -> 0.32f
+                val h = (size.height * fraction).coerceAtLeast(barWidth)
+                val x = i * (barWidth + gap)
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(x, (size.height - h) / 2f),
+                    size = androidx.compose.ui.geometry.Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                )
             }
-            val h = size.height * fraction
-            val x = i * (barWidth + gap)
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(x, (size.height - h) / 2f),
-                size = androidx.compose.ui.geometry.Size(barWidth, h),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-            )
+        }
+    } else {
+        Canvas(modifier = modifier.size(width = 14.dp, height = 12.dp)) {
+            val barWidth = 2.dp.toPx()
+            val gap = (size.width - barWidth * 3f) / 2f
+            val currentPhase = phase.value
+            val twoPi = (2.0 * PI).toFloat()
+
+            for (i in 0..2) {
+                val fraction = when {
+                    shouldAnimate -> {
+                        val angle = currentPhase * twoPi + i * 1.45f
+                        0.35f + 0.65f * ((sin(angle) + 1f) * 0.5f)
+                    }
+
+                    isPlaying -> when (i) {
+                        0 -> 0.55f
+                        1 -> 1.0f
+                        else -> 0.72f
+                    }
+
+                    else -> 0.32f
+                }
+                val h = size.height * fraction
+                val x = i * (barWidth + gap)
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(x, (size.height - h) / 2f),
+                    size = androidx.compose.ui.geometry.Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                )
+            }
         }
     }
 }
@@ -436,6 +484,26 @@ fun LibraryTrackItemRow(
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+    if (isVelvet) {
+        VelvetTrackCard(
+            track = track,
+            isActive = isActive,
+            isPlaying = isPlaying,
+            onClick = onClick,
+            onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onLongClick()
+            },
+            isSelected = isSelected,
+            selectionMode = selectionMode,
+            onRemoveAction = onRemoveAction,
+            removeContentDescription = removeContentDescription,
+            removeTestTag = removeTestTag,
+            modifier = modifier,
+        )
+        return
+    }
     val activeFrameColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isSelected) 0.9f else 0.55f)
     val activeFrameShape = MaterialTheme.shapes.medium
     val frameModifier = when {
@@ -510,7 +578,7 @@ fun LibraryTrackItemRow(
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = resolveTrackTitleFontFamily(
                             track.fontKey,
-                            MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily,
+                            MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerThemeExtras.fonts.body,
                         ),
                         textDirection = TextDirection.ContentOrRtl,
                     ),
@@ -569,6 +637,154 @@ fun LibraryTrackItemRow(
                     contentDescription = removeContentDescription,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Distinct VelvetDusk song card:
+ * Separate elevated rounded card (24.dp corners), generous 64.dp cover art, spacious padding,
+ * smooth pill equalizer when active, and a single subtle heart badge strictly for favorites.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VelvetTrackCard(
+    track: MediaTrack,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    isSelected: Boolean,
+    selectionMode: Boolean,
+    onRemoveAction: (() -> Unit)?,
+    removeContentDescription: String?,
+    removeTestTag: String?,
+    modifier: Modifier = Modifier,
+) {
+    val cardShape = RoundedCornerShape(24.dp)
+    val containerColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+        isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.56f)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    }
+    val borderColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary
+        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+    }
+    val borderWidth = if (isActive || isSelected) 1.4.dp else 1.dp
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(cardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .testTag("track_row_${track.id}"),
+        shape = cardShape,
+        color = containerColor,
+        border = BorderStroke(borderWidth, borderColor),
+        tonalElevation = if (isActive) 4.dp else 1.dp,
+        shadowElevation = if (isActive) 6.dp else 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 84.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AlbumArtThumbnail(
+                albumArtUri = track.albumArtUri,
+                customCoverPath = track.coverPath,
+                contentDescription = track.title,
+                size = 64.dp,
+                cornerRadius = 18.dp,
+            )
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isActive) {
+                        RedWaveIndicator(isPlaying = isPlaying)
+                    }
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = resolveTrackTitleFontFamily(
+                                track.fontKey,
+                                MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerThemeExtras.fonts.body,
+                            ),
+                            textDirection = TextDirection.ContentOrRtl,
+                        ),
+                        color = if (isActive || isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onBackground
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        textDirection = TextDirection.ContentOrRtl,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Text(
+                    text = formatDurationMs(track.durationMs),
+                    style = VPlayerThemeExtras.textStyles.duration,
+                    color = VPlayerThemeExtras.colors.textMuted,
+                    maxLines = 1,
+                )
+            }
+
+            if (selectionMode || isSelected) {
+                Spacer(modifier = Modifier.width(8.dp))
+                SelectableCheckBadge(
+                    isSelected = isSelected,
+                    contentDescription = null,
+                    modifier = Modifier.testTag("track_select_badge_${track.id}"),
+                )
+            } else if (onRemoveAction != null) {
+                IconButton(
+                    onClick = onRemoveAction,
+                    modifier = if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier,
+                ) {
+                    Icon(
+                        painter = painterResource(VPlayerUiIcons.Close),
+                        contentDescription = removeContentDescription,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else if (track.isFavorite) {
+                // Allowed heart placement: single delicate heart badge exclusively for favorites.
+                Spacer(modifier = Modifier.width(8.dp))
+                ThemeOrnamentGlyph(
+                    color = MaterialTheme.colorScheme.primary,
+                    size = 11.dp,
+                    style = VPlayerOrnamentStyle.HEARTS,
+                    pulseWhenActive = false,
+                    contentDescription = stringResource(DsR.string.favorites_playlist_title),
                 )
             }
         }
@@ -649,6 +865,23 @@ fun MiniPlayerBar(
     val playPauseCd = stringResource(
         if (playerState.isPlaying) DsR.string.player_cd_pause else DsR.string.player_cd_play,
     )
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+    if (isVelvet) {
+        VelvetFloatingMiniPlayer(
+            track = track,
+            isPlaying = playerState.isPlaying,
+            progress = progress,
+            timeText = timeText,
+            toggleTimeCd = toggleTimeCd,
+            playPauseCd = playPauseCd,
+            onToggleTimeDisplay = onToggleTimeDisplay,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipNext = onSkipNext,
+            onOpenFullPlayer = onOpenFullPlayer,
+            modifier = modifier,
+        )
+        return
+    }
     val playButtonInteraction = remember { MutableInteractionSource() }
     val playBorderColor by animateColorAsState(
         targetValue = if (playerState.isPlaying) {
@@ -668,7 +901,9 @@ fun MiniPlayerBar(
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "mini_play_fill",
     )
-    val cardShape = RoundedCornerShape(20.dp)
+    val spacing = VPlayerThemeExtras.spacing
+    val cardShape = MaterialTheme.shapes.large
+    val cardBorderColor = MaterialTheme.colorScheme.outline
     val progressTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
     val progressFillColor = MaterialTheme.colorScheme.primary
 
@@ -676,7 +911,10 @@ fun MiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(
+                horizontal = spacing.miniPlayerHorizontalPadding,
+                vertical = spacing.miniPlayerVerticalPadding,
+            ),
     ) {
         Surface(
             modifier = Modifier
@@ -685,7 +923,7 @@ fun MiniPlayerBar(
                 .testTag("mini_player_bar"),
             shape = cardShape,
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            border = BorderStroke(1.dp, cardBorderColor),
             tonalElevation = 0.dp,
             shadowElevation = 4.dp,
         ) {
@@ -728,7 +966,7 @@ fun MiniPlayerBar(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = resolveTrackTitleFontFamily(
                                         fontKey,
-                                        MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily,
+                                        MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerThemeExtras.fonts.body,
                                     ),
                                     textDirection = TextDirection.ContentOrRtl,
                                 ),
@@ -759,7 +997,7 @@ fun MiniPlayerBar(
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(MaterialTheme.shapes.extraSmall)
                                     .semantics { contentDescription = toggleTimeCd }
                                     .clickable(
                                         role = Role.Button,
@@ -845,24 +1083,262 @@ fun MiniPlayerBar(
 
                 // Thin theme-colored progress bar along bottom edge (strictly LTR)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Canvas(
+                    Spacer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp)
+                            .drawWithCache {
+                                onDrawBehind {
+                                    drawRect(color = progressTrackColor)
+                                    if (progress > 0f) {
+                                        drawRect(
+                                            color = progressFillColor,
+                                            size = androidx.compose.ui.geometry.Size(
+                                                width = size.width * progress,
+                                                height = size.height,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
                             .testTag("mini_player_progress"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Distinct VelvetDusk floating capsule mini player:
+ * Full pill silhouette (CircleShape), soft berry elevation, circular album cover,
+ * filled circular rose play button, and a smooth progress line with ONE tiny single heart thumb.
+ */
+@Composable
+private fun VelvetFloatingMiniPlayer(
+    track: MediaTrack,
+    isPlaying: Boolean,
+    progress: Float,
+    timeText: String,
+    toggleTimeCd: String,
+    playPauseCd: String,
+    onToggleTimeDisplay: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onOpenFullPlayer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val playButtonInteraction = remember { MutableInteractionSource() }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f)
+    val thumbPulse = rememberCalmHeartPulseScale(active = isPlaying, peakScale = 1.16f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .testTag("mini_player_bar"),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            border = BorderStroke(1.2.dp, primaryColor.copy(alpha = 0.36f)),
+            tonalElevation = 4.dp,
+            shadowElevation = 14.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 68.dp)
+                        .clickable(onClick = onOpenFullPlayer)
+                        .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Crossfade(
+                        targetState = Triple(track.id, track.coverPath, track.albumArtUri),
+                        animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+                        label = "velvet_mini_cover_crossfade",
+                    ) { (_, coverPath, artUri) ->
+                        AlbumArtThumbnail(
+                            albumArtUri = artUri,
+                            customCoverPath = coverPath,
+                            contentDescription = track.title,
+                            size = 48.dp,
+                            cornerRadius = 24.dp,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        drawRect(color = progressTrackColor)
-                        if (progress > 0f) {
-                            drawRect(
-                                color = progressFillColor,
-                                size = androidx.compose.ui.geometry.Size(
-                                    width = size.width * progress,
-                                    height = size.height,
+                        Crossfade(
+                            targetState = Triple(track.id, track.title, track.fontKey),
+                            animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+                            label = "velvet_mini_title_crossfade",
+                        ) { (_, title, fontKey) ->
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = resolveTrackTitleFontFamily(
+                                        fontKey,
+                                        MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerThemeExtras.fonts.body,
+                                    ),
+                                    textDirection = TextDirection.ContentOrRtl,
                                 ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDirection = TextDirection.ContentOrRtl,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = "·",
+                                style = VPlayerThemeExtras.textStyles.duration,
+                                color = VPlayerThemeExtras.colors.textMuted,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(MaterialTheme.shapes.extraSmall)
+                                    .semantics { contentDescription = toggleTimeCd }
+                                    .clickable(
+                                        role = Role.Button,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = true),
+                                        onClick = onToggleTimeDisplay,
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .testTag("mini_player_time"),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = timeText,
+                                    style = VPlayerThemeExtras.textStyles.duration,
+                                    color = if (isPlaying) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("mini_player_transport"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .pressScale(interactionSource = playButtonInteraction)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = playPauseCd }
+                                    .clickable(
+                                        role = Role.Button,
+                                        interactionSource = playButtonInteraction,
+                                        indication = ripple(bounded = true),
+                                        onClick = onTogglePlayPause,
+                                    )
+                                    .testTag("mini_player_play_pause"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(primaryColor),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CrossfadePlayPauseIcon(
+                                        isPlaying = isPlaying,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        iconSize = 20.dp,
+                                    )
+                                }
+                            }
+
+                            NothingIconButton(
+                                painter = painterResource(VPlayerTransportIcons.Next),
+                                contentDescription = stringResource(DsR.string.player_cd_next),
+                                visualSize = 40.dp,
+                                iconSize = 18.dp,
+                                tintOverride = MaterialTheme.colorScheme.onBackground,
+                                onClick = onSkipNext,
+                                testTag = "mini_player_next",
                             )
                         }
                     }
                 }
+
+                // Smooth thin progress line with strictly ONE tiny single heart thumb indicator
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .padding(horizontal = 24.dp)
+                            .drawWithCache {
+                                val heartPath = buildNormalizedHeartPath()
+                                val strokePx = 2.5.dp.toPx()
+                                val baseHeartDia = 8.dp.toPx()
+                                onDrawBehind {
+                                    val centerY = size.height / 2f
+                                    val startX = baseHeartDia / 2f
+                                    val endX = (size.width - baseHeartDia / 2f).coerceAtLeast(startX)
+                                    val thumbX = startX + progress.coerceIn(0f, 1f) * (endX - startX)
+                                    drawLine(
+                                        color = trackColor,
+                                        start = Offset(startX, centerY),
+                                        end = Offset(endX, centerY),
+                                        strokeWidth = strokePx,
+                                        cap = StrokeCap.Round,
+                                    )
+                                    if (thumbX > startX) {
+                                        drawLine(
+                                            color = primaryColor,
+                                            start = Offset(startX, centerY),
+                                            end = Offset(thumbX, centerY),
+                                            strokeWidth = strokePx,
+                                            cap = StrokeCap.Round,
+                                        )
+                                    }
+                                    drawThemeOrnament(
+                                        style = VPlayerOrnamentStyle.HEARTS,
+                                        color = primaryColor,
+                                        center = Offset(thumbX, centerY),
+                                        diameterPx = baseHeartDia * thumbPulse.value,
+                                        heartPath = heartPath,
+                                    )
+                                }
+                            }
+                            .testTag("mini_player_progress"),
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
             }
         }
     }

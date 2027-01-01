@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -112,6 +113,7 @@ import androidx.compose.ui.res.pluralStringResource
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import com.vplayer.core.player.engine.UniformShuffle
 import com.vplayer.core.player.model.PlaybackErrorCode
 import com.vplayer.core.player.model.PlayerUiState
@@ -314,6 +316,7 @@ fun LibraryRoute(
         livePlayerStateFlow = viewModel.playerState,
         showMiniPlayerTotalDuration = appPrefs.showMiniPlayerTotalDuration,
         onToggleMiniPlayerTimeDisplay = viewModel::toggleMiniPlayerTimeDisplay,
+        customHomeTitle = appPrefs.customHomeTitle,
         snackbarHostState = snackbarHostState,
         onOpenSettings = onOpenSettings,
         onClearPlayerError = viewModel::clearPlayerError,
@@ -747,6 +750,7 @@ fun LibraryScreen(
     livePlayerStateFlow: StateFlow<PlayerUiState>? = null,
     showMiniPlayerTotalDuration: Boolean = false,
     onToggleMiniPlayerTimeDisplay: () -> Unit = {},
+    customHomeTitle: String? = null,
     onAddTracksToPlaylist: (Playlist, List<MediaTrack>) -> Unit = { playlist, tracks ->
         tracks.forEach { onAddTrackToPlaylist(playlist, it) }
     },
@@ -996,153 +1000,265 @@ fun LibraryScreen(
                     )
                     .then(bodyBottomModifier),
             ) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = stringResource(DsR.string.ui_brand_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        NothingStatusDot(
-                            isActive = playerState.isPlaying,
-                            contentDescription = stringResource(DsR.string.lib_cd_playback_status),
-                            size = 8.dp,
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        NothingIconButton(
-                            painter = painterResource(VPlayerUiIcons.Refresh),
-                            contentDescription = stringResource(DsR.string.lib_cd_refresh),
-                            visualSize = 40.dp,
-                            iconSize = 20.dp,
-                            onClick = onRefresh,
-                            testTag = "library_refresh_button",
-                        )
-                        NothingIconButton(
-                            painter = painterResource(VPlayerUiIcons.Settings),
-                            contentDescription = stringResource(DsR.string.settings_cd_open),
-                            visualSize = 40.dp,
-                            iconSize = 20.dp,
-                            onClick = onOpenSettings,
-                            testTag = "library_settings_button",
-                        )
-                    }
-                }
-
-                // Pill Tabs: sliding white pill indicator drawn inside drawBehind (zero relayout)
-                val animationsEnabled = LocalAnimationsEnabled.current
-                val tabBounds = remember { mutableStateMapOf<LibraryTab, Pair<Float, Float>>() }
-                val activeBounds = if (!currentTab.isComingSoon) tabBounds[currentTab] else null
-                val hasActiveBounds = activeBounds != null
-                val pillLeft = remember { Animatable(0f) }
-                val pillRight = remember { Animatable(0f) }
-                val pillInitialized = remember { mutableStateOf(false) }
-
-                LaunchedEffect(activeBounds, animationsEnabled) {
-                    if (activeBounds == null) return@LaunchedEffect
-                    val leftTarget = activeBounds.first
-                    val rightTarget = activeBounds.first + activeBounds.second
-                    if (!pillInitialized.value || !animationsEnabled) {
-                        pillLeft.snapTo(leftTarget)
-                        pillRight.snapTo(rightTarget)
-                        pillInitialized.value = true
-                    } else {
-                        val spec = VPlayerMotion.stateFloatSpec(true)
-                        launch { pillLeft.animateTo(leftTarget, animationSpec = spec) }
-                        launch { pillRight.animateTo(rightTarget, animationSpec = spec) }
-                    }
-                }
-                val activePillColor = MaterialTheme.colorScheme.onBackground
-                val appLayoutDirection = LocalLayoutDirection.current
-                val audioTabs = remember { LibraryTab.entries.filter { it != LibraryTab.VIDEOS } }
-
-                // Outer LTR guarantees the Videos tab stays pinned to the physical far-right edge
-                // in BOTH Arabic (RTL) and English (LTR), separated from audio tabs by a hairline divider.
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .testTag("library_tabs_bar"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(rememberScrollState())
-                                    .drawBehind {
-                                        if (hasActiveBounds && currentTab != LibraryTab.VIDEOS) {
-                                            val left = pillLeft.value
-                                            val right = pillRight.value
-                                            val width = (right - left).coerceAtLeast(0f)
-                                            if (width > 0f) {
-                                                val pillHeight = 34.dp.toPx().coerceAtMost(size.height)
-                                                val top = (size.height - pillHeight) / 2f
-                                                drawRoundRect(
-                                                    color = activePillColor,
-                                                    topLeft = Offset(x = left, y = top),
-                                                    size = Size(width = width, height = pillHeight),
-                                                    cornerRadius = CornerRadius(pillHeight / 2f, pillHeight / 2f),
-                                                )
-                                            }
-                                        }
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                val isVelvetTheme = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+                if (isVelvetTheme) {
+                    // Distinct VelvetDusk Home header: title pinned to physical right regardless of RTL/LTR
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = VPlayerThemeExtras.spacing.screenHorizontal,
+                                    vertical = VPlayerThemeExtras.spacing.rowVerticalPadding,
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val defaultHomeTitle = stringResource(DsR.string.velvet_home_greeting_title)
+                            val displayedHomeTitle = customHomeTitle?.takeIf { it.isNotBlank() } ?: defaultHomeTitle
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart,
                             ) {
-                                audioTabs.forEach { tab ->
-                                    val label = stringResource(tab.labelRes)
-                                    NothingPillTab(
-                                        label = label,
-                                        isSelected = currentTab == tab,
-                                        useExternalIndicator = currentTab != LibraryTab.VIDEOS && hasActiveBounds,
-                                        onClick = { onSelectTab(tab) },
-                                        modifier = Modifier.onGloballyPositioned { coords ->
-                                            val pos = coords.positionInParent().x
-                                            val width = coords.size.width.toFloat()
-                                            val existing = tabBounds[tab]
-                                            if (existing?.first != pos || existing.second != width) {
-                                                tabBounds[tab] = pos to width
-                                            }
-                                        },
-                                        testTag = "library_tab_${tab.name.lowercase()}",
-                                    )
-                                }
+                                Text(
+                                    text = displayedHomeTitle,
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        textDirection = TextDirection.ContentOrRtl,
+                                    ),
+                                    textAlign = TextAlign.Right,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("library_home_title"),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                NothingIconButton(
+                                    painter = painterResource(VPlayerUiIcons.Refresh),
+                                    contentDescription = stringResource(DsR.string.lib_cd_refresh),
+                                    visualSize = 42.dp,
+                                    iconSize = 20.dp,
+                                    onClick = onRefresh,
+                                    testTag = "library_refresh_button",
+                                )
+                                NothingIconButton(
+                                    painter = painterResource(VPlayerUiIcons.Settings),
+                                    contentDescription = stringResource(DsR.string.settings_cd_open),
+                                    visualSize = 42.dp,
+                                    iconSize = 20.dp,
+                                    onClick = onOpenSettings,
+                                    testTag = "library_settings_button",
+                                )
                             }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
+                    // Distinct VelvetDusk chip-style tabs (no sliding Nothing pill indicator)
+                    val appLayoutDirection = LocalLayoutDirection.current
+                    val audioTabs = remember { LibraryTab.entries.filter { it != LibraryTab.VIDEOS } }
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
                             modifier = Modifier
-                                .width(1.dp)
-                                .height(22.dp)
-                                .background(MaterialTheme.colorScheme.outline)
-                                .testTag("library_tab_videos_divider"),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                                .testTag("library_tabs_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    audioTabs.forEach { tab ->
+                                        VelvetFilterChipTab(
+                                            label = stringResource(tab.labelRes),
+                                            isSelected = currentTab == tab,
+                                            onClick = { onSelectTab(tab) },
+                                            testTag = "library_tab_${tab.name.lowercase()}",
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(20.dp)
+                                    .background(MaterialTheme.colorScheme.outlineVariant)
+                                    .testTag("library_tab_videos_divider"),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            VelvetFilterChipTab(
+                                label = stringResource(LibraryTab.VIDEOS.labelRes),
+                                isSelected = currentTab == LibraryTab.VIDEOS,
+                                onClick = { onSelectTab(LibraryTab.VIDEOS) },
+                                testTag = "library_tab_videos",
+                            )
+                        }
+                    }
+                } else {
+                    // Header (NothingDot - brand title pinned to physical right regardless of RTL/LTR)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = VPlayerThemeExtras.spacing.screenHorizontal,
+                                    vertical = VPlayerThemeExtras.spacing.rowVerticalPadding,
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(DsR.string.ui_brand_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.testTag("library_home_title"),
+                                )
+                                NothingStatusDot(
+                                    isActive = playerState.isPlaying,
+                                    contentDescription = stringResource(DsR.string.lib_cd_playback_status),
+                                    size = 8.dp,
+                                    pulseWhenActive = true,
+                                )
+                            }
 
-                        NothingPillTab(
-                            label = stringResource(LibraryTab.VIDEOS.labelRes),
-                            isSelected = currentTab == LibraryTab.VIDEOS,
-                            useExternalIndicator = false,
-                            onClick = { onSelectTab(LibraryTab.VIDEOS) },
-                            testTag = "library_tab_videos",
-                        )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                NothingIconButton(
+                                    painter = painterResource(VPlayerUiIcons.Refresh),
+                                    contentDescription = stringResource(DsR.string.lib_cd_refresh),
+                                    visualSize = 40.dp,
+                                    iconSize = 20.dp,
+                                    onClick = onRefresh,
+                                    testTag = "library_refresh_button",
+                                )
+                                NothingIconButton(
+                                    painter = painterResource(VPlayerUiIcons.Settings),
+                                    contentDescription = stringResource(DsR.string.settings_cd_open),
+                                    visualSize = 40.dp,
+                                    iconSize = 20.dp,
+                                    onClick = onOpenSettings,
+                                    testTag = "library_settings_button",
+                                )
+                            }
+                        }
+                    }
+
+                    // Pill Tabs: sliding white pill indicator drawn inside drawBehind (zero relayout)
+                    val animationsEnabled = LocalAnimationsEnabled.current
+                    val tabBounds = remember { mutableStateMapOf<LibraryTab, Pair<Float, Float>>() }
+                    val activeBounds = if (!currentTab.isComingSoon) tabBounds[currentTab] else null
+                    val hasActiveBounds = activeBounds != null
+                    val pillLeft = remember { Animatable(0f) }
+                    val pillRight = remember { Animatable(0f) }
+                    val pillInitialized = remember { mutableStateOf(false) }
+
+                    LaunchedEffect(activeBounds, animationsEnabled) {
+                        if (activeBounds == null) return@LaunchedEffect
+                        val leftTarget = activeBounds.first
+                        val rightTarget = activeBounds.first + activeBounds.second
+                        if (!pillInitialized.value || !animationsEnabled) {
+                            pillLeft.snapTo(leftTarget)
+                            pillRight.snapTo(rightTarget)
+                            pillInitialized.value = true
+                        } else {
+                            val spec = VPlayerMotion.stateFloatSpec(true)
+                            launch { pillLeft.animateTo(leftTarget, animationSpec = spec) }
+                            launch { pillRight.animateTo(rightTarget, animationSpec = spec) }
+                        }
+                    }
+                    val activePillColor = MaterialTheme.colorScheme.onBackground
+                    val appLayoutDirection = LocalLayoutDirection.current
+                    val audioTabs = remember { LibraryTab.entries.filter { it != LibraryTab.VIDEOS } }
+
+                    // Outer LTR guarantees the Videos tab stays pinned to the physical far-right edge
+                    // in BOTH Arabic (RTL) and English (LTR), separated from audio tabs by a hairline divider.
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("library_tabs_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CompositionLocalProvider(LocalLayoutDirection provides appLayoutDirection) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState())
+                                        .drawBehind {
+                                            if (hasActiveBounds && currentTab != LibraryTab.VIDEOS) {
+                                                val left = pillLeft.value
+                                                val right = pillRight.value
+                                                val width = (right - left).coerceAtLeast(0f)
+                                                if (width > 0f) {
+                                                    val pillHeight = 34.dp.toPx().coerceAtMost(size.height)
+                                                    val top = (size.height - pillHeight) / 2f
+                                                    drawRoundRect(
+                                                        color = activePillColor,
+                                                        topLeft = Offset(x = left, y = top),
+                                                        size = Size(width = width, height = pillHeight),
+                                                        cornerRadius = CornerRadius(pillHeight / 2f, pillHeight / 2f),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    audioTabs.forEach { tab ->
+                                        val label = stringResource(tab.labelRes)
+                                        NothingPillTab(
+                                            label = label,
+                                            isSelected = currentTab == tab,
+                                            useExternalIndicator = currentTab != LibraryTab.VIDEOS && hasActiveBounds,
+                                            onClick = { onSelectTab(tab) },
+                                            modifier = Modifier.onGloballyPositioned { coords ->
+                                                val pos = coords.positionInParent().x
+                                                val width = coords.size.width.toFloat()
+                                                val existing = tabBounds[tab]
+                                                if (existing?.first != pos || existing.second != width) {
+                                                    tabBounds[tab] = pos to width
+                                                }
+                                            },
+                                            testTag = "library_tab_${tab.name.lowercase()}",
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(MaterialTheme.colorScheme.outline)
+                                    .testTag("library_tab_videos_divider"),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            NothingPillTab(
+                                label = stringResource(LibraryTab.VIDEOS.labelRes),
+                                isSelected = currentTab == LibraryTab.VIDEOS,
+                                useExternalIndicator = false,
+                                onClick = { onSelectTab(LibraryTab.VIDEOS) },
+                                testTag = "library_tab_videos",
+                            )
+                        }
                     }
                 }
 
@@ -1847,6 +1963,7 @@ internal fun TracksListContent(
     val animationsEnabled = LocalAnimationsEnabled.current
     val useAnimateItem = enableItemAnimations && animationsEnabled
     val selectionMode = selectedTrackIds.isNotEmpty()
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1854,7 +1971,7 @@ internal fun TracksListContent(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("tracks_lazy_column"),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(top = if (isVelvet) 4.dp else 0.dp, bottom = 16.dp),
         ) {
             itemsIndexed(
                 items = tracks,
@@ -1883,7 +2000,7 @@ internal fun TracksListContent(
                         removeContentDescription = removeTrackContentDescription?.invoke(track),
                         removeTestTag = removeTrackTestTagPrefix?.let { prefix -> "${prefix}_${track.id}" },
                     )
-                    if (index < tracks.lastIndex) {
+                    if (!isVelvet && index < tracks.lastIndex) {
                         DottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     }
                 }
@@ -1894,6 +2011,60 @@ internal fun TracksListContent(
             itemCount = tracks.size,
             modifier = Modifier.align(Alignment.CenterEnd),
         )
+    }
+}
+
+/**
+ * Soft rounded chip-style tab for VelvetDusk Home.
+ */
+@Composable
+private fun VelvetFilterChipTab(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+    }
+    val contentColor = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val border = if (isSelected) {
+        null
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+    }
+
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .widthIn(min = 48.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            tonalElevation = if (isSelected) 4.dp else 0.dp,
+            shadowElevation = if (isSelected) 4.dp else 0.dp,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+            )
+        }
     }
 }
 
@@ -2004,12 +2175,12 @@ private fun FoldersContent(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
                             .border(
                                 1.dp,
                                 MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                RoundedCornerShape(10.dp),
+                                MaterialTheme.shapes.small,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2414,12 +2585,12 @@ private fun PlaylistsContent(
                                 Box(
                                     modifier = Modifier
                                         .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(MaterialTheme.shapes.small)
                                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
                                         .border(
                                             1.dp,
                                             MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                            RoundedCornerShape(10.dp),
+                                            MaterialTheme.shapes.small,
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -2473,8 +2644,8 @@ private fun FavoritesPlaylistCard(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
-    val badgeShape = RoundedCornerShape(14.dp)
+    val cardShape = MaterialTheme.shapes.large
+    val badgeShape = MaterialTheme.shapes.medium
     val pillShape = CircleShape
     val accentColor = MaterialTheme.colorScheme.primary
     val gradientBrush = Brush.linearGradient(

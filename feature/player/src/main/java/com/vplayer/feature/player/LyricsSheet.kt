@@ -45,7 +45,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -71,6 +74,7 @@ import com.vplayer.core.designsystem.components.formatDurationMs
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import kotlinx.coroutines.delay
 
 private const val AUTO_SCROLL_RESUME_DELAY_MS = 3_000L
@@ -98,6 +102,7 @@ fun LyricsSheet(
     onDeleteLyrics: () -> Unit,
     onClearError: () -> Unit = {},
     onDismiss: () -> Unit,
+    isPlaying: Boolean = true,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
@@ -165,6 +170,7 @@ fun LyricsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -322,6 +328,7 @@ fun LyricsSheet(
                                 SyncedLyricLineRow(
                                     line = line,
                                     isActive = isActive,
+                                    isPlaying = isPlaying,
                                     onClick = {
                                         if (line.isSynced) {
                                             lastUserScrollToken = 0L
@@ -396,6 +403,7 @@ fun LyricsSheet(
 private fun SyncedLyricLineRow(
     line: LyricLine,
     isActive: Boolean,
+    isPlaying: Boolean,
     onClick: () -> Unit,
     testTag: String,
 ) {
@@ -418,6 +426,106 @@ private fun SyncedLyricLineRow(
         label = "lyric_active_dot",
     )
 
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+    if (isVelvet) {
+        val primaryColor = MaterialTheme.colorScheme.primary
+        val activeColor = MaterialTheme.colorScheme.onBackground
+        val inactiveColor = VPlayerThemeExtras.colors.textMuted
+        val lineColor by animateColorAsState(
+            targetValue = if (isActive) activeColor else inactiveColor,
+            animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+            label = "velvet_lyric_color",
+        )
+        val lineAlphaState = animateFloatAsState(
+            targetValue = if (isActive) 1f else 0.56f,
+            animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+            label = "velvet_lyric_alpha",
+        )
+        val scaleState = animateFloatAsState(
+            targetValue = if (isActive) 1.0f else 0.94f,
+            animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+            label = "velvet_lyric_scale",
+        )
+        val glowShape = RoundedCornerShape(24.dp)
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = lineAlphaState.value
+                    scaleX = scaleState.value
+                    scaleY = scaleState.value
+                }
+                .then(
+                    if (isActive) {
+                        Modifier
+                            .clip(glowShape)
+                            .drawBehind {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            primaryColor.copy(alpha = 0.28f),
+                                            primaryColor.copy(alpha = 0.12f),
+                                            Color.Transparent,
+                                        ),
+                                        center = Offset(size.width / 2f, size.height / 2f),
+                                        radius = (size.width * 0.62f).coerceAtLeast(1f),
+                                    ),
+                                )
+                            }
+                            .background(primaryColor.copy(alpha = 0.14f))
+                            .border(
+                                width = 1.dp,
+                                color = primaryColor.copy(alpha = 0.42f),
+                                shape = glowShape,
+                            )
+                    } else {
+                        Modifier.clip(glowShape)
+                    },
+                )
+                .clickable(enabled = line.isSynced, role = Role.Button, onClick = onClick)
+                .padding(
+                    horizontal = if (isActive) 20.dp else 12.dp,
+                    vertical = if (isActive) 14.dp else 6.dp,
+                )
+                .testTag(testTag),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = line.text,
+                    style = if (isActive) {
+                        MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 36.sp,
+                            textDirection = TextDirection.ContentOrRtl,
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyLarge.copy(
+                            textDirection = TextDirection.ContentOrRtl,
+                        )
+                    },
+                    color = lineColor,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isActive && line.isSynced) {
+                    Text(
+                        text = formatDurationMs(line.timeMs),
+                        style = VPlayerThemeExtras.textStyles.monoDetail,
+                        color = primaryColor.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -431,6 +539,7 @@ private fun SyncedLyricLineRow(
         if (isActive) {
             NothingStatusDot(
                 isActive = true,
+                pulseWhenActive = isPlaying,
                 contentDescription = stringResource(DsR.string.lyrics_active_dot_cd),
                 size = 8.dp,
                 modifier = Modifier.graphicsLayer {
@@ -476,15 +585,18 @@ private fun PlainLyricLineRow(
     text: String,
     testTag: String,
 ) {
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
     Text(
         text = text,
         style = MaterialTheme.typography.bodyLarge.copy(
+            lineHeight = if (isVelvet) 28.sp else 24.sp,
             textDirection = TextDirection.ContentOrRtl,
         ),
         color = MaterialTheme.colorScheme.onBackground,
+        textAlign = if (isVelvet) TextAlign.Center else TextAlign.Unspecified,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .padding(horizontal = if (isVelvet) 12.dp else 4.dp, vertical = if (isVelvet) 4.dp else 2.dp)
             .testTag(testTag),
     )
 }

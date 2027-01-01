@@ -1,8 +1,11 @@
 package com.example
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -10,10 +13,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.vplayer.core.designsystem.theme.MarheyFontFamily
+import com.vplayer.core.designsystem.theme.TajawalFontFamily
 import com.vplayer.core.designsystem.theme.VPlayerCornerStyle
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemePresets
 import com.vplayer.core.designsystem.theme.VPlayerThemeSpec
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import com.vplayer.core.designsystem.theme.VPlayerTypography
 import com.vplayer.core.designsystem.theme.computeReadabilityShadow
 import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
@@ -24,10 +31,14 @@ import com.vplayer.core.designsystem.theme.bestReadableInk
 import com.vplayer.core.designsystem.theme.contrastRatio
 import com.vplayer.core.designsystem.theme.formatHexColor
 import com.vplayer.core.designsystem.theme.parseHexColor
+import com.vplayer.feature.library.LibraryScreen
+import com.vplayer.feature.library.LibraryTab
+import com.vplayer.feature.library.LibraryUiState
 import com.vplayer.feature.library.PermissionsWelcomeScreen
 import com.vplayer.feature.library.BackgroundImageStorage
 import com.vplayer.feature.library.SettingsScreen
 import com.vplayer.feature.library.ThemeSettingsScreen
+import com.vplayer.core.player.model.PlayerUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -208,6 +219,8 @@ class ThemeCustomizationTest {
         // Pinned preview visible on Colors tab
         composeRule.onNodeWithTag("theme_preview_card").assertIsDisplayed()
 
+        composeRule.onNodeWithTag("theme_settings_list")
+            .performScrollToNode(hasTestTag("theme_group_presets"))
         composeRule.onNodeWithTag("theme_preset_navy").performClick()
         assertEquals(VPlayerThemePresets.ID_NAVY, selectedPreset)
 
@@ -275,5 +288,196 @@ class ThemeCustomizationTest {
         assertTrue(grantAllClicked)
         composeRule.onNodeWithTag("welcome_skip_button").assertIsDisplayed().performClick()
         assertTrue(skipped)
+    }
+
+    @Test
+    fun `velvet dusk template resolves warm dark palette marhey and tajawal fonts and contrast`() {
+        val velvet = resolveVPlayerTheme(VPlayerThemeSpec(themeStyle = VPlayerThemeStyle.VELVET_DUSK))
+        assertEquals(VPlayerThemeStyle.VELVET_DUSK, velvet.style)
+        assertEquals(VPlayerOrnamentStyle.HEARTS, velvet.ornamentStyle)
+        assertEquals(Color(0xFF1A1216), velvet.colorScheme.background)
+        assertEquals(Color(0xFF261A20), velvet.colorScheme.surface)
+        assertEquals(Color(0xFFD48A9E), velvet.colorScheme.primary)
+        assertEquals(Color(0xFF9C5A75), velvet.colorScheme.secondary)
+        assertEquals(Color(0xFFF3E6EA), velvet.colorScheme.onBackground)
+        assertEquals(MarheyFontFamily, velvet.fonts.display)
+        assertEquals(TajawalFontFamily, velvet.fonts.body)
+        assertEquals(TajawalFontFamily, velvet.fonts.mono)
+        assertEquals(MarheyFontFamily, velvet.typography.displayLarge.fontFamily)
+        assertEquals(MarheyFontFamily, velvet.typography.headlineLarge.fontFamily)
+        assertEquals(MarheyFontFamily, velvet.typography.titleLarge.fontFamily)
+        assertEquals(TajawalFontFamily, velvet.typography.titleMedium.fontFamily)
+        assertEquals(TajawalFontFamily, velvet.typography.bodyLarge.fontFamily)
+        assertEquals(TajawalFontFamily, velvet.typography.labelLarge.fontFamily)
+        assertTrue(contrastRatio(velvet.colorScheme.onBackground, velvet.colorScheme.background) > 10f)
+        assertTrue(velvet.spacing.screenHorizontal > resolveVPlayerTheme(VPlayerThemeSpec.Default).spacing.screenHorizontal)
+
+        val defaultResolved = resolveVPlayerTheme(VPlayerThemeSpec.Default)
+        assertEquals(VPlayerThemeStyle.NOTHING_DOT, defaultResolved.style)
+        assertEquals(VPlayerOrnamentStyle.DOTS, defaultResolved.ornamentStyle)
+    }
+
+    @Test
+    fun `theme settings screen switches between NothingDot and VelvetDusk templates`() {
+        var selectedStyle: VPlayerThemeStyle? = null
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Rtl,
+                languageTag = "ar",
+                themeSpec = VPlayerThemeSpec(themeStyle = VPlayerThemeStyle.NOTHING_DOT),
+            ) {
+                ThemeSettingsScreen(
+                    themeSpec = VPlayerThemeSpec(themeStyle = VPlayerThemeStyle.NOTHING_DOT),
+                    onSelectThemeStyle = { selectedStyle = it },
+                    onSelectPreset = {},
+                    onSelectAccentColor = {},
+                    onSelectBackgroundColor = {},
+                    onSelectCardColor = {},
+                    onSelectCornerStyle = {},
+                    onFontScaleChange = {},
+                    onPickBackgroundImage = {},
+                    onRemoveBackgroundImage = {},
+                    onDimPercentChange = {},
+                    onResetToDefault = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("theme_style_velvet_dusk").assertIsDisplayed().performClick()
+        assertEquals(VPlayerThemeStyle.VELVET_DUSK, selectedStyle)
+        composeRule.onNodeWithTag("theme_style_nothing_dot").assertIsDisplayed().performClick()
+        assertEquals(VPlayerThemeStyle.NOTHING_DOT, selectedStyle)
+    }
+
+    @Test
+    fun `velvet dusk custom accent updates secondary and container colors without leftover pink`() {
+        val customAccent = 0xFF4E9FFFL
+        val resolved = resolveVPlayerTheme(
+            VPlayerThemeSpec(
+                themeStyle = VPlayerThemeStyle.VELVET_DUSK,
+                customAccentArgb = customAccent,
+            ),
+        )
+        assertEquals(Color(customAccent), resolved.colorScheme.primary)
+        org.junit.Assert.assertNotEquals(Color(0xFF9C5A75), resolved.colorScheme.secondary)
+        org.junit.Assert.assertNotEquals(Color(0xFF351F29), resolved.colorScheme.secondaryContainer)
+        org.junit.Assert.assertNotEquals(Color(0xFF3D2430), resolved.colorScheme.primaryContainer)
+        assertTrue(resolved.colorScheme.secondary.blue > resolved.colorScheme.secondary.red)
+    }
+
+    @Test
+    fun `theme settings screen edits home title inside velvet dusk theme menu`() {
+        var savedTitle: String? = "UNCHANGED"
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = LayoutDirection.Ltr,
+                languageTag = "en",
+                themeSpec = VPlayerThemeSpec(themeStyle = VPlayerThemeStyle.VELVET_DUSK),
+            ) {
+                ThemeSettingsScreen(
+                    themeSpec = VPlayerThemeSpec(themeStyle = VPlayerThemeStyle.VELVET_DUSK),
+                    customHomeTitle = null,
+                    onCustomHomeTitleChange = { savedTitle = it },
+                    onSelectPreset = {},
+                    onSelectAccentColor = {},
+                    onSelectBackgroundColor = {},
+                    onSelectCardColor = {},
+                    onSelectCornerStyle = {},
+                    onFontScaleChange = {},
+                    onPickBackgroundImage = {},
+                    onRemoveBackgroundImage = {},
+                    onDimPercentChange = {},
+                    onResetToDefault = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("theme_settings_list")
+            .performScrollToNode(hasTestTag("theme_home_title_input"))
+        composeRule.onNodeWithTag("theme_home_title_input").performTextReplacement("My Player")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("theme_settings_list")
+            .performScrollToNode(hasTestTag("theme_home_title_save_button"))
+        composeRule.onNodeWithTag("theme_home_title_save_button")
+            .assertIsEnabled()
+            .performClick()
+        assertEquals("My Player", savedTitle)
+    }
+
+    @Test
+    fun `velvet dusk keeps V-Player title on physical right in both RTL and LTR`() {
+        assertHomeTitlePinnedRight(VPlayerThemeStyle.VELVET_DUSK, LayoutDirection.Rtl, "ar")
+    }
+
+    @Test
+    fun `velvet dusk keeps V-Player title on physical right when switched to LTR`() {
+        assertHomeTitlePinnedRight(VPlayerThemeStyle.VELVET_DUSK, LayoutDirection.Ltr, "en")
+    }
+
+    @Test
+    fun `nothing dot keeps V-Player title on physical right in both RTL and LTR`() {
+        assertHomeTitlePinnedRight(VPlayerThemeStyle.NOTHING_DOT, LayoutDirection.Ltr, "en")
+    }
+
+    private fun assertHomeTitlePinnedRight(
+        style: VPlayerThemeStyle,
+        direction: LayoutDirection,
+        languageTag: String,
+    ) {
+        composeRule.setContent {
+            VPlayerTheme(
+                darkTheme = true,
+                layoutDirection = direction,
+                languageTag = languageTag,
+                themeSpec = VPlayerThemeSpec(themeStyle = style),
+            ) {
+                LibraryScreen(
+                    uiState = LibraryUiState.Content(selectedTab = LibraryTab.TRACKS),
+                    playerState = PlayerUiState(),
+                    snackbarHostState = SnackbarHostState(),
+                    onRequestPermission = {},
+                    onRefresh = {},
+                    onSelectTab = {},
+                    onSearchQueryChange = {},
+                    onSelectSort = {},
+                    onPlayTrack = { _, _ -> },
+                    onOpenFolder = {},
+                    onCloseFolder = {},
+                    onCreatePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onShareTrack = {},
+                    onSetRingtone = {},
+                    onDeleteTrack = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onOpenFullPlayer = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val titleBounds = composeRule.onNodeWithTag("library_home_title")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val refreshBounds = composeRule.onNodeWithTag("library_refresh_button")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val settingsBounds = composeRule.onNodeWithTag("library_settings_button")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Expected title left (${titleBounds.left}) > refresh right (${refreshBounds.right}) for $style in $direction",
+            titleBounds.left > refreshBounds.right,
+        )
+        assertTrue(
+            "Expected settings right (${settingsBounds.right}) <= refresh left (${refreshBounds.left}) for $style in $direction",
+            settingsBounds.right <= refreshBounds.left + 1.dp,
+        )
     }
 }

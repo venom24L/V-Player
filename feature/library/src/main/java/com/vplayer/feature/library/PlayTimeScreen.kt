@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -90,12 +91,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.components.ThemeOrnamentGlyph
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.buildNormalizedHeartPath
+import com.vplayer.core.designsystem.components.drawThemeOrnament
 import com.vplayer.core.designsystem.components.formatPlayTimeMs
-import com.vplayer.core.designsystem.theme.DotMatrixFont
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
-import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
-import com.vplayer.core.designsystem.theme.VPlayerMonoFontFamily
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.player.engine.AppPreferences
@@ -188,7 +190,7 @@ internal fun PlayTimeHeader(
     val titleText = stringResource(DsR.string.playtime_header_title)
     val titleStyle = if (isArabicLocale) {
         TextStyle(
-            fontFamily = VPlayerArabicFontFamily,
+            fontFamily = VPlayerThemeExtras.fonts.body,
             fontWeight = FontWeight.SemiBold,
             fontSize = 21.sp,
             lineHeight = 28.sp,
@@ -196,7 +198,7 @@ internal fun PlayTimeHeader(
         )
     } else {
         TextStyle(
-            fontFamily = DotMatrixFont,
+            fontFamily = VPlayerThemeExtras.fonts.display,
             fontWeight = FontWeight.Bold,
             fontSize = 21.sp,
             lineHeight = 26.sp,
@@ -501,7 +503,7 @@ private fun PlayTimeFilterChipsRow(
                     Text(
                         text = stringResource(filter.chipLabelRes),
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = VPlayerArabicFontFamily,
+                            fontFamily = VPlayerThemeExtras.fonts.body,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             fontSize = 13.5.sp,
                         ),
@@ -535,7 +537,7 @@ private fun PlayTimeSummaryCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_playtime_total"),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         color = cardColor,
         border = BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp,
@@ -563,7 +565,7 @@ private fun PlayTimeSummaryCard(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = VPlayerArabicFontFamily,
+                            fontFamily = VPlayerThemeExtras.fonts.body,
                             fontWeight = FontWeight.Medium,
                             fontSize = 15.5.sp,
                         ),
@@ -587,7 +589,7 @@ private fun PlayTimeSummaryCard(
                         Text(
                             text = formattedTotal,
                             style = TextStyle(
-                                fontFamily = DotMatrixFont,
+                                fontFamily = VPlayerThemeExtras.fonts.display,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = dynamicFontSize,
                                 lineHeight = dynamicFontSize * 1.18f,
@@ -606,7 +608,7 @@ private fun PlayTimeSummaryCard(
                 Text(
                     text = stringResource(DsR.string.playtime_active_caption),
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = VPlayerArabicFontFamily,
+                        fontFamily = VPlayerThemeExtras.fonts.body,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                     ),
@@ -615,14 +617,14 @@ private fun PlayTimeSummaryCard(
 
                 if (!values.hasBackingData) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
                         border = BorderStroke(1.dp, dividerColor),
                     ) {
                         Text(
                             text = stringResource(DsR.string.playtime_period_unavailable_note),
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = VPlayerArabicFontFamily,
+                                fontFamily = VPlayerThemeExtras.fonts.body,
                                 fontSize = 11.5.sp,
                                 lineHeight = 16.sp,
                             ),
@@ -700,50 +702,96 @@ private fun PlayTimeDottedSplitBar(
     val safeMusic = musicMs.coerceAtLeast(0L)
     val safeVideo = videoMs.coerceAtLeast(0L)
     val total = safeMusic + safeVideo
+    val ornamentStyle = VPlayerThemeExtras.ornamentStyle
+    val isHearts = ornamentStyle == VPlayerOrnamentStyle.HEARTS
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Canvas(
-            modifier = modifier.testTag("playtime_dotted_split_bar"),
-        ) {
-            val rows = 3
-            val dotRadius = (size.height / (rows * 2.65f)).coerceIn(1.5f, 4.5f)
-            val verticalStep = if (rows > 1) {
-                (size.height - dotRadius * 2f) / (rows - 1)
-            } else {
-                0f
-            }
-            val horizontalStep = dotRadius * 2.6f
-            val columns = max(1, floor((size.width - dotRadius * 2f) / horizontalStep).toInt() + 1)
-            val contentWidth = dotRadius * 2f + (columns - 1) * horizontalStep
-            val startX = ((size.width - contentWidth) / 2f).coerceAtLeast(0f) + dotRadius
+        Spacer(
+            modifier = modifier
+                .drawWithCache {
+                    onDrawBehind {
+                        if (isHearts) {
+                            val barHeight = (size.height * 0.42f).coerceIn(6.dp.toPx(), 12.dp.toPx())
+                            val topY = (size.height - barHeight) / 2f
+                            val radius = androidx.compose.ui.geometry.CornerRadius(barHeight / 2f, barHeight / 2f)
+                            if (total <= 0L) {
+                                drawRoundRect(
+                                    color = emptyColor,
+                                    topLeft = Offset(0f, topY),
+                                    size = androidx.compose.ui.geometry.Size(size.width, barHeight),
+                                    cornerRadius = radius,
+                                )
+                            } else {
+                                val gap = if (safeMusic > 0L && safeVideo > 0L) 4.dp.toPx() else 0f
+                                val musicFraction = (safeMusic.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+                                val musicWidth = when {
+                                    safeMusic <= 0L -> 0f
+                                    safeVideo <= 0L -> size.width
+                                    else -> ((size.width - gap) * musicFraction).coerceIn(barHeight, (size.width - gap - barHeight).coerceAtLeast(barHeight))
+                                }
+                                if (musicWidth > 0f) {
+                                    drawRoundRect(
+                                        color = musicColor,
+                                        topLeft = Offset(0f, topY),
+                                        size = androidx.compose.ui.geometry.Size(musicWidth, barHeight),
+                                        cornerRadius = radius,
+                                    )
+                                }
+                                val videoStart = if (musicWidth > 0f) musicWidth + gap else 0f
+                                val videoWidth = (size.width - videoStart).coerceAtLeast(0f)
+                                if (safeVideo > 0L && videoWidth > 0f) {
+                                    drawRoundRect(
+                                        color = videoColor,
+                                        topLeft = Offset(videoStart, topY),
+                                        size = androidx.compose.ui.geometry.Size(videoWidth, barHeight),
+                                        cornerRadius = radius,
+                                    )
+                                }
+                            }
+                        } else {
+                            val rows = 3
+                            val dotRadius = (size.height / (rows * 2.65f)).coerceIn(1.5f, 4.5f)
+                            val verticalStep = if (rows > 1) {
+                                (size.height - dotRadius * 2f) / (rows - 1)
+                            } else {
+                                0f
+                            }
+                            val horizontalStep = dotRadius * 2.6f
+                            val columns = max(1, floor((size.width - dotRadius * 2f) / horizontalStep).toInt() + 1)
+                            val contentWidth = dotRadius * 2f + (columns - 1) * horizontalStep
+                            val startX = ((size.width - contentWidth) / 2f).coerceAtLeast(0f) + dotRadius
 
-            val musicColumns = when {
-                total <= 0L -> 0
-                safeMusic <= 0L -> 0
-                safeVideo <= 0L -> columns
-                else -> {
-                    val raw = ((safeMusic.toDouble() / total.toDouble()) * columns).roundToInt()
-                    raw.coerceIn(1, max(1, columns - 1))
-                }
-            }
+                            val musicColumns = when {
+                                total <= 0L -> 0
+                                safeMusic <= 0L -> 0
+                                safeVideo <= 0L -> columns
+                                else -> {
+                                    val raw = ((safeMusic.toDouble() / total.toDouble()) * columns).roundToInt()
+                                    raw.coerceIn(1, max(1, columns - 1))
+                                }
+                            }
 
-            for (col in 0 until columns) {
-                val color = when {
-                    total <= 0L -> emptyColor
-                    col < musicColumns -> musicColor
-                    else -> videoColor
+                            for (col in 0 until columns) {
+                                val color = when {
+                                    total <= 0L -> emptyColor
+                                    col < musicColumns -> musicColor
+                                    else -> videoColor
+                                }
+                                val x = startX + col * horizontalStep
+                                for (row in 0 until rows) {
+                                    val y = dotRadius + row * verticalStep
+                                    drawCircle(
+                                        color = color,
+                                        radius = dotRadius,
+                                        center = Offset(x, y),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                val x = startX + col * horizontalStep
-                for (row in 0 until rows) {
-                    val y = dotRadius + row * verticalStep
-                    drawCircle(
-                        color = color,
-                        radius = dotRadius,
-                        center = Offset(x, y),
-                    )
-                }
-            }
-        }
+                .testTag("playtime_dotted_split_bar"),
+        )
     }
 }
 
@@ -787,7 +835,7 @@ private fun PlayTimeBreakdownRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.5.sp,
                 ),
@@ -798,7 +846,7 @@ private fun PlayTimeBreakdownRow(
             Text(
                 text = String.format(Locale.US, "%.1f%%", safePercent),
                 style = TextStyle(
-                    fontFamily = VPlayerMonoFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.mono,
                     fontWeight = FontWeight.Normal,
                     fontSize = 12.sp,
                     letterSpacing = 0.3.sp,
@@ -813,7 +861,7 @@ private fun PlayTimeBreakdownRow(
         Text(
             text = formatPlayTimeMs(durationMs),
             style = TextStyle(
-                fontFamily = DotMatrixFont,
+                fontFamily = VPlayerThemeExtras.fonts.display,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 letterSpacing = 0.8.sp,
@@ -872,7 +920,7 @@ private fun PlayTimeActivityCard(
     }
     val isDailyAverageEmpty = !hasDailyData
 
-    val insetShape = RoundedCornerShape(16.dp)
+    val insetShape = MaterialTheme.shapes.medium
     val insetBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
     val insetBg = lerp(cardColor, MaterialTheme.colorScheme.onSurface, 0.025f)
 
@@ -880,7 +928,7 @@ private fun PlayTimeActivityCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("playtime_activity_card"),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         color = cardColor,
         border = BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp,
@@ -894,7 +942,7 @@ private fun PlayTimeActivityCard(
             Text(
                 text = stringResource(DsR.string.playtime_insights_title),
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 18.sp,
                 ),
@@ -964,7 +1012,7 @@ private fun PlayTimeActivityCard(
                         Text(
                             text = stringResource(daySpec.shortLabelRes),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = VPlayerArabicFontFamily,
+                                fontFamily = VPlayerThemeExtras.fonts.body,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 11.sp,
                             ),
@@ -984,7 +1032,7 @@ private fun PlayTimeActivityCard(
                 Text(
                     text = stringResource(DsR.string.playtime_insights_empty_hint),
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = VPlayerArabicFontFamily,
+                        fontFamily = VPlayerThemeExtras.fonts.body,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     ),
@@ -1067,7 +1115,7 @@ private fun PlayTimeActivityCard(
                     Text(
                         text = stringResource(DsR.string.playtime_view_history_details),
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = VPlayerArabicFontFamily,
+                            fontFamily = VPlayerThemeExtras.fonts.body,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.5.sp,
                         ),
@@ -1097,24 +1145,51 @@ private fun EmptyDotMatrixBarColumn(
     trackDotColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val totalSlots = 6
-        val dotRadius = (size.width * 0.24f).coerceIn(2f, 4f)
-        val verticalSpan = (size.height - dotRadius * 2f).coerceAtLeast(1f)
-        val step = if (totalSlots > 1) verticalSpan / (totalSlots - 1) else 0f
-        val centerX = size.width / 2f
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    Spacer(
+        modifier = modifier.drawWithCache {
+            onDrawBehind {
+                val totalSlots = 6
+                if (isHearts) {
+                    val barWidth = (size.width * 0.48f).coerceIn(6.dp.toPx(), 14.dp.toPx())
+                    val leftX = (size.width - barWidth) / 2f
+                    val radius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f, barWidth / 2f)
+                    drawRoundRect(
+                        color = trackDotColor.copy(alpha = (trackDotColor.alpha * 0.6f).coerceIn(0.12f, 0.45f)),
+                        topLeft = Offset(leftX, 0f),
+                        size = androidx.compose.ui.geometry.Size(barWidth, size.height),
+                        cornerRadius = radius,
+                    )
+                    val fraction = (activeDots.toFloat() / totalSlots.toFloat()).coerceIn(0f, 1f)
+                    if (fraction > 0f) {
+                        val fillHeight = (size.height * fraction).coerceAtLeast(barWidth)
+                        drawRoundRect(
+                            color = activeDotColor,
+                            topLeft = Offset(leftX, size.height - fillHeight),
+                            size = androidx.compose.ui.geometry.Size(barWidth, fillHeight),
+                            cornerRadius = radius,
+                        )
+                    }
+                } else {
+                    val dotRadius = (size.width * 0.24f).coerceIn(2f, 4f)
+                    val verticalSpan = (size.height - dotRadius * 2f).coerceAtLeast(1f)
+                    val step = if (totalSlots > 1) verticalSpan / (totalSlots - 1) else 0f
+                    val centerX = size.width / 2f
 
-        for (slot in 0 until totalSlots) {
-            val fromBottomIndex = totalSlots - 1 - slot
-            val y = dotRadius + slot * step
-            val color = if (fromBottomIndex < activeDots) activeDotColor else trackDotColor
-            drawCircle(
-                color = color,
-                radius = dotRadius,
-                center = Offset(centerX, y),
-            )
-        }
-    }
+                    for (slot in 0 until totalSlots) {
+                        val fromBottomIndex = totalSlots - 1 - slot
+                        val y = dotRadius + slot * step
+                        val color = if (fromBottomIndex < activeDots) activeDotColor else trackDotColor
+                        drawCircle(
+                            color = color,
+                            radius = dotRadius,
+                            center = Offset(centerX, y),
+                        )
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -1126,7 +1201,7 @@ private fun PlayTimeInsightInsetCard(
     isEmptyPlaceholder: Boolean,
     backgroundColor: Color,
     border: BorderStroke,
-    shape: RoundedCornerShape,
+    shape: androidx.compose.ui.graphics.Shape,
     onClick: () -> Unit,
     testTag: String,
     modifier: Modifier = Modifier,
@@ -1160,7 +1235,7 @@ private fun PlayTimeInsightInsetCard(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = VPlayerArabicFontFamily,
+                        fontFamily = VPlayerThemeExtras.fonts.body,
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
@@ -1181,7 +1256,7 @@ private fun PlayTimeInsightInsetCard(
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = if (useMonoValue) VPlayerMonoFontFamily else VPlayerArabicFontFamily,
+                    fontFamily = if (useMonoValue) VPlayerThemeExtras.fonts.mono else VPlayerThemeExtras.fonts.body,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = if (isEmptyPlaceholder) 15.sp else 14.5.sp,
                     letterSpacing = if (isEmptyPlaceholder) 1.2.sp else 0.sp,
@@ -1264,13 +1339,13 @@ private fun PlayTimeCalendarDialog(
         containerColor = rememberPlayTimeCardColor(),
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.testTag("playtime_calendar_dialog"),
         title = {
             Text(
                 text = stringResource(DsR.string.playtime_calendar_dialog_title),
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 18.sp,
                 ),
@@ -1286,7 +1361,7 @@ private fun PlayTimeCalendarDialog(
                 Text(
                     text = stringResource(DsR.string.playtime_calendar_quick_ranges),
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = VPlayerArabicFontFamily,
+                        fontFamily = VPlayerThemeExtras.fonts.body,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1326,7 +1401,7 @@ private fun PlayTimeCalendarDialog(
                             Text(
                                 text = stringResource(filter.chipLabelRes),
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = VPlayerArabicFontFamily,
+                                    fontFamily = VPlayerThemeExtras.fonts.body,
                                 ),
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.onSurface
@@ -1368,7 +1443,7 @@ private fun PlayTimeCalendarDialog(
                     Text(
                         text = monthTitle,
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = VPlayerArabicFontFamily,
+                            fontFamily = VPlayerThemeExtras.fonts.body,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1399,7 +1474,7 @@ private fun PlayTimeCalendarDialog(
                         Text(
                             text = stringResource(daySpec.shortLabelRes),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = VPlayerArabicFontFamily,
+                                fontFamily = VPlayerThemeExtras.fonts.body,
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -1449,7 +1524,7 @@ private fun PlayTimeCalendarDialog(
                                             Text(
                                                 text = String.format(Locale.US, "%d", dayNum),
                                                 style = TextStyle(
-                                                    fontFamily = VPlayerMonoFontFamily,
+                                                    fontFamily = VPlayerThemeExtras.fonts.mono,
                                                     fontSize = 12.sp,
                                                     fontWeight = if (isPicked || isToday) FontWeight.Bold else FontWeight.Normal,
                                                     fontFeatureSettings = "tnum",
@@ -1462,19 +1537,25 @@ private fun PlayTimeCalendarDialog(
                                                 },
                                             )
                                             if (hasDayActivity) {
-                                                Spacer(modifier = Modifier.height(1.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(4.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            if (isPicked) {
-                                                                MaterialTheme.colorScheme.background
-                                                            } else {
-                                                                MaterialTheme.colorScheme.primary
-                                                            },
-                                                        ),
-                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                val indicatorColor = if (isPicked) {
+                                                    MaterialTheme.colorScheme.background
+                                                } else {
+                                                    MaterialTheme.colorScheme.primary
+                                                }
+                                                if (VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(width = 12.dp, height = 2.5.dp)
+                                                            .clip(CircleShape)
+                                                            .background(indicatorColor),
+                                                    )
+                                                } else {
+                                                    ThemeOrnamentGlyph(
+                                                        color = indicatorColor,
+                                                        size = 4.dp,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1496,7 +1577,7 @@ private fun PlayTimeCalendarDialog(
                     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                     val selectedDetailBg = lerp(rememberPlayTimeCardColor(), MaterialTheme.colorScheme.onSurface, 0.025f)
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = selectedDetailBg,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
                     ) {
@@ -1514,7 +1595,7 @@ private fun PlayTimeCalendarDialog(
                                 Text(
                                     text = selectedDateFormatted,
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = VPlayerArabicFontFamily,
+                                        fontFamily = VPlayerThemeExtras.fonts.body,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -1526,7 +1607,7 @@ private fun PlayTimeCalendarDialog(
                                 Text(
                                     text = pickedKey,
                                     style = TextStyle(
-                                        fontFamily = VPlayerMonoFontFamily,
+                                        fontFamily = VPlayerThemeExtras.fonts.mono,
                                         fontSize = 11.sp,
                                         fontFeatureSettings = "tnum",
                                         textDirection = TextDirection.Ltr,
@@ -1553,7 +1634,7 @@ private fun PlayTimeCalendarDialog(
                                 Text(
                                     text = stringResource(DsR.string.playtime_calendar_selected_empty, selectedDateFormatted),
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = VPlayerArabicFontFamily,
+                                        fontFamily = VPlayerThemeExtras.fonts.body,
                                         lineHeight = 16.sp,
                                     ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1574,7 +1655,7 @@ private fun PlayTimeCalendarDialog(
                 Text(
                     text = stringResource(DsR.string.playtime_calendar_view_total),
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                 )
             }
         },
@@ -1583,7 +1664,7 @@ private fun PlayTimeCalendarDialog(
                 Text(
                     text = stringResource(DsR.string.ui_close),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                 )
             }
         },
@@ -1599,13 +1680,13 @@ private fun PlayTimeInfoDialog(
         containerColor = rememberPlayTimeCardColor(),
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.testTag("playtime_info_dialog"),
         title = {
             Text(
                 text = stringResource(DsR.string.playtime_info_dialog_title),
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 18.sp,
                 ),
@@ -1615,7 +1696,7 @@ private fun PlayTimeInfoDialog(
             Text(
                 text = stringResource(DsR.string.playtime_info_dialog_body),
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                     lineHeight = 22.sp,
                 ),
             )
@@ -1625,7 +1706,7 @@ private fun PlayTimeInfoDialog(
                 Text(
                     text = stringResource(DsR.string.ui_close),
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                 )
             }
         },
@@ -1649,13 +1730,13 @@ private fun PlayTimeHistoryDialog(
         containerColor = rememberPlayTimeCardColor(),
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.testTag("playtime_history_dialog"),
         title = {
             Text(
                 text = stringResource(DsR.string.playtime_history_title),
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 18.sp,
                 ),
@@ -1671,7 +1752,7 @@ private fun PlayTimeHistoryDialog(
                 Text(
                     text = stringResource(DsR.string.playtime_history_cumulative_section),
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = VPlayerArabicFontFamily,
+                        fontFamily = VPlayerThemeExtras.fonts.body,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
@@ -1697,7 +1778,7 @@ private fun PlayTimeHistoryDialog(
                 Text(
                     text = stringResource(DsR.string.playtime_history_weekly_section),
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = VPlayerArabicFontFamily,
+                        fontFamily = VPlayerThemeExtras.fonts.body,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
@@ -1718,7 +1799,7 @@ private fun PlayTimeHistoryDialog(
                     Text(
                         text = stringResource(DsR.string.playtime_history_daily_section),
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = VPlayerArabicFontFamily,
+                            fontFamily = VPlayerThemeExtras.fonts.body,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1735,7 +1816,7 @@ private fun PlayTimeHistoryDialog(
                     Text(
                         text = stringResource(DsR.string.playtime_history_no_daily_hint),
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = VPlayerArabicFontFamily,
+                            fontFamily = VPlayerThemeExtras.fonts.body,
                             lineHeight = 17.sp,
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1748,7 +1829,7 @@ private fun PlayTimeHistoryDialog(
                 Text(
                     text = stringResource(DsR.string.ui_close),
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontFamily = VPlayerArabicFontFamily,
+                    fontFamily = VPlayerThemeExtras.fonts.body,
                 )
             }
         },
@@ -1772,7 +1853,7 @@ private fun HistoryStatLine(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontFamily = if (labelLtr) VPlayerMonoFontFamily else VPlayerArabicFontFamily,
+                fontFamily = if (labelLtr) VPlayerThemeExtras.fonts.mono else VPlayerThemeExtras.fonts.body,
                 fontFeatureSettings = if (labelLtr) "tnum" else null,
                 textDirection = if (labelLtr) TextDirection.Ltr else TextDirection.ContentOrRtl,
             ),
@@ -1786,7 +1867,7 @@ private fun HistoryStatLine(
         Text(
             text = value,
             style = TextStyle(
-                fontFamily = VPlayerMonoFontFamily,
+                fontFamily = VPlayerThemeExtras.fonts.mono,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.5.sp,
                 fontFeatureSettings = "tnum",

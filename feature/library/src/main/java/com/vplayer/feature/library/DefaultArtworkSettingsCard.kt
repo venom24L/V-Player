@@ -44,6 +44,7 @@ import com.vplayer.core.data.local.mediastore.DefaultArtworkConfig
 import com.vplayer.core.data.local.mediastore.ResolvedArtwork
 import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.VinylArtworkPlaceholder
+import com.vplayer.core.designsystem.theme.VPlayerColors
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 
 /**
@@ -90,11 +91,11 @@ internal fun DefaultArtworkSettingsCard(
                 DefaultArtworkModePreview(
                     label = stringResource(DsR.string.theme_default_artwork_preview_dark),
                     fallback = fallback,
-                    containerColor = Color(0xFF0A0A0A),
-                    borderColor = Color(0xFF2B2B2B),
-                    textColor = Color(0xFFF5F5F5),
-                    placeholderBackdrop = Color(0xFF141414),
-                    placeholderEmblem = Color(0xFFEAEAEA),
+                    containerColor = VPlayerColors.PreviewDarkBackground,
+                    borderColor = VPlayerColors.PreviewDarkBorder,
+                    textColor = VPlayerColors.DarkTextPrimary,
+                    placeholderBackdrop = VPlayerColors.DarkSurfaceElevated,
+                    placeholderEmblem = VPlayerColors.DarkTextPrimary,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("theme_default_artwork_preview_dark"),
@@ -102,11 +103,11 @@ internal fun DefaultArtworkSettingsCard(
                 DefaultArtworkModePreview(
                     label = stringResource(DsR.string.theme_default_artwork_preview_light),
                     fallback = fallback,
-                    containerColor = Color(0xFFF7F7F7),
-                    borderColor = Color(0xFFD6D6D6),
-                    textColor = Color(0xFF111111),
-                    placeholderBackdrop = Color(0xFFECECEC),
-                    placeholderEmblem = Color(0xFF191919),
+                    containerColor = VPlayerColors.PreviewLightBackground,
+                    borderColor = VPlayerColors.PreviewLightBorder,
+                    textColor = VPlayerColors.LightTextPrimary,
+                    placeholderBackdrop = VPlayerColors.LightSurfaceElevated,
+                    placeholderEmblem = VPlayerColors.LightTextPrimary,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("theme_default_artwork_preview_light"),
@@ -216,11 +217,11 @@ private fun DefaultArtworkModePreview(
     val density = LocalDensity.current
     val thumbSize = 48.dp
     val targetPx = remember(density) { with(density) { thumbSize.roundToPx().coerceAtLeast(48) } }
-    val thumbShape = RoundedCornerShape(10.dp)
+    val thumbShape = MaterialTheme.shapes.small
     val previewCd = stringResource(DsR.string.theme_default_artwork_cd_preview)
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier,

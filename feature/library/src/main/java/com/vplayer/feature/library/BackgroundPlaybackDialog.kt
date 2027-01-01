@@ -41,6 +41,7 @@ fun BackgroundPlaybackDialog(
     val accentColor = MaterialTheme.colorScheme.primary
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -48,7 +49,7 @@ fun BackgroundPlaybackDialog(
         modifier = Modifier.testTag("battery_opt_dialog"),
         icon = {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.background,
                 border = BorderStroke(1.dp, accentColor.copy(alpha = 0.30f)),
                 modifier = Modifier.size(48.dp),

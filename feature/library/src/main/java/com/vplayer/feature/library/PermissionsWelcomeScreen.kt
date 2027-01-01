@@ -118,8 +118,8 @@ fun PermissionsWelcomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = VPlayerThemeExtras.spacing.screenHorizontal, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(VPlayerThemeExtras.spacing.sectionSpacing),
         ) {
             Column(
                 modifier = Modifier
@@ -133,7 +133,7 @@ fun PermissionsWelcomeScreen(
 
                 val heroAccent = MaterialTheme.colorScheme.primary
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, heroAccent.copy(alpha = 0.30f)),
                     modifier = Modifier.size(64.dp),

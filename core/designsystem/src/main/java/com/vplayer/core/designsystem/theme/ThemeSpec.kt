@@ -12,10 +12,93 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Top-level switchable visual design templates for V-Player.
+ * - [NOTHING_DOT]: original Nothing OS OLED monochrome + dot-matrix template (default, unchanged).
+ * - [VELVET_DUSK]: warm dark plum, muted dusty rose & berry palette, soft rounded typography,
+ *   larger rounded corners, wider spacing, and delicate heart ornaments.
+ */
+enum class VPlayerThemeStyle(val key: String) {
+    NOTHING_DOT("nothing_dot"),
+    VELVET_DUSK("velvet_dusk"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): VPlayerThemeStyle =
+            entries.firstOrNull { it.key == raw } ?: NOTHING_DOT
+    }
+}
+
+/**
+ * Decorative pattern style rendered by unified theme ornament components (background grid,
+ * dividers, status indicators, and progress track).
+ */
+enum class VPlayerOrnamentStyle {
+    DOTS,
+    HEARTS,
+}
+
+/**
+ * Unified spacing tokens supplied via [LocalVPlayerSpacing].
+ * [Default] matches NothingDot's original density exactly; [VelvetDusk] adds softer breathing room.
+ */
+@Immutable
+data class VPlayerSpacing(
+    val screenHorizontal: Dp = 16.dp,
+    val cardPadding: Dp = 14.dp,
+    val sectionSpacing: Dp = 12.dp,
+    val itemSpacing: Dp = 8.dp,
+    val rowVerticalPadding: Dp = 10.dp,
+    val dividerVerticalPadding: Dp = 6.dp,
+    val miniPlayerHorizontalPadding: Dp = 12.dp,
+    val miniPlayerVerticalPadding: Dp = 8.dp,
+    val miniPlayerElevation: Dp = 0.dp,
+    val trackRowHorizontalMargin: Dp = 0.dp,
+    val trackRowVerticalGap: Dp = 0.dp,
+) {
+    companion object {
+        val NothingDot = VPlayerSpacing()
+        val VelvetDusk = VPlayerSpacing(
+            screenHorizontal = 20.dp,
+            cardPadding = 18.dp,
+            sectionSpacing = 18.dp,
+            itemSpacing = 12.dp,
+            rowVerticalPadding = 14.dp,
+            dividerVerticalPadding = 10.dp,
+            miniPlayerHorizontalPadding = 16.dp,
+            miniPlayerVerticalPadding = 12.dp,
+            miniPlayerElevation = 12.dp,
+            trackRowHorizontalMargin = 16.dp,
+            trackRowVerticalGap = 10.dp,
+        )
+    }
+}
+
+/**
+ * Font family tokens supplied via [LocalVPlayerFonts] so screens never hardcode a theme-specific font.
+ */
+@Immutable
+data class VPlayerThemeFonts(
+    val display: FontFamily = DotMatrixFont,
+    val body: FontFamily = VPlayerArabicFontFamily,
+    val mono: FontFamily = VPlayerMonoFontFamily,
+) {
+    companion object {
+        val NothingDot = VPlayerThemeFonts()
+        val VelvetDusk = VPlayerThemeFonts(
+            display = MarheyFontFamily,
+            body = TajawalFontFamily,
+            mono = TajawalFontFamily,
+        )
+    }
+}
 
 /**
  * Corner rounding presets applied app-wide through [MaterialTheme.shapes].
@@ -121,8 +204,8 @@ object VPlayerThemePresets {
         0xFF9B6BFFL, // Violet
         0xFFD946EFL, // Magenta
         0xFFFF5C8AL, // Rose Pink
+        0xFFD48A9EL, // Dusty Rose
         0xFFC29B61L, // Sand Gold
-        0xFFB8C1CCL, // Silver Mist
         0xFFFFFFFFL, // Pure White
     )
 
@@ -172,6 +255,7 @@ object VPlayerThemePresets {
  */
 @Immutable
 data class VPlayerThemeSpec(
+    val themeStyle: VPlayerThemeStyle = VPlayerThemeStyle.NOTHING_DOT,
     val presetId: String = VPlayerThemePresets.ID_NOTHING_BLACK,
     val customAccentArgb: Long? = null,
     val customBackgroundArgb: Long? = null,
@@ -211,10 +295,15 @@ data class VPlayerScaledTextStyles(
 )
 
 /**
- * Resolved color, shape, typography, and readability shadow values derived from [VPlayerThemeSpec].
+ * Resolved color, shape, typography, spacing, ornament, and readability shadow values
+ * derived from [VPlayerThemeSpec].
  */
 @Immutable
 data class ResolvedVPlayerTheme(
+    val style: VPlayerThemeStyle,
+    val ornamentStyle: VPlayerOrnamentStyle,
+    val spacing: VPlayerSpacing,
+    val fonts: VPlayerThemeFonts,
     val isLightBackground: Boolean,
     val isLightSurface: Boolean,
     val colorScheme: ColorScheme,
@@ -302,6 +391,186 @@ private fun accessibleVariantInk(
 }
 
 fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
+    val textShadow = computeReadabilityShadow(
+        hasBackgroundImage = spec.hasBackgroundImage,
+        dimPercent = spec.safeDimPercent,
+    )
+    val scale = spec.safeFontScale
+
+    if (spec.themeStyle == VPlayerThemeStyle.VELVET_DUSK) {
+        val accent = spec.customAccentArgb?.let(::toOpaqueColor) ?: VPlayerColors.VelvetPrimary
+        val background = spec.customBackgroundArgb?.let(::toOpaqueColor) ?: VPlayerColors.VelvetBackground
+        val surface = spec.customCardArgb?.let(::toOpaqueColor) ?: VPlayerColors.VelvetSurface
+
+        val onBackground = if (spec.customBackgroundArgb == null) {
+            VPlayerColors.VelvetTextPrimary
+        } else {
+            bestReadableInk(background, darkInk = Color(0xFF1F1218), lightInk = VPlayerColors.VelvetTextPrimary)
+        }
+        val onSurface = if (spec.customCardArgb == null) {
+            VPlayerColors.VelvetTextPrimary
+        } else {
+            bestReadableInk(surface, darkInk = Color(0xFF1F1218), lightInk = VPlayerColors.VelvetTextPrimary)
+        }
+        val onPrimary = bestReadableInk(accent, darkInk = VPlayerColors.VelvetOnPrimary, lightInk = VPlayerColors.VelvetTextPrimary)
+        val isLightBg = onBackground.luminance() < 0.5f
+        val isLightSurface = onSurface.luminance() < 0.5f
+
+        val hasCustomAccent = spec.customAccentArgb != null
+        val secondary = if (hasCustomAccent) {
+            blendColors(accent, background, if (isLightBg) 0.25f else 0.30f)
+        } else {
+            VPlayerColors.VelvetSecondary
+        }
+        val onSecondary = if (hasCustomAccent) {
+            bestReadableInk(secondary)
+        } else {
+            VPlayerColors.VelvetOnSecondary
+        }
+
+        val onBackgroundVariant = if (spec.customBackgroundArgb == null) {
+            VPlayerColors.VelvetTextSecondary
+        } else {
+            accessibleVariantInk(background, onBackground, minContrast = 4.6f)
+        }
+        val onSurfaceVariant = if (spec.customCardArgb == null) {
+            VPlayerColors.VelvetTextSecondary
+        } else {
+            accessibleVariantInk(surface, onSurface, minContrast = 4.6f)
+        }
+        val outline = if (spec.customCardArgb == null) {
+            VPlayerColors.VelvetOutline
+        } else {
+            blendColors(surface, onSurface, 0.24f)
+        }
+        val outlineSubtle = if (spec.customCardArgb == null) {
+            VPlayerColors.VelvetOutlineSubtle
+        } else {
+            blendColors(surface, onSurface, 0.14f)
+        }
+        val ornamentGrid = if (spec.customBackgroundArgb == null) {
+            blendColors(background, accent, 0.24f)
+        } else {
+            blendColors(background, accent, 0.26f)
+        }
+        val textMuted = if (spec.customBackgroundArgb == null) {
+            VPlayerColors.VelvetTextMuted
+        } else {
+            blendColors(background, onBackground, 0.60f)
+        }
+        val primaryOnSurface = if (contrastRatio(accent, surface) >= 3.0f) accent else onSurface
+        val primaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+            VPlayerColors.VelvetPrimaryContainer
+        } else {
+            blendColors(surface, accent, 0.22f)
+        }
+        val onPrimaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+            VPlayerColors.VelvetOnPrimaryContainer
+        } else {
+            bestReadableInk(primaryContainer)
+        }
+        val secondaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+            VPlayerColors.VelvetSecondaryContainer
+        } else {
+            blendColors(surface, secondary, 0.22f)
+        }
+        val onSecondaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+            VPlayerColors.VelvetOnSecondaryContainer
+        } else {
+            bestReadableInk(secondaryContainer)
+        }
+        val surfaceVariant = if (spec.customCardArgb == null && !hasCustomAccent) {
+            VPlayerColors.VelvetSurfaceElevated
+        } else {
+            blendColors(surface, accent, if (isLightBg) 0.08f else 0.12f)
+        }
+
+        val velvetColorScheme = if (isLightBg) {
+            lightColorScheme(
+                primary = accent,
+                onPrimary = onPrimary,
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = onPrimaryContainer,
+                secondary = secondary,
+                onSecondary = onSecondary,
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = onSecondaryContainer,
+                background = background,
+                onBackground = onBackground,
+                surface = surface,
+                onSurface = onSurface,
+                surfaceVariant = surfaceVariant,
+                onSurfaceVariant = onSurfaceVariant,
+                outline = outline,
+                outlineVariant = outlineSubtle,
+                error = Color(0xFFB3261E),
+                onError = Color.White,
+            )
+        } else {
+            darkColorScheme(
+                primary = accent,
+                onPrimary = onPrimary,
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = onPrimaryContainer,
+                secondary = secondary,
+                onSecondary = onSecondary,
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = onSecondaryContainer,
+                background = background,
+                onBackground = onBackground,
+                surface = surface,
+                onSurface = onSurface,
+                surfaceVariant = surfaceVariant,
+                onSurfaceVariant = onSurfaceVariant,
+                outline = outline,
+                outlineVariant = outlineSubtle,
+                error = VPlayerColors.VelvetError,
+                onError = VPlayerColors.VelvetOnError,
+            )
+        }
+
+        val velvetExtendedColors = VPlayerExtendedColors(
+            dotGrid = ornamentGrid,
+            outlineSubtle = outlineSubtle,
+            textMuted = textMuted,
+            accentRed = accent,
+            readableAccentOnSurface = primaryOnSurface,
+            onBackgroundVariant = onBackgroundVariant,
+            secondaryAccent = secondary,
+        )
+
+        val velvetShapes = when (spec.cornerStyle) {
+            VPlayerCornerStyle.SHARP -> buildShapes(VPlayerCornerStyle.ROUNDED)
+            VPlayerCornerStyle.ROUNDED -> VelvetDuskShapes
+            VPlayerCornerStyle.SOFT -> buildShapes(VPlayerCornerStyle.SOFT)
+        }
+        val velvetTypography = buildScaledTypography(
+            base = VelvetDuskTypography,
+            scale = scale,
+            shadow = textShadow,
+        )
+        val velvetScaledTextStyles = VPlayerScaledTextStyles(
+            timeCounter = VelvetDuskTimeCounterStyle.applyScaleAndShadow(scale, textShadow),
+            duration = VelvetDuskDurationTextStyle.applyScaleAndShadow(scale, textShadow),
+            monoDetail = VelvetDuskMonoDetailStyle.applyScaleAndShadow(scale, textShadow),
+        )
+
+        return ResolvedVPlayerTheme(
+            style = VPlayerThemeStyle.VELVET_DUSK,
+            ornamentStyle = VPlayerOrnamentStyle.HEARTS,
+            spacing = VPlayerSpacing.VelvetDusk,
+            fonts = VPlayerThemeFonts.VelvetDusk,
+            isLightBackground = isLightBg,
+            isLightSurface = isLightSurface,
+            colorScheme = velvetColorScheme,
+            extendedColors = velvetExtendedColors,
+            shapes = velvetShapes,
+            typography = velvetTypography,
+            scaledTextStyles = velvetScaledTextStyles,
+            textShadow = textShadow,
+        )
+    }
+
     val preset = VPlayerThemePresets.byId(spec.presetId)
     val accent = spec.customAccentArgb?.let(::toOpaqueColor) ?: preset.accent
     val background = spec.customBackgroundArgb?.let(::toOpaqueColor) ?: preset.background
@@ -376,14 +645,10 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
         accentRed = accent,
         readableAccentOnSurface = primaryOnSurface,
         onBackgroundVariant = onBackgroundVariant,
+        secondaryAccent = accent,
     )
 
     val shapes = buildShapes(spec.cornerStyle)
-    val textShadow = computeReadabilityShadow(
-        hasBackgroundImage = spec.hasBackgroundImage,
-        dimPercent = spec.safeDimPercent,
-    )
-    val scale = spec.safeFontScale
     val typography = buildScaledTypography(
         base = VPlayerTypography,
         scale = scale,
@@ -396,6 +661,10 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
     )
 
     return ResolvedVPlayerTheme(
+        style = VPlayerThemeStyle.NOTHING_DOT,
+        ornamentStyle = VPlayerOrnamentStyle.DOTS,
+        spacing = VPlayerSpacing.NothingDot,
+        fonts = VPlayerThemeFonts.NothingDot,
         isLightBackground = isLightBg,
         isLightSurface = isLightSurface,
         colorScheme = colorScheme,

@@ -76,8 +76,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vplayer.core.designsystem.R
 import com.vplayer.core.designsystem.theme.TrackTitleFontOption
-import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
 import com.vplayer.core.designsystem.theme.VPlayerColors
+import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import kotlin.math.roundToInt
 
@@ -178,7 +178,7 @@ fun EditTrackInfoDialog(
 
     val effectiveOriginalTitle = originalTitle.ifBlank { currentDisplayTitle }
     val previewTitle = titleInput.trim().ifBlank { effectiveOriginalTitle }
-    val defaultFontFamily = MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily
+    val defaultFontFamily = MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerThemeExtras.fonts.body
     val previewFontFamily = resolveTrackTitleFontFamily(selectedFontKey, defaultFontFamily)
     val isMissingRequiredFileTitle = titleInput.trim().isEmpty()
 
@@ -308,7 +308,7 @@ fun EditTrackInfoDialog(
 
                         // Compact live preview card (also shows original title subtly in header row)
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(
                                 width = 1.dp,
@@ -409,7 +409,7 @@ fun EditTrackInfoDialog(
 
                         // Compact Custom Cover & Edge Softness Card
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(
                                 width = 1.dp,
@@ -430,9 +430,9 @@ fun EditTrackInfoDialog(
                                 ) {
                                     CoverThemePreviewTile(
                                         label = stringResource(R.string.edit_info_preview_dark),
-                                        backgroundColor = VPlayerColors.DarkBackground,
-                                        borderColor = VPlayerColors.DarkOutline,
-                                        labelColor = VPlayerColors.DarkTextSecondary,
+                                        backgroundColor = VPlayerColors.PreviewDarkBackground,
+                                        borderColor = VPlayerColors.PreviewDarkBorder,
+                                        labelColor = VPlayerColors.PreviewDarkCaption,
                                         fallbackContainerColor = VPlayerColors.DarkSurface,
                                         fallbackIconTint = VPlayerColors.DarkTextMuted,
                                         bitmap = previewBitmap,
@@ -441,9 +441,9 @@ fun EditTrackInfoDialog(
                                     )
                                     CoverThemePreviewTile(
                                         label = stringResource(R.string.edit_info_preview_light),
-                                        backgroundColor = VPlayerColors.LightBackground,
-                                        borderColor = VPlayerColors.LightOutline,
-                                        labelColor = VPlayerColors.LightTextSecondary,
+                                        backgroundColor = VPlayerColors.PreviewLightBackground,
+                                        borderColor = VPlayerColors.PreviewLightBorder,
+                                        labelColor = VPlayerColors.PreviewLightCaption,
                                         fallbackContainerColor = VPlayerColors.LightSurface,
                                         fallbackIconTint = VPlayerColors.LightTextMuted,
                                         bitmap = previewBitmap,
@@ -563,7 +563,7 @@ fun EditTrackInfoDialog(
 
                         // Separate opt-in file rename toggle (OFF by default — tags only unless enabled)
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(
                                 width = 1.dp,
@@ -705,7 +705,7 @@ private fun FontPreviewTile(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = MaterialTheme.shapes.small,
         color = if (isSelected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         } else {
@@ -721,7 +721,7 @@ private fun FontPreviewTile(
         ),
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(MaterialTheme.shapes.small)
             .clickable(
                 role = Role.RadioButton,
                 onClick = onClick,
@@ -801,7 +801,7 @@ private fun CoverThemePreviewTile(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = MaterialTheme.shapes.small,
         color = backgroundColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier.testTag(testTag),
@@ -828,7 +828,7 @@ private fun CoverThemePreviewTile(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(MaterialTheme.shapes.extraSmall)
                             .background(fallbackContainerColor),
                         contentAlignment = Alignment.Center,
                     ) {

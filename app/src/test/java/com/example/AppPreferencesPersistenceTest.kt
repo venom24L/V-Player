@@ -64,4 +64,24 @@ class AppPreferencesPersistenceTest {
             store.setSortOption(sortByKey = "DATE_ADDED", sortDirectionKey = "DESC")
         }
     }
+
+    @Test
+    fun `custom home title defaults to null persists trimmed value and resets on blank`() = runBlocking {
+        val defaults = com.vplayer.core.player.engine.AppPreferences()
+        org.junit.Assert.assertNull(defaults.customHomeTitle)
+
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val writer = AppPreferencesStore(context, Dispatchers.IO)
+        try {
+            writer.setCustomHomeTitle("  My Studio  ")
+            val restored = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first()
+            assertEquals("My Studio", restored.customHomeTitle)
+
+            writer.setCustomHomeTitle("   ")
+            val reset = AppPreferencesStore(context, Dispatchers.IO).preferencesFlow.first()
+            org.junit.Assert.assertNull(reset.customHomeTitle)
+        } finally {
+            writer.setCustomHomeTitle(null)
+        }
+    }
 }

@@ -55,7 +55,7 @@ import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
 import com.vplayer.core.designsystem.components.formatDurationMs
-import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 
@@ -75,8 +75,8 @@ internal fun SmartPlaylistEntryCard(
     testTag: String,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
-    val badgeShape = RoundedCornerShape(14.dp)
+    val cardShape = MaterialTheme.shapes.large
+    val badgeShape = MaterialTheme.shapes.medium
     val accentColor = MaterialTheme.colorScheme.primary
     val gradientBrush = Brush.linearGradient(
         colors = listOf(
@@ -496,12 +496,13 @@ private fun SmartTrackRow(
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
         AlbumArtThumbnail(
             albumArtUri = track.albumArtUri,
             customCoverPath = track.coverPath,
             contentDescription = track.title,
             size = 46.dp,
-            cornerRadius = 10.dp,
+            cornerRadius = if (isHearts) null else 10.dp,
         )
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -515,7 +516,7 @@ private fun SmartTrackRow(
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontFamily = resolveTrackTitleFontFamily(
                         track.fontKey,
-                        MaterialTheme.typography.bodyLarge.fontFamily ?: VPlayerArabicFontFamily,
+                        MaterialTheme.typography.bodyLarge.fontFamily ?: VPlayerThemeExtras.fonts.body,
                     ),
                     textDirection = TextDirection.ContentOrRtl,
                 ),

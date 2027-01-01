@@ -1566,6 +1566,18 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun setThemeStyle(styleKey: String) {
+        viewModelScope.launch {
+            appPreferencesStore.setThemeStyle(styleKey)
+        }
+    }
+
+    fun setCustomHomeTitle(title: String?) {
+        viewModelScope.launch {
+            appPreferencesStore.setCustomHomeTitle(title)
+        }
+    }
+
     fun applyThemePreset(presetId: String) {
         viewModelScope.launch {
             appPreferencesStore.applyThemePreset(presetId)

@@ -446,7 +446,7 @@ private fun HiddenVideoRow(
                 modifier = Modifier
                     .width(72.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(8.dp)),
+                    .clip(MaterialTheme.shapes.small),
             ) {
                 VideoThumbnail(
                     video = video,
@@ -559,12 +559,13 @@ private fun HiddenTrackRow(
                 )
             }
 
+            val isHearts = VPlayerThemeExtras.ornamentStyle == com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle.HEARTS
             AlbumArtThumbnail(
                 albumArtUri = track.albumArtUri,
                 customCoverPath = track.coverPath,
                 contentDescription = track.title,
                 size = 44.dp,
-                cornerRadius = 8.dp,
+                cornerRadius = if (isHearts) null else 8.dp,
             )
 
             Column(

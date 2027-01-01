@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.vplayer.core.designsystem.R
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.pressScale
@@ -82,43 +83,96 @@ fun DottedDivider(
     color: Color = MaterialTheme.colorScheme.outline,
     dotDiameter: Dp = 2.2.dp,
     dotSpacing: Dp = 6.dp,
+    ornamentStyle: VPlayerOrnamentStyle = VPlayerThemeExtras.ornamentStyle,
 ) {
-    Spacer(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(dotDiameter.coerceAtLeast(2.dp))
-            .drawWithCache {
-                val diameterPx = dotDiameter.toPx()
-                val radiusPx = diameterPx / 2f
-                val stepPx = diameterPx + dotSpacing.toPx()
-                val widthPx = size.width
-                val heightPx = size.height
-                val points = if (stepPx <= 0f || widthPx <= 0f) {
-                    emptyList()
-                } else {
-                    val centerY = heightPx / 2f
-                    buildList {
-                        var x = radiusPx
-                        while (x <= widthPx - radiusPx) {
-                            add(Offset(x = x, y = centerY))
-                            x += stepPx
+    val isHearts = ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    if (isHearts) {
+        val heartSize = 10.dp
+        val lineGap = 12.dp
+        val lineStroke = 1.dp
+        Spacer(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(heartSize + 2.dp)
+                .drawWithCache {
+                    val heartPath = buildNormalizedHeartPath()
+                    val heartDiaPx = heartSize.toPx()
+                    val gapPx = lineGap.toPx()
+                    val strokePx = lineStroke.toPx()
+                    val centerX = size.width / 2f
+                    val centerY = size.height / 2f
+                    val leftEnd = (centerX - heartDiaPx / 2f - gapPx).coerceAtLeast(0f)
+                    val rightStart = (centerX + heartDiaPx / 2f + gapPx).coerceAtMost(size.width)
+                    val lineColor = color.copy(alpha = (color.alpha * 0.65f).coerceIn(0.18f, 0.72f))
+                    val heartColor = color.copy(alpha = (color.alpha * 0.9f).coerceIn(0.35f, 0.95f))
+                    onDrawBehind {
+                        if (leftEnd > 0f) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(0f, centerY),
+                                end = Offset(leftEnd, centerY),
+                                strokeWidth = strokePx,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                        drawThemeOrnament(
+                            style = VPlayerOrnamentStyle.HEARTS,
+                            color = heartColor,
+                            center = Offset(centerX, centerY),
+                            diameterPx = heartDiaPx,
+                            heartPath = heartPath,
+                        )
+                        if (rightStart < size.width) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(rightStart, centerY),
+                                end = Offset(size.width, centerY),
+                                strokeWidth = strokePx,
+                                cap = StrokeCap.Round,
+                            )
                         }
                     }
                 }
-                onDrawBehind {
-                    if (points.isNotEmpty()) {
-                        drawPoints(
-                            points = points,
-                            pointMode = PointMode.Points,
-                            color = color,
-                            strokeWidth = diameterPx,
-                            cap = StrokeCap.Round,
-                        )
+                .testTag("dotted_divider"),
+        )
+    } else {
+        Spacer(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(dotDiameter.coerceAtLeast(2.dp))
+                .drawWithCache {
+                    val diameterPx = dotDiameter.toPx()
+                    val radiusPx = diameterPx / 2f
+                    val stepPx = diameterPx + dotSpacing.toPx()
+                    val widthPx = size.width
+                    val heightPx = size.height
+                    val points = if (stepPx <= 0f || widthPx <= 0f) {
+                        emptyList()
+                    } else {
+                        val centerY = heightPx / 2f
+                        buildList {
+                            var x = radiusPx
+                            while (x <= widthPx - radiusPx) {
+                                add(Offset(x = x, y = centerY))
+                                x += stepPx
+                            }
+                        }
+                    }
+                    onDrawBehind {
+                        if (points.isNotEmpty()) {
+                            drawPoints(
+                                points = points,
+                                pointMode = PointMode.Points,
+                                color = color,
+                                strokeWidth = diameterPx,
+                                cap = StrokeCap.Round,
+                            )
+                        }
                     }
                 }
-            }
-            .testTag("dotted_divider"),
-    )
+                .testTag("dotted_divider"),
+        )
+    }
 }
 
 /**
@@ -252,6 +306,8 @@ fun GlyphProgressBar(
     indicatorRadius: Dp = 5.dp,
     onSeekFinished: (() -> Unit)? = null,
     testTag: String = "glyph_progress_bar",
+    ornamentStyle: VPlayerOrnamentStyle = VPlayerThemeExtras.ornamentStyle,
+    isPlaying: Boolean = false,
 ) {
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnSeekFinished by rememberUpdatedState(onSeekFinished)
@@ -260,6 +316,12 @@ fun GlyphProgressBar(
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
     val displayProgress = if (isDragging) dragProgress else progress.coerceIn(0f, 1f)
+    val isHearts = ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    val pulseScale = rememberCalmHeartPulseScale(
+        active = isHearts && isPlaying && !isDragging,
+        peakScale = 1.12f,
+    )
+    val effectiveIndicatorRadius = if (isHearts) 9.dp else indicatorRadius
 
     // Strictly enforce LTR coordinate and layout semantics even in Arabic RTL UI.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -312,45 +374,92 @@ fun GlyphProgressBar(
                 .testTag(testTag),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(indicatorRadius * 2 + 2.dp),
-            ) {
-                val baseRadiusPx = dotRadius.toPx()
-                val headRadiusPx = indicatorRadius.toPx()
-                val stepPx = baseRadiusPx * 2f + dotSpacing.toPx()
-                val usableWidth = size.width - headRadiusPx * 2f
-                if (stepPx <= 0f || usableWidth <= 0f) return@Canvas
+                    .height(effectiveIndicatorRadius * 2 + 6.dp)
+                    .drawWithCache {
+                        val heartPath = if (isHearts) buildNormalizedHeartPath() else null
+                        val baseRadiusPx = dotRadius.toPx()
+                        val headRadiusPx = effectiveIndicatorRadius.toPx()
+                        val trackStrokePx = 4.dp.toPx()
+                        val stepPx = baseRadiusPx * 2f + dotSpacing.toPx()
+                        val usableWidth = size.width - headRadiusPx * 2f
+                        val centerY = size.height / 2f
 
-                val dotCount = ((usableWidth / stepPx).toInt() + 1).coerceAtLeast(2)
-                val exactStep = usableWidth / (dotCount - 1).toFloat()
-                val headIndex = (displayProgress * (dotCount - 1)).roundToInt().coerceIn(0, dotCount - 1)
-                val centerY = size.height / 2f
+                        onDrawBehind {
+                            if (usableWidth <= 0f) return@onDrawBehind
 
-                for (i in 0 until dotCount) {
-                    val x = headRadiusPx + i * exactStep
-                    when {
-                        i < headIndex -> drawCircle(
-                            color = activeColor,
-                            radius = baseRadiusPx,
-                            center = Offset(x, centerY),
-                        )
+                            if (isHearts && heartPath != null) {
+                                val startX = headRadiusPx
+                                val endX = size.width - headRadiusPx
+                                val thumbX = startX + displayProgress * (endX - startX)
+                                val activeHeadScale = pulseScale.value
+                                val heartDiameter = headRadiusPx * 2f * activeHeadScale
 
-                        i == headIndex -> drawCircle(
-                            color = indicatorColor,
-                            radius = headRadiusPx,
-                            center = Offset(x, centerY),
-                        )
+                                // Smooth rounded track line
+                                drawLine(
+                                    color = inactiveColor.copy(alpha = 0.45f),
+                                    start = Offset(startX, centerY),
+                                    end = Offset(endX, centerY),
+                                    strokeWidth = trackStrokePx,
+                                    cap = StrokeCap.Round,
+                                )
+                                // Filled portion left-to-right
+                                if (thumbX > startX) {
+                                    drawLine(
+                                        color = activeColor,
+                                        start = Offset(startX, centerY),
+                                        end = Offset(thumbX, centerY),
+                                        strokeWidth = trackStrokePx,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                                // Soft glow behind the single heart thumb
+                                drawCircle(
+                                    color = indicatorColor.copy(alpha = if (isDragging) 0.34f else 0.22f),
+                                    radius = heartDiameter * 0.78f,
+                                    center = Offset(thumbX, centerY),
+                                )
+                                // Single heart thumb indicator
+                                drawThemeOrnament(
+                                    style = VPlayerOrnamentStyle.HEARTS,
+                                    color = indicatorColor,
+                                    center = Offset(thumbX, centerY),
+                                    diameterPx = heartDiameter,
+                                    heartPath = heartPath,
+                                )
+                            } else {
+                                if (stepPx <= 0f) return@onDrawBehind
+                                val dotCount = ((usableWidth / stepPx).toInt() + 1).coerceAtLeast(2)
+                                val exactStep = usableWidth / (dotCount - 1).toFloat()
+                                val headIndex = (displayProgress * (dotCount - 1)).roundToInt().coerceIn(0, dotCount - 1)
+                                for (i in 0 until dotCount) {
+                                    val x = headRadiusPx + i * exactStep
+                                    when {
+                                        i < headIndex -> drawCircle(
+                                            color = activeColor,
+                                            radius = baseRadiusPx,
+                                            center = Offset(x, centerY),
+                                        )
 
-                        else -> drawCircle(
-                            color = inactiveColor,
-                            radius = baseRadiusPx,
-                            center = Offset(x, centerY),
-                        )
-                    }
-                }
-            }
+                                        i == headIndex -> drawCircle(
+                                            color = indicatorColor,
+                                            radius = headRadiusPx,
+                                            center = Offset(x, centerY),
+                                        )
+
+                                        else -> drawCircle(
+                                            color = inactiveColor,
+                                            radius = baseRadiusPx,
+                                            center = Offset(x, centerY),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+            )
         }
     }
 }
@@ -383,10 +492,11 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
     }
-    val containerColor = if (enabled && isActive) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
-    } else {
-        Color.Transparent
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    val containerColor = when {
+        enabled && isActive -> MaterialTheme.colorScheme.primary.copy(alpha = if (isHearts) 0.18f else 0.11f)
+        enabled && isHearts -> MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+        else -> Color.Transparent
     }
     val animationsEnabled = LocalAnimationsEnabled.current
     val animatedBorderColor by animateColorAsState(
@@ -470,10 +580,11 @@ fun NothingIconButton(
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground
     }
-    val containerColor = if (enabled && isActive) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
-    } else {
-        Color.Transparent
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    val containerColor = when {
+        enabled && isActive -> MaterialTheme.colorScheme.primary.copy(alpha = if (isHearts) 0.18f else 0.11f)
+        enabled && isHearts -> MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+        else -> Color.Transparent
     }
     val animationsEnabled = LocalAnimationsEnabled.current
     val animatedBorderColor by animateColorAsState(
@@ -600,6 +711,7 @@ fun ConfirmDeleteDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag(dialogTestTag),
         title = {

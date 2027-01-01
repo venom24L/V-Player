@@ -29,6 +29,7 @@ data class VPlayerExtendedColors(
     val accentRed: Color = VPlayerColors.NothingRed,
     val readableAccentOnSurface: Color = VPlayerColors.NothingRed,
     val onBackgroundVariant: Color = VPlayerColors.DarkTextSecondary,
+    val secondaryAccent: Color = VPlayerColors.NothingRed,
 )
 
 @Immutable
@@ -40,6 +41,10 @@ data class DefaultArtworkUiState(
 val LocalVPlayerExtendedColors = staticCompositionLocalOf { VPlayerExtendedColors() }
 val LocalVPlayerThemeSpec = staticCompositionLocalOf { VPlayerThemeSpec.Default }
 val LocalVPlayerScaledTextStyles = staticCompositionLocalOf { VPlayerScaledTextStyles() }
+val LocalVPlayerThemeStyle = staticCompositionLocalOf { VPlayerThemeStyle.NOTHING_DOT }
+val LocalVPlayerOrnamentStyle = staticCompositionLocalOf { VPlayerOrnamentStyle.DOTS }
+val LocalVPlayerSpacing = staticCompositionLocalOf { VPlayerSpacing.NothingDot }
+val LocalVPlayerFonts = staticCompositionLocalOf { VPlayerThemeFonts.NothingDot }
 val LocalDefaultArtwork = staticCompositionLocalOf { DefaultArtworkUiState() }
 
 /**
@@ -117,6 +122,10 @@ fun VPlayerTheme(
         LocalVPlayerExtendedColors provides resolved.extendedColors,
         LocalVPlayerThemeSpec provides themeSpec,
         LocalVPlayerScaledTextStyles provides resolved.scaledTextStyles,
+        LocalVPlayerThemeStyle provides resolved.style,
+        LocalVPlayerOrnamentStyle provides resolved.ornamentStyle,
+        LocalVPlayerSpacing provides resolved.spacing,
+        LocalVPlayerFonts provides resolved.fonts,
         LocalAnimationsEnabled provides animationsEnabled,
         LocalDefaultArtwork provides defaultArtwork,
     ) {
@@ -138,4 +147,16 @@ object VPlayerThemeExtras {
 
     val textStyles: VPlayerScaledTextStyles
         @Composable get() = LocalVPlayerScaledTextStyles.current
+
+    val themeStyle: VPlayerThemeStyle
+        @Composable get() = LocalVPlayerThemeStyle.current
+
+    val ornamentStyle: VPlayerOrnamentStyle
+        @Composable get() = LocalVPlayerOrnamentStyle.current
+
+    val spacing: VPlayerSpacing
+        @Composable get() = LocalVPlayerSpacing.current
+
+    val fonts: VPlayerThemeFonts
+        @Composable get() = LocalVPlayerFonts.current
 }

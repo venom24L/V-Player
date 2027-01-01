@@ -116,18 +116,22 @@ import com.vplayer.core.designsystem.components.CrossfadePlayPauseIcon
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.EditTrackInfoDialog
 import com.vplayer.core.designsystem.components.GlyphProgressBar
+import com.vplayer.core.designsystem.components.HeartShape
 import com.vplayer.core.designsystem.components.NothingDotGridBackground
 import com.vplayer.core.designsystem.components.NothingIconButton
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.buildNormalizedHeartPath
 import com.vplayer.core.designsystem.components.formatDurationMs
+import com.vplayer.core.designsystem.components.rememberCalmHeartPulseScale
 import com.vplayer.core.designsystem.components.softEdgeMask
-import com.vplayer.core.designsystem.theme.DotMatrixFont
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.VPlayerMotion
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import com.vplayer.core.designsystem.theme.pressScale
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 import com.vplayer.core.player.model.EqualizerPreset
@@ -330,6 +334,29 @@ fun NowPlayingScreen(
     ) {
         NothingDotGridBackground(modifier = Modifier.fillMaxSize())
 
+        if (VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK) {
+            // Soft berry radial glow centered behind the heart-shaped cover
+            val primaryGlow = MaterialTheme.colorScheme.primary
+            val secondaryGlow = MaterialTheme.colorScheme.secondary
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to primaryGlow.copy(alpha = 0.24f),
+                                    0.38f to secondaryGlow.copy(alpha = 0.16f),
+                                    0.75f to Color.Transparent,
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.36f),
+                                radius = size.maxDimension * 0.62f,
+                            ),
+                        )
+                    },
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -415,9 +442,23 @@ fun NowPlayingScreen(
             //    LEFT: 3-dots menu + Favorite heart
             //    RIGHT: Track title (max 2 lines, ellipsis, no marquee) + Artist name, right-aligned
             val displayTitle = track?.title ?: stringResource(DsR.string.np_no_track_title)
-            val resolvedTitleFont = resolveTrackTitleFontFamily(track?.fontKey, DotMatrixFont)
+            val isVelvetTheme = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+            val baseTitleStyle = if (isVelvetTheme) {
+                MaterialTheme.typography.headlineMedium
+            } else {
+                MaterialTheme.typography.headlineSmall
+            }
+            val resolvedTitleFont = resolveTrackTitleFontFamily(
+                track?.fontKey,
+                baseTitleStyle.fontFamily ?: VPlayerThemeExtras.fonts.display,
+            )
             val displayArtist = track?.artist ?: stringResource(DsR.string.np_no_track_subtitle)
             val isFavorite = track?.isFavorite == true
+            val isHeartsTheme = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
+            val favoritePulseScale = rememberCalmHeartPulseScale(
+                active = isFavorite && playerState.isPlaying && isHeartsTheme,
+                peakScale = 1.14f,
+            )
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(
@@ -547,6 +588,13 @@ fun NowPlayingScreen(
                                 }
                             },
                             testTag = "np_favorite_button",
+                            modifier = Modifier.graphicsLayer {
+                                if (isFavorite && playerState.isPlaying && isHeartsTheme) {
+                                    val s = favoritePulseScale.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            },
                         )
                     }
 
@@ -562,10 +610,10 @@ fun NowPlayingScreen(
                         ) { (_, titleText, fontKey) ->
                             Text(
                                 text = titleText,
-                                style = MaterialTheme.typography.headlineSmall.copy(
+                                style = baseTitleStyle.copy(
                                     fontFamily = resolveTrackTitleFontFamily(fontKey, resolvedTitleFont),
                                     fontWeight = FontWeight.Bold,
-                                    lineHeight = 28.sp,
+                                    lineHeight = if (isVelvetTheme) 34.sp else 28.sp,
                                     textDirection = TextDirection.ContentOrRtl,
                                 ),
                                 color = MaterialTheme.colorScheme.onBackground,
@@ -661,6 +709,7 @@ fun NowPlayingScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     GlyphProgressBar(
                         progress = progress,
+                        isPlaying = playerState.isPlaying,
                         onSeek = { fraction ->
                             if (playerState.durationMs > 0L) {
                                 onSeekTo((fraction * playerState.durationMs).toLong())
@@ -698,7 +747,7 @@ fun NowPlayingScreen(
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(MaterialTheme.shapes.extraSmall)
                                 .semantics { contentDescription = toggleTimeCd }
                                 .clickable(
                                     role = Role.Button,
@@ -970,6 +1019,7 @@ fun NowPlayingScreen(
             onDeleteLyrics = onDeleteLyrics,
             onClearError = onClearLyricsError,
             onDismiss = { activeSheet = null },
+            isPlaying = playerState.isPlaying,
         )
 
         ActivePlayerSheet.EQUALIZER -> EqualizerBottomSheet(
@@ -1071,6 +1121,18 @@ private fun DottedArtworkFrame(
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "artwork_frame_border",
     )
+    val isVelvet = VPlayerThemeExtras.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+    if (isVelvet) {
+        VelvetHeartArtworkFrame(
+            artwork = artwork,
+            defaultFallback = defaultFallback,
+            isPlaying = isPlaying,
+            edgeSoftness = edgeSoftness,
+            contentDescription = contentDescription,
+            modifier = modifier,
+        )
+        return
+    }
     val innerShape = MaterialTheme.shapes.large
     val clampedSoftness = edgeSoftness.coerceIn(0f, 1f)
     val frameAlpha = (1f - clampedSoftness * 1.4f).coerceIn(0f, 1f)
@@ -1096,9 +1158,10 @@ private fun DottedArtworkFrame(
                                         width = 1.4.dp.toPx(),
                                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
                                     )
+                                    val radiusPx = 24.dp.toPx()
                                     drawRoundRect(
                                         color = dotOutlineColor.copy(alpha = dotOutlineColor.alpha * frameAlpha),
-                                        cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                                        cornerRadius = CornerRadius(radiusPx, radiusPx),
                                         style = stroke,
                                     )
                                 }
@@ -1137,9 +1200,10 @@ private fun DottedArtworkFrame(
                                         width = 1.4.dp.toPx(),
                                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()), 0f),
                                     )
+                                    val radiusPx = 24.dp.toPx()
                                     drawRoundRect(
                                         color = dotOutlineColor,
-                                        cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                                        cornerRadius = CornerRadius(radiusPx, radiusPx),
                                         style = stroke,
                                     )
                                 }
@@ -1186,6 +1250,140 @@ private fun DottedArtworkFrame(
                             .fillMaxSize()
                             .testTag("np_default_artwork"),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Distinct VelvetDusk heart-shaped album cover frame.
+ * Keeps the outer container strictly square for layout bounds consistency while clipping the
+ * artwork smoothly into [HeartShape] surrounded by a soft dusty-rose glow and delicate outline.
+ */
+@Composable
+private fun VelvetHeartArtworkFrame(
+    artwork: ImageBitmap?,
+    defaultFallback: ResolvedArtwork,
+    isPlaying: Boolean,
+    edgeSoftness: Float,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val outlineColor by animateColorAsState(
+        targetValue = if (isPlaying) primaryColor.copy(alpha = 0.78f) else primaryColor.copy(alpha = 0.42f),
+        animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
+        label = "velvet_heart_outline",
+    )
+    val calmPulse = rememberCalmHeartPulseScale(active = isPlaying, peakScale = 1.025f, cycleDurationMs = 1800)
+    val clampedSoftness = edgeSoftness.coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .testTag("np_album_art")
+            .drawBehind {
+                val radius = size.minDimension * 0.56f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to primaryColor.copy(alpha = if (isPlaying) 0.28f else 0.16f),
+                        0.55f to primaryColor.copy(alpha = if (isPlaying) 0.10f else 0.05f),
+                        1.0f to Color.Transparent,
+                        center = center,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                    center = center,
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.92f)
+                .graphicsLayer {
+                    if (isPlaying) {
+                        val s = calmPulse.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                }
+                .drawBehind {
+                    val heartPath = buildNormalizedHeartPath()
+                    val matrix = androidx.compose.ui.graphics.Matrix().apply {
+                        translate(size.width / 2f, size.height / 2f + size.height * 0.02f)
+                        scale(size.width * 1.01f, size.height * 1.01f)
+                    }
+                    heartPath.transform(matrix)
+                    drawPath(
+                        path = heartPath,
+                        color = outlineColor,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+                .clip(HeartShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .testTag("np_dotted_artwork_frame"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Crossfade(
+                targetState = artwork to defaultFallback,
+                animationSpec = VPlayerMotion.stateFloatSpec(animationsEnabled),
+                label = "velvet_artwork_crossfade",
+                modifier = Modifier.fillMaxSize(),
+            ) { (currentArtwork, fallback) ->
+                when {
+                    currentArtwork != null -> {
+                        Image(
+                            bitmap = currentArtwork,
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .softEdgeMask(clampedSoftness),
+                        )
+                    }
+                    fallback is ResolvedArtwork.DefaultCover -> {
+                        var defaultLoaded by remember(fallback.cacheKey) { mutableStateOf(false) }
+                        if (!defaultLoaded) {
+                            BlendedDefaultNowPlayingArtwork(
+                                contentDescription = contentDescription,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("np_default_artwork"),
+                            )
+                        }
+                        val defaultRequest = remember(fallback.uri, fallback.cacheKey) {
+                            ImageRequest.Builder(context)
+                                .data(fallback.uri)
+                                .memoryCacheKey(fallback.cacheKey)
+                                .diskCacheKey(fallback.cacheKey)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = defaultRequest,
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { defaultLoaded = true },
+                            onError = { defaultLoaded = false },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("np_default_artwork_image"),
+                        )
+                    }
+                    else -> {
+                        BlendedDefaultNowPlayingArtwork(
+                            contentDescription = contentDescription,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("np_default_artwork"),
+                        )
+                    }
                 }
             }
         }
@@ -1263,12 +1461,15 @@ private fun NothingHeroPlayPauseButton(
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "hero_play_fill",
     )
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
     val interactionSource = remember { MutableInteractionSource() }
     val clampedProgress = progress.coerceIn(0f, 1f)
+    val calmPulse = rememberCalmHeartPulseScale(active = isHearts && isPlaying, peakScale = 1.045f)
+    val buttonSize = if (isHearts) 84.dp else 76.dp
 
     Box(
         modifier = Modifier
-            .size(76.dp)
+            .size(buttonSize)
             .pressScale(interactionSource = interactionSource)
             .semantics { contentDescription = label }
             .clip(CircleShape)
@@ -1283,14 +1484,14 @@ private fun NothingHeroPlayPauseButton(
     ) {
         // Full circular progress ring replacing the old corner dot
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 3.dp.toPx()
+            val strokePx = if (isHearts) 3.5.dp.toPx() else 3.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = androidx.compose.ui.geometry.Size(
                 width = size.width - strokePx,
                 height = size.height - strokePx,
             )
             drawCircle(
-                color = trackColor,
+                color = if (isHearts) trackColor.copy(alpha = 0.42f) else trackColor,
                 radius = (size.minDimension - strokePx) / 2f,
                 style = Stroke(width = strokePx),
             )
@@ -1307,20 +1508,44 @@ private fun NothingHeroPlayPauseButton(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .size(66.dp)
-                .clip(CircleShape)
-                .border(width = 1.dp, color = innerBorderColor, shape = CircleShape)
-                .background(innerFillColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            CrossfadePlayPauseIcon(
-                isPlaying = isPlaying,
-                contentDescription = null,
-                tint = borderColor,
-                iconSize = 26.dp,
-            )
+        if (isHearts) {
+            Surface(
+                modifier = Modifier
+                    .size(70.dp)
+                    .graphicsLayer {
+                        val s = calmPulse.value
+                        scaleX = s
+                        scaleY = s
+                    },
+                shape = CircleShape,
+                color = accent,
+                shadowElevation = if (isPlaying) 12.dp else 6.dp,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    CrossfadePlayPauseIcon(
+                        isPlaying = isPlaying,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        iconSize = 32.dp,
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(66.dp)
+                    .clip(CircleShape)
+                    .border(width = 1.dp, color = innerBorderColor, shape = CircleShape)
+                    .background(innerFillColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                CrossfadePlayPauseIcon(
+                    isPlaying = isPlaying,
+                    contentDescription = null,
+                    tint = borderColor,
+                    iconSize = 26.dp,
+                )
+            }
         }
     }
 }

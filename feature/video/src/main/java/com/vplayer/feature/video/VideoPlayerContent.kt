@@ -966,7 +966,7 @@ fun VideoPlayerContent(
                     AnimatedVisibility(visible = showLockedHint, enter = fadeIn(), exit = fadeOut()) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.78f),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                         ) {
                             Text(
@@ -1127,7 +1127,7 @@ private fun VideoSeekHudCard(
 ) {
     Surface(
         color = Color.Black.copy(alpha = 0.80f),
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
         modifier = modifier.width(210.dp),
     ) {

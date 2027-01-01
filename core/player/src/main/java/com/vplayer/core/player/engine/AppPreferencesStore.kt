@@ -48,10 +48,26 @@ enum class AppLanguage(val storageKey: String, val languageTag: String?) {
 }
 
 /**
+ * Persisted top-level design template selection stored in DataStore.
+ * Kept free of Compose types so `:core:player` stays UI-independent.
+ */
+enum class AppThemeStyle(val storageKey: String) {
+    NOTHING_DOT(storageKey = "nothing_dot"),
+    VELVET_DUSK(storageKey = "velvet_dusk"),
+    ;
+
+    companion object {
+        fun fromStorageKey(raw: String?): AppThemeStyle =
+            entries.firstOrNull { it.storageKey == raw } ?: NOTHING_DOT
+    }
+}
+
+/**
  * Persisted visual theme customization settings stored in DataStore.
  * Kept free of Compose types so `:core:player` stays UI-independent.
  */
 data class AppThemePreferences(
+    val themeStyleKey: String = DEFAULT_THEME_STYLE_KEY,
     val presetId: String = DEFAULT_PRESET_ID,
     val customAccentArgb: Long? = null,
     val customBackgroundArgb: Long? = null,
@@ -62,6 +78,7 @@ data class AppThemePreferences(
     val backgroundDimPercent: Int = DEFAULT_DIM_PERCENT,
 ) {
     companion object {
+        const val DEFAULT_THEME_STYLE_KEY = "nothing_dot"
         const val DEFAULT_PRESET_ID = "nothing_black"
         const val DEFAULT_CORNER_STYLE_KEY = "rounded"
         const val DEFAULT_DIM_PERCENT = 65
@@ -100,6 +117,7 @@ data class AppPreferences(
     val defaultArtworkUri: String? = null,
     val defaultArtworkVersion: Long = 0L,
     val batteryOptimizationPromptDismissed: Boolean = false,
+    val customHomeTitle: String? = null,
 ) {
     val totalPlayTimeMs: Long
         get() = musicPlayTimeMs + videoPlayTimeMs
@@ -114,6 +132,10 @@ data class AppPreferences(
         const val DEFAULT_SORT_BY_KEY = "DATE_ADDED"
         const val DEFAULT_SORT_DIRECTION_KEY = "DESC"
         const val DEFAULT_SELECTED_TAB_KEY = "TRACKS"
+        const val MAX_CUSTOM_HOME_TITLE_LENGTH = 40
+
+        fun normalizeCustomHomeTitle(raw: String?): String? =
+            raw?.trim()?.take(MAX_CUSTOM_HOME_TITLE_LENGTH)?.takeIf { it.isNotEmpty() }
 
         fun clampSeekIntervalSeconds(seconds: Int): Int =
             seconds.coerceIn(MIN_SEEK_INTERVAL_SECONDS, MAX_SEEK_INTERVAL_SECONDS)
@@ -183,6 +205,8 @@ class AppPreferencesStore @Inject constructor(
                     prefs[KEY_SEEK_INTERVAL_SECONDS] ?: AppPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
                 ),
                 theme = AppThemePreferences(
+                    themeStyleKey = prefs[KEY_THEME_STYLE]
+                        ?: AppThemePreferences.DEFAULT_THEME_STYLE_KEY,
                     presetId = prefs[KEY_THEME_PRESET_ID] ?: AppThemePreferences.DEFAULT_PRESET_ID,
                     customAccentArgb = prefs[KEY_THEME_ACCENT_ARGB],
                     customBackgroundArgb = prefs[KEY_THEME_BG_ARGB],
@@ -209,6 +233,7 @@ class AppPreferencesStore @Inject constructor(
                 defaultArtworkUri = prefs[KEY_DEFAULT_ARTWORK_URI]?.trim()?.takeIf { it.isNotEmpty() },
                 defaultArtworkVersion = (prefs[KEY_DEFAULT_ARTWORK_VERSION] ?: 0L).coerceAtLeast(0L),
                 batteryOptimizationPromptDismissed = prefs[KEY_BATTERY_OPT_PROMPT_DISMISSED] ?: false,
+                customHomeTitle = AppPreferences.normalizeCustomHomeTitle(prefs[KEY_CUSTOM_HOME_TITLE]),
             )
         }
         .onEach { prefs ->
@@ -324,8 +349,19 @@ class AppPreferencesStore @Inject constructor(
         }
     }
 
+    suspend fun setThemeStyle(styleKey: String): Unit = withContext(ioDispatcher) {
+        val resolvedKey = AppThemeStyle.fromStorageKey(styleKey).storageKey
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_THEME_STYLE] = resolvedKey
+            prefs.remove(KEY_THEME_ACCENT_ARGB)
+            prefs.remove(KEY_THEME_BG_ARGB)
+            prefs.remove(KEY_THEME_CARD_ARGB)
+        }
+    }
+
     suspend fun applyThemePreset(presetId: String): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_THEME_STYLE] = AppThemeStyle.NOTHING_DOT.storageKey
             prefs[KEY_THEME_PRESET_ID] = presetId
             prefs.remove(KEY_THEME_ACCENT_ARGB)
             prefs.remove(KEY_THEME_BG_ARGB)
@@ -394,8 +430,20 @@ class AppPreferencesStore @Inject constructor(
         }
     }
 
+    suspend fun setCustomHomeTitle(title: String?): Unit = withContext(ioDispatcher) {
+        val cleaned = AppPreferences.normalizeCustomHomeTitle(title)
+        context.appSettingsDataStore.edit { prefs ->
+            if (cleaned == null) {
+                prefs.remove(KEY_CUSTOM_HOME_TITLE)
+            } else {
+                prefs[KEY_CUSTOM_HOME_TITLE] = cleaned
+            }
+        }
+    }
+
     suspend fun resetThemeToDefault(): Unit = withContext(ioDispatcher) {
         context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_THEME_STYLE] = AppThemePreferences.DEFAULT_THEME_STYLE_KEY
             prefs[KEY_THEME_PRESET_ID] = AppThemePreferences.DEFAULT_PRESET_ID
             prefs.remove(KEY_THEME_ACCENT_ARGB)
             prefs.remove(KEY_THEME_BG_ARGB)
@@ -471,6 +519,7 @@ class AppPreferencesStore @Inject constructor(
         val KEY_SHOW_SYSTEM_HIDDEN_FILES = booleanPreferencesKey("ui_show_system_hidden_files")
         val KEY_SAF_HIDDEN_TREE_URIS = stringSetPreferencesKey("saf_hidden_tree_uris")
         val KEY_SEEK_INTERVAL_SECONDS = intPreferencesKey("playback_seek_interval_seconds")
+        val KEY_THEME_STYLE = stringPreferencesKey("theme_style")
         val KEY_THEME_PRESET_ID = stringPreferencesKey("theme_preset_id")
         val KEY_THEME_ACCENT_ARGB = longPreferencesKey("theme_accent_argb")
         val KEY_THEME_BG_ARGB = longPreferencesKey("theme_bg_argb")
@@ -490,5 +539,6 @@ class AppPreferencesStore @Inject constructor(
         val KEY_DEFAULT_ARTWORK_URI = stringPreferencesKey("default_artwork_uri")
         val KEY_DEFAULT_ARTWORK_VERSION = longPreferencesKey("default_artwork_version")
         val KEY_BATTERY_OPT_PROMPT_DISMISSED = booleanPreferencesKey("battery_opt_prompt_dismissed")
+        val KEY_CUSTOM_HOME_TITLE = stringPreferencesKey("ui_custom_home_title")
     }
 }

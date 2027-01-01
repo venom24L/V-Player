@@ -45,7 +45,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.util.LruCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -54,7 +58,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
 import com.vplayer.core.designsystem.theme.ThemeBackgroundCache
+import com.vplayer.core.designsystem.theme.VPlayerColors
 import com.vplayer.core.designsystem.theme.VPlayerMotion
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerTheme
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import java.util.Locale
@@ -73,6 +79,7 @@ fun NothingDotGridBackground(
     backgroundImagePath: String? = VPlayerThemeExtras.themeSpec.backgroundImagePath,
     dimPercent: Int = VPlayerThemeExtras.themeSpec.safeDimPercent,
     enableBackgroundPhoto: Boolean = true,
+    ornamentStyle: VPlayerOrnamentStyle = VPlayerThemeExtras.ornamentStyle,
 ) {
     val backgroundColor = MaterialTheme.colorScheme.background
     val effectivePath = if (enableBackgroundPhoto) backgroundImagePath else null
@@ -80,7 +87,55 @@ fun NothingDotGridBackground(
         value = ThemeBackgroundCache.load(effectivePath)
     }
 
+    val isVelvet = ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val isDarkBg = backgroundColor.luminance() < 0.35f
+
     Box(modifier = modifier.background(backgroundColor)) {
+        if (isVelvet) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val topColor = if (isDarkBg) {
+                            lerp(backgroundColor, primaryColor, 0.18f)
+                        } else {
+                            lerp(backgroundColor, primaryColor, 0.10f)
+                        }
+                        val midColor = if (isDarkBg) {
+                            lerp(backgroundColor, secondaryColor, 0.08f)
+                        } else {
+                            lerp(backgroundColor, secondaryColor, 0.04f)
+                        }
+                        val bottomColor = if (isDarkBg) {
+                            lerp(backgroundColor, Color.Black, 0.25f)
+                        } else {
+                            backgroundColor
+                        }
+                        val verticalBrush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to topColor,
+                                0.45f to midColor,
+                                1.0f to bottomColor,
+                            ),
+                        )
+                        val glowBrush = Brush.radialGradient(
+                            colors = listOf(
+                                primaryColor.copy(alpha = if (isDarkBg) 0.16f else 0.10f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.16f),
+                            radius = size.maxDimension * 0.55f,
+                        )
+                        onDrawBehind {
+                            drawRect(brush = verticalBrush)
+                            drawRect(brush = glowBrush)
+                        }
+                    },
+            )
+        }
+
         val bitmap = backgroundBitmap
         if (bitmap != null) {
             Image(
@@ -99,39 +154,44 @@ fun NothingDotGridBackground(
             }
         }
 
-        val resolvedDotColor = if (bitmap != null) {
-            dotColor.copy(alpha = (dimPercent.coerceIn(0, 100) / 100f) * 0.55f)
-        } else {
-            dotColor
-        }
-        if (resolvedDotColor.alpha > 0.02f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val widthPx = size.width.roundToInt()
-                        val heightPx = size.height.roundToInt()
-                        val stepPx = dotSpacing.toPx()
-                        val dotRadiusPx = dotRadius.toPx().coerceAtLeast(0.5f)
-                        val cachedGrid = if (widthPx > 0 && heightPx > 0 && stepPx > 0f) {
-                            DotGridBitmapCache.getOrCreate(
-                                widthPx = widthPx,
-                                heightPx = heightPx,
-                                stepPx = stepPx,
-                                dotRadiusPx = dotRadiusPx,
-                                dotArgb = resolvedDotColor.toArgb(),
-                            )
-                        } else {
-                            null
-                        }
-                        val dstSize = IntSize(widthPx.coerceAtLeast(0), heightPx.coerceAtLeast(0))
-                        onDrawBehind {
-                            if (cachedGrid != null && dstSize.width > 0 && dstSize.height > 0) {
-                                drawImage(image = cachedGrid, dstSize = dstSize)
+        // Strict heart rule: NEVER draw a grid of hearts in VelvetDusk.
+        // Only draw the signature dot-matrix grid for NothingDot (DOTS).
+        if (!isVelvet) {
+            val resolvedDotColor = if (bitmap != null) {
+                dotColor.copy(alpha = (dimPercent.coerceIn(0, 100) / 100f) * 0.55f)
+            } else {
+                dotColor
+            }
+            if (resolvedDotColor.alpha > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val widthPx = size.width.roundToInt()
+                            val heightPx = size.height.roundToInt()
+                            val stepPx = dotSpacing.toPx()
+                            val dotRadiusPx = dotRadius.toPx().coerceAtLeast(0.5f)
+                            val cachedGrid = if (widthPx > 0 && heightPx > 0 && stepPx > 0f) {
+                                DotGridBitmapCache.getOrCreate(
+                                    widthPx = widthPx,
+                                    heightPx = heightPx,
+                                    stepPx = stepPx,
+                                    dotRadiusPx = dotRadiusPx,
+                                    dotArgb = resolvedDotColor.toArgb(),
+                                    ornamentStyle = VPlayerOrnamentStyle.DOTS,
+                                )
+                            } else {
+                                null
                             }
-                        }
-                    },
-            )
+                            val dstSize = IntSize(widthPx.coerceAtLeast(0), heightPx.coerceAtLeast(0))
+                            onDrawBehind {
+                                if (cachedGrid != null && dstSize.width > 0 && dstSize.height > 0) {
+                                    drawImage(image = cachedGrid, dstSize = dstSize)
+                                }
+                            }
+                        },
+                )
+            }
         }
     }
 }
@@ -142,6 +202,7 @@ private data class DotGridKey(
     val stepTenths: Int,
     val radiusTenths: Int,
     val dotArgb: Int,
+    val ornamentStyle: VPlayerOrnamentStyle,
 )
 
 private object DotGridBitmapCache {
@@ -153,6 +214,7 @@ private object DotGridBitmapCache {
         stepPx: Float,
         dotRadiusPx: Float,
         dotArgb: Int,
+        ornamentStyle: VPlayerOrnamentStyle,
     ): ImageBitmap {
         val key = DotGridKey(
             widthPx = widthPx,
@@ -160,6 +222,7 @@ private object DotGridBitmapCache {
             stepTenths = (stepPx * 10f).roundToInt(),
             radiusTenths = (dotRadiusPx * 10f).roundToInt(),
             dotArgb = dotArgb,
+            ornamentStyle = ornamentStyle,
         )
         synchronized(cache) {
             cache.get(key)?.let { return it }
@@ -169,14 +232,35 @@ private object DotGridBitmapCache {
                 style = Paint.Style.FILL
                 color = dotArgb
             }
-            var y = stepPx / 2f
-            while (y < heightPx) {
-                var x = stepPx / 2f
-                while (x < widthPx) {
-                    canvas.drawCircle(x, y, dotRadiusPx, paint)
-                    x += stepPx
+            if (ornamentStyle == VPlayerOrnamentStyle.HEARTS) {
+                val heartPath = buildAndroidNormalizedHeartPath()
+                val heartDiameter = dotRadiusPx * 2f
+                var row = 0
+                var y = stepPx / 2f
+                while (y < heightPx + heartDiameter) {
+                    val xOffset = if (row % 2 == 1) stepPx / 2f else 0f
+                    var x = stepPx / 2f + xOffset
+                    while (x < widthPx + heartDiameter) {
+                        canvas.save()
+                        canvas.translate(x, y)
+                        canvas.scale(heartDiameter, heartDiameter)
+                        canvas.drawPath(heartPath, paint)
+                        canvas.restore()
+                        x += stepPx
+                    }
+                    y += stepPx
+                    row++
                 }
-                y += stepPx
+            } else {
+                var y = stepPx / 2f
+                while (y < heightPx) {
+                    var x = stepPx / 2f
+                    while (x < widthPx) {
+                        canvas.drawCircle(x, y, dotRadiusPx, paint)
+                        x += stepPx
+                    }
+                    y += stepPx
+                }
             }
             val imageBitmap = bitmap.asImageBitmap()
             cache.put(key, imageBitmap)
@@ -186,7 +270,8 @@ private object DotGridBitmapCache {
 }
 
 /**
- * Minimalist circular status indicator dot used in Nothing OS headers and active rows.
+ * Minimalist status indicator used in headers and active rows.
+ * Renders a crisp dot in [VPlayerOrnamentStyle.DOTS] and a delicate heart in [VPlayerOrnamentStyle.HEARTS].
  */
 @Composable
 fun NothingStatusDot(
@@ -194,6 +279,8 @@ fun NothingStatusDot(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     size: Dp = 8.dp,
+    ornamentStyle: VPlayerOrnamentStyle = VPlayerThemeExtras.ornamentStyle,
+    pulseWhenActive: Boolean = false,
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     val targetColor = if (isActive) {
@@ -206,19 +293,43 @@ fun NothingStatusDot(
         animationSpec = VPlayerMotion.stateColorSpec(animationsEnabled),
         label = "status_dot_color",
     )
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .drawBehind {
-                drawCircle(color = dotColorState.value)
-            }
-            .semantics {
-                if (contentDescription != null) {
-                    this.contentDescription = contentDescription
+    if (ornamentStyle == VPlayerOrnamentStyle.HEARTS) {
+        val pillWidth = (size * 1.6f).coerceAtLeast(10.dp)
+        val pillHeight = (size * 0.55f).coerceAtLeast(4.dp)
+        Box(
+            modifier = modifier
+                .size(width = pillWidth, height = pillHeight)
+                .clip(CircleShape)
+                .drawBehind {
+                    drawRoundRect(
+                        color = dotColorState.value,
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                            this.size.height / 2f,
+                            this.size.height / 2f,
+                        ),
+                    )
                 }
-            },
-    )
+                .semantics {
+                    if (contentDescription != null) {
+                        this.contentDescription = contentDescription
+                    }
+                },
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .drawBehind {
+                    drawCircle(color = dotColorState.value)
+                }
+                .semantics {
+                    if (contentDescription != null) {
+                        this.contentDescription = contentDescription
+                    }
+                },
+        )
+    }
 }
 
 /**

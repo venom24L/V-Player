@@ -383,6 +383,13 @@
     <string name="theme_preview_track_title">نغمة الليل الهادئة</string>
     <string name="theme_preview_track_artist">فنان تجريبي</string>
     <string name="theme_preview_now_playing">قيد التشغيل الآن</string>
+    <string name="theme_style_section_title">قالب التصميم</string>
+    <string name="theme_style_nothing_dot">NothingDot</string>
+    <string name="theme_style_nothing_dot_desc">أسود OLED ونقاط كلاسيكية</string>
+    <string name="theme_style_velvet_dusk">VelvetDusk</string>
+    <string name="theme_style_velvet_dusk_desc">داكن دافئ، وردي مطفي وقلوب دقيقة</string>
+    <string name="theme_style_badge_nothing">NothingDot</string>
+    <string name="theme_style_badge_velvet">VelvetDusk</string>
     <string name="theme_presets_title">السمات الجاهزة</string>
     <string name="theme_preset_nothing_black">Nothing الأسود</string>
     <string name="theme_preset_charcoal">رمادي</string>
@@ -783,4 +790,12 @@
     <string name="settings_shuffle_custom_selected_cd">مستبعد من العشوائي</string>
     <string name="settings_shuffle_custom_unselected_cd">ضمن العشوائي</string>
     <string name="settings_shuffle_custom_unknown_artist">فنان غير معروف</string>
+
+    <!-- VelvetDusk Home Header -->
+    <string name="velvet_home_greeting_title">V-Player</string>
+    <string name="velvet_home_title_section">عنوان الشاشة الرئيسية</string>
+    <string name="velvet_home_title_subtitle">تغيير النص الظاهر أعلى الشاشة الرئيسية</string>
+    <string name="velvet_home_title_saved">تم حفظ العنوان</string>
+    <string name="velvet_edit_home_title_hint">V-Player</string>
+    <string name="velvet_edit_home_title_reset">استعادة الافتراضي</string>
 </resources>

@@ -52,7 +52,7 @@ import com.vplayer.core.designsystem.R as DsR
 import com.vplayer.core.designsystem.components.DottedDivider
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
-import com.vplayer.core.designsystem.theme.VPlayerArabicFontFamily
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.resolveTrackTitleFontFamily
 
@@ -66,8 +66,8 @@ internal fun MostPlayedPlaylistCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
-    val badgeShape = RoundedCornerShape(14.dp)
+    val cardShape = MaterialTheme.shapes.large
+    val badgeShape = MaterialTheme.shapes.medium
     val accentColor = MaterialTheme.colorScheme.primary
     val gradientBrush = Brush.linearGradient(
         colors = listOf(
@@ -347,7 +347,8 @@ private fun MostPlayedFeaturedCard(
     isPlaying: Boolean,
     onClick: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(22.dp)
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
+    val cardShape = MaterialTheme.shapes.large
     val accentColor = MaterialTheme.colorScheme.primary
     val borderColor = if (isActive) accentColor else accentColor.copy(alpha = 0.65f)
     val backgroundBrush = Brush.linearGradient(
@@ -390,7 +391,7 @@ private fun MostPlayedFeaturedCard(
                     customCoverPath = item.track.coverPath,
                     contentDescription = item.track.title,
                     size = 84.dp,
-                    cornerRadius = 16.dp,
+                    cornerRadius = if (isHearts) null else 16.dp,
                 )
                 Surface(
                     shape = CircleShape,
@@ -435,7 +436,7 @@ private fun MostPlayedFeaturedCard(
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = resolveTrackTitleFontFamily(
                             item.track.fontKey,
-                            MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerArabicFontFamily,
+                            MaterialTheme.typography.titleMedium.fontFamily ?: VPlayerThemeExtras.fonts.body,
                         ),
                         fontWeight = FontWeight.SemiBold,
                         textDirection = TextDirection.ContentOrRtl,
@@ -491,6 +492,7 @@ private fun MostPlayedTrackRow(
     isPlaying: Boolean,
     onClick: () -> Unit,
 ) {
+    val isHearts = VPlayerThemeExtras.ornamentStyle == VPlayerOrnamentStyle.HEARTS
     val accentColor = MaterialTheme.colorScheme.primary
     val artistText = item.track.artist.ifBlank { stringResource(DsR.string.ui_unknown_artist) }
     val playsLabel = pluralStringResource(
@@ -537,7 +539,7 @@ private fun MostPlayedTrackRow(
             customCoverPath = item.track.coverPath,
             contentDescription = item.track.title,
             size = 46.dp,
-            cornerRadius = 10.dp,
+            cornerRadius = if (isHearts) null else 10.dp,
         )
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -551,7 +553,7 @@ private fun MostPlayedTrackRow(
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontFamily = resolveTrackTitleFontFamily(
                         item.track.fontKey,
-                        MaterialTheme.typography.bodyLarge.fontFamily ?: VPlayerArabicFontFamily,
+                        MaterialTheme.typography.bodyLarge.fontFamily ?: VPlayerThemeExtras.fonts.body,
                     ),
                     textDirection = TextDirection.ContentOrRtl,
                 ),

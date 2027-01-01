@@ -76,6 +76,7 @@ fun SortOptionsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -174,6 +175,7 @@ fun TrackActionsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -361,7 +363,7 @@ private fun SheetActionItem(
         Box(
             modifier = Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(badgeColor),
             contentAlignment = Alignment.Center,
         ) {
@@ -646,7 +648,7 @@ fun PlaylistAddTracksDialog(
                 .padding(horizontal = 20.dp, vertical = 24.dp)
                 .widthIn(max = 520.dp)
                 .testTag("playlist_add_tracks_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             tonalElevation = 0.dp,

@@ -1294,7 +1294,7 @@ internal fun RepeatCounterPanel(
 
                     if (isEditingNumber) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.background,
                             border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
                             modifier = Modifier
@@ -1340,7 +1340,7 @@ internal fun RepeatCounterPanel(
                         }
                     } else {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.background.copy(alpha = 0.5f),
                             border = BorderStroke(
                                 width = 1.dp,

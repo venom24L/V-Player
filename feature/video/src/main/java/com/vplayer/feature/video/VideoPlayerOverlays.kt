@@ -80,6 +80,7 @@ internal fun VideoPlayerPlaylistSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag("video_player_list_sheet"),
     ) {
@@ -156,7 +157,7 @@ internal fun VideoPlayerPlaylistSheet(
                                     modifier = Modifier
                                         .width(88.dp)
                                         .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(MaterialTheme.shapes.small)
                                         .background(MaterialTheme.colorScheme.surfaceVariant),
                                 ) {
                                     VideoSheetThumbnail(
@@ -165,7 +166,7 @@ internal fun VideoPlayerPlaylistSheet(
                                     )
                                     Surface(
                                         color = Color.Black.copy(alpha = 0.78f),
-                                        shape = RoundedCornerShape(4.dp),
+                                        shape = MaterialTheme.shapes.extraSmall,
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
                                             .padding(4.dp),
@@ -470,7 +471,7 @@ private fun VideoInfoRow(
             text = value,
             style = if (monospace) {
                 MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = VPlayerThemeExtras.fonts.mono,
                     textDirection = TextDirection.ContentOrLtr,
                 )
             } else {

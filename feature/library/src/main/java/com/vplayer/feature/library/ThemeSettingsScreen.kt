@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -81,19 +82,26 @@ import com.vplayer.core.designsystem.components.NothingPillTab
 import com.vplayer.core.designsystem.components.NothingPillTabActiveStyle
 import com.vplayer.core.designsystem.components.NothingStatusDot
 import com.vplayer.core.designsystem.components.NothingSurfaceCard
+import com.vplayer.core.designsystem.components.ThemeOrnamentGlyph
 import com.vplayer.core.designsystem.components.VPlayerTransportIcons
 import com.vplayer.core.designsystem.components.VPlayerUiIcons
+import com.vplayer.core.designsystem.components.buildNormalizedHeartPath
+import com.vplayer.core.designsystem.components.drawThemeOrnament
 import com.vplayer.core.designsystem.theme.LocalAnimationsEnabled
+import com.vplayer.core.designsystem.theme.VPlayerColors
 import com.vplayer.core.designsystem.theme.VPlayerCornerStyle
+import com.vplayer.core.designsystem.theme.VPlayerOrnamentStyle
 import com.vplayer.core.designsystem.theme.VPlayerThemeExtras
 import com.vplayer.core.designsystem.theme.VPlayerThemePreset
 import com.vplayer.core.designsystem.theme.VPlayerThemePresets
 import com.vplayer.core.designsystem.theme.VPlayerThemeSpec
+import com.vplayer.core.designsystem.theme.VPlayerThemeStyle
 import com.vplayer.core.designsystem.theme.bestReadableInk
 import com.vplayer.core.designsystem.theme.contrastRatio
 import com.vplayer.core.designsystem.theme.formatHexColor
 import com.vplayer.core.designsystem.theme.parseHexColor
 import com.vplayer.core.designsystem.theme.resolveVPlayerTheme
+import com.vplayer.core.player.engine.AppPreferences
 import com.vplayer.core.player.engine.AppThemePreferences
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -120,6 +128,7 @@ private enum class ColorTarget(
  * Converts persisted [AppThemePreferences] into a Compose [VPlayerThemeSpec].
  */
 fun AppThemePreferences.toThemeSpec(): VPlayerThemeSpec = VPlayerThemeSpec(
+    themeStyle = VPlayerThemeStyle.fromKey(themeStyleKey),
     presetId = presetId,
     customAccentArgb = customAccentArgb,
     customBackgroundArgb = customBackgroundArgb,
@@ -198,10 +207,20 @@ fun ThemeSettingsRoute(
     ThemeSettingsScreen(
         themeSpec = themeSpec,
         isRtl = appPreferences.isRtl,
+        customHomeTitle = appPreferences.customHomeTitle,
+        onCustomHomeTitleChange = { title ->
+            viewModel.setCustomHomeTitle(title)
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    context.getString(DsR.string.velvet_home_title_saved),
+                )
+            }
+        },
         defaultArtworkUri = appPreferences.defaultArtworkUri,
         defaultArtworkVersion = appPreferences.defaultArtworkVersion,
         snackbarHostState = snackbarHostState,
         onSelectLayoutDirection = viewModel::setLayoutDirection,
+        onSelectThemeStyle = { style -> viewModel.setThemeStyle(style.key) },
         onSelectPreset = viewModel::applyThemePreset,
         onSelectAccentColor = viewModel::setCustomAccentColor,
         onSelectBackgroundColor = viewModel::setCustomBackgroundColor,
@@ -243,10 +262,13 @@ fun ThemeSettingsRoute(
 fun ThemeSettingsScreen(
     themeSpec: VPlayerThemeSpec,
     isRtl: Boolean = true,
+    customHomeTitle: String? = null,
+    onCustomHomeTitleChange: (String?) -> Unit = {},
     defaultArtworkUri: String? = null,
     defaultArtworkVersion: Long = 0L,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectLayoutDirection: (Boolean) -> Unit = {},
+    onSelectThemeStyle: (VPlayerThemeStyle) -> Unit = {},
     onSelectPreset: (String) -> Unit,
     onSelectAccentColor: (Long) -> Unit,
     onSelectBackgroundColor: (Long) -> Unit,
@@ -384,30 +406,80 @@ fun ThemeSettingsScreen(
                     ) {
                         when (tab) {
                             ThemeTab.COLORS -> {
-                                item(key = "theme_presets") {
+                                item(key = "theme_style_templates") {
                                     SettingsGroupCard(
-                                        title = stringResource(DsR.string.theme_presets_title),
-                                        iconPainter = painterResource(VPlayerUiIcons.Presets),
-                                        testTag = "theme_group_presets",
+                                        title = stringResource(DsR.string.theme_style_section_title),
+                                        iconPainter = painterResource(VPlayerUiIcons.Theme),
+                                        testTag = "theme_group_templates",
                                     ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState())
                                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            VPlayerThemePresets.all.forEach { preset ->
-                                                val isSelected = themeSpec.presetId == preset.id &&
-                                                    themeSpec.customAccentArgb == null &&
-                                                    themeSpec.customBackgroundArgb == null &&
-                                                    themeSpec.customCardArgb == null
-                                                ThemePresetChip(
-                                                    preset = preset,
-                                                    label = stringResource(themePresetLabelRes(preset.id)),
-                                                    isSelected = isSelected,
-                                                    onClick = { onSelectPreset(preset.id) },
-                                                )
+                                            ThemeTemplateCard(
+                                                title = stringResource(DsR.string.theme_style_nothing_dot),
+                                                subtitle = stringResource(DsR.string.theme_style_nothing_dot_desc),
+                                                background = VPlayerThemePresets.NothingBlack.background,
+                                                surface = VPlayerThemePresets.NothingBlack.surface,
+                                                accent = VPlayerThemePresets.NothingBlack.accent,
+                                                ornamentStyle = VPlayerOrnamentStyle.DOTS,
+                                                isSelected = themeSpec.themeStyle == VPlayerThemeStyle.NOTHING_DOT,
+                                                onClick = { onSelectThemeStyle(VPlayerThemeStyle.NOTHING_DOT) },
+                                                testTag = "theme_style_nothing_dot",
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            val isVelvetActive = themeSpec.themeStyle == VPlayerThemeStyle.VELVET_DUSK
+                                            ThemeTemplateCard(
+                                                title = stringResource(DsR.string.theme_style_velvet_dusk),
+                                                subtitle = stringResource(DsR.string.theme_style_velvet_dusk_desc),
+                                                background = if (isVelvetActive) resolved.colorScheme.background else VPlayerColors.VelvetBackground,
+                                                surface = if (isVelvetActive) resolved.colorScheme.surface else VPlayerColors.VelvetSurface,
+                                                accent = if (isVelvetActive) resolved.colorScheme.primary else VPlayerColors.VelvetPrimary,
+                                                ornamentStyle = VPlayerOrnamentStyle.HEARTS,
+                                                isSelected = isVelvetActive,
+                                                onClick = { onSelectThemeStyle(VPlayerThemeStyle.VELVET_DUSK) },
+                                                testTag = "theme_style_velvet_dusk",
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (themeSpec.themeStyle == VPlayerThemeStyle.VELVET_DUSK) {
+                                    item(key = "theme_home_title") {
+                                        HomeTitleEditorCard(
+                                            currentTitle = customHomeTitle,
+                                            onSaveTitle = onCustomHomeTitleChange,
+                                        )
+                                    }
+                                } else {
+                                    item(key = "theme_presets") {
+                                        SettingsGroupCard(
+                                            title = stringResource(DsR.string.theme_presets_title),
+                                            iconPainter = painterResource(VPlayerUiIcons.Presets),
+                                            testTag = "theme_group_presets",
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                VPlayerThemePresets.all.forEach { preset ->
+                                                    val isSelected = themeSpec.presetId == preset.id &&
+                                                        themeSpec.customAccentArgb == null &&
+                                                        themeSpec.customBackgroundArgb == null &&
+                                                        themeSpec.customCardArgb == null
+                                                    ThemePresetChip(
+                                                        preset = preset,
+                                                        label = stringResource(themePresetLabelRes(preset.id)),
+                                                        isSelected = isSelected,
+                                                        onClick = { onSelectPreset(preset.id) },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -813,7 +885,12 @@ private fun ThemePreviewCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        NothingStatusDot(isActive = true, contentDescription = null, size = 7.dp)
+                        NothingStatusDot(
+                            isActive = true,
+                            pulseWhenActive = true,
+                            contentDescription = null,
+                            size = 7.dp,
+                        )
                         Text(
                             text = stringResource(DsR.string.theme_preview_now_playing),
                             style = MaterialTheme.typography.labelSmall,
@@ -877,24 +954,181 @@ private fun ThemePreviewCard(
                     }
                 }
 
+                val previewOrnament = VPlayerThemeExtras.ornamentStyle
+                val activeBarColor = MaterialTheme.colorScheme.primary
+                val inactiveBarColor = MaterialTheme.colorScheme.outline
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.outline),
-                    ) {
+                    if (previewOrnament == VPlayerOrnamentStyle.HEARTS) {
+                        androidx.compose.foundation.layout.Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .then(
+                                    Modifier.background(Color.Transparent),
+                                )
+                                .clip(CircleShape)
+                                .let { mod ->
+                                    mod.then(
+                                        Modifier.drawWithPreviewHearts(
+                                            progress = 0.58f,
+                                            activeColor = activeBarColor,
+                                            inactiveColor = inactiveBarColor,
+                                        ),
+                                    )
+                                },
+                        )
+                    } else {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(0.58f)
+                                .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                        )
+                                .background(inactiveBarColor),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.58f)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(activeBarColor),
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+private fun Modifier.drawWithPreviewHearts(
+    progress: Float,
+    activeColor: Color,
+    inactiveColor: Color,
+): Modifier = drawWithCache {
+    val heartPath = buildNormalizedHeartPath()
+    val headDia = 12.dp.toPx()
+    val strokePx = 3.5.dp.toPx()
+    val startX = headDia / 2f
+    val endX = (size.width - headDia / 2f).coerceAtLeast(startX)
+    val thumbX = startX + progress.coerceIn(0f, 1f) * (endX - startX)
+    val centerY = size.height / 2f
+    onDrawBehind {
+        if (size.width <= 0f) return@onDrawBehind
+        drawLine(
+            color = inactiveColor.copy(alpha = 0.5f),
+            start = androidx.compose.ui.geometry.Offset(startX, centerY),
+            end = androidx.compose.ui.geometry.Offset(endX, centerY),
+            strokeWidth = strokePx,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+        )
+        drawLine(
+            color = activeColor,
+            start = androidx.compose.ui.geometry.Offset(startX, centerY),
+            end = androidx.compose.ui.geometry.Offset(thumbX, centerY),
+            strokeWidth = strokePx,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+        )
+        drawThemeOrnament(
+            style = VPlayerOrnamentStyle.HEARTS,
+            color = activeColor,
+            center = androidx.compose.ui.geometry.Offset(thumbX, centerY),
+            diameterPx = headDia,
+            heartPath = heartPath,
+        )
+    }
+}
+
+@Composable
+private fun ThemeTemplateCard(
+    title: String,
+    subtitle: String,
+    background: Color,
+    surface: Color,
+    accent: Color,
+    ornamentStyle: VPlayerOrnamentStyle,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val borderColor = if (isSelected) {
+        accent
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val readableTitle = remember(background) { bestReadableInk(background) }
+    val readableSubtitle = readableTitle.copy(alpha = 0.72f)
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = background,
+        border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = 96.dp)
+            .semantics {
+                this.selected = isSelected
+                this.role = Role.RadioButton
+            }
+            .testTag(testTag)
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(surface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ornamentStyle == VPlayerOrnamentStyle.HEARTS) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 12.dp, height = 6.dp)
+                                .clip(CircleShape)
+                                .background(accent),
+                        )
+                    } else {
+                        ThemeOrnamentGlyph(
+                            color = accent,
+                            size = 8.dp,
+                            style = ornamentStyle,
+                        )
+                    }
+                }
+                if (isSelected) {
+                    Icon(
+                        painter = painterResource(VPlayerUiIcons.Check),
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = readableTitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                color = readableSubtitle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1148,6 +1382,126 @@ private fun HexColorPickerRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("theme_contrast_badge"),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTitleEditorCard(
+    currentTitle: String?,
+    onSaveTitle: (String?) -> Unit,
+) {
+    val defaultTitle = stringResource(DsR.string.velvet_home_greeting_title)
+    val effectiveCurrent = currentTitle?.takeIf { it.isNotBlank() } ?: defaultTitle
+    var draft by remember(effectiveCurrent) { mutableStateOf(effectiveCurrent) }
+    val trimmedDraft = draft.trim()
+    val hasChanges = trimmedDraft != effectiveCurrent.trim()
+    val canReset = !currentTitle.isNullOrBlank() || trimmedDraft != defaultTitle
+
+    SettingsGroupCard(
+        title = stringResource(DsR.string.velvet_home_title_section),
+        subtitle = stringResource(DsR.string.velvet_home_title_subtitle),
+        iconPainter = painterResource(VPlayerUiIcons.Edit),
+        testTag = "theme_group_home_title",
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { updated ->
+                    if (updated.length <= AppPreferences.MAX_CUSTOM_HOME_TITLE_LENGTH) {
+                        draft = updated
+                    }
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    textDirection = TextDirection.ContentOrRtl,
+                ),
+                placeholder = {
+                    Text(
+                        text = stringResource(DsR.string.velvet_edit_home_title_hint),
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDirection = TextDirection.ContentOrRtl,
+                        ),
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("theme_home_title_input"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = {
+                        val valueToPersist = if (trimmedDraft.isEmpty() || trimmedDraft == defaultTitle) {
+                            null
+                        } else {
+                            trimmedDraft
+                        }
+                        onSaveTitle(valueToPersist)
+                    },
+                    enabled = hasChanges,
+                    shape = MaterialTheme.shapes.small,
+                    color = if (hasChanges) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("theme_home_title_save_button"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = stringResource(DsR.string.ui_save),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (hasChanges) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (canReset) {
+                    Surface(
+                        onClick = {
+                            draft = defaultTitle
+                            onSaveTitle(null)
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("theme_home_title_reset_button"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(DsR.string.velvet_edit_home_title_reset),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

@@ -383,6 +383,13 @@
     <string name="theme_preview_track_title">Midnight Echo</string>
     <string name="theme_preview_track_artist">Sample Artist</string>
     <string name="theme_preview_now_playing">NOW PLAYING</string>
+    <string name="theme_style_section_title">Design template</string>
+    <string name="theme_style_nothing_dot">NothingDot</string>
+    <string name="theme_style_nothing_dot_desc">OLED black &amp; classic dot matrix</string>
+    <string name="theme_style_velvet_dusk">VelvetDusk</string>
+    <string name="theme_style_velvet_dusk_desc">Warm dark plum, dusty rose &amp; delicate hearts</string>
+    <string name="theme_style_badge_nothing">NothingDot</string>
+    <string name="theme_style_badge_velvet">VelvetDusk</string>
     <string name="theme_presets_title">Presets</string>
     <string name="theme_preset_nothing_black">Nothing Black</string>
     <string name="theme_preset_charcoal">Charcoal</string>
@@ -783,4 +790,12 @@
     <string name="settings_shuffle_custom_selected_cd">Excluded from shuffle</string>
     <string name="settings_shuffle_custom_unselected_cd">Included in shuffle</string>
     <string name="settings_shuffle_custom_unknown_artist">Unknown artist</string>
+
+    <!-- VelvetDusk Home Header -->
+    <string name="velvet_home_greeting_title">V-Player</string>
+    <string name="velvet_home_title_section">Home title</string>
+    <string name="velvet_home_title_subtitle">Change the text shown at the top of the home screen</string>
+    <string name="velvet_home_title_saved">Title saved</string>
+    <string name="velvet_edit_home_title_hint">V-Player</string>
+    <string name="velvet_edit_home_title_reset">Reset</string>
 </resources>
