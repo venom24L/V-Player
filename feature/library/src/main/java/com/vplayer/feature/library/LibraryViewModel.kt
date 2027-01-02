@@ -50,11 +50,13 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -82,11 +84,13 @@ class LibraryViewModel @Inject constructor(
 ) : ViewModel() {
 
     private var refreshJob: Job? = null
+    private var resumeFollowUpJob: Job? = null
     private var lyricsScanJob: Job? = null
     private var pendingLyricsRescan = false
     private var pendingFollowUpRefresh = false
     private var pendingRefreshAfterFileEdit = false
     private var hasCompletedInitialResume = false
+    private var isForegroundResumed = false
     private val pendingTrashTracksLock = Any()
     private var pendingTrashTracks: List<MediaTrack> = emptyList()
 
@@ -617,10 +621,40 @@ class LibraryViewModel @Inject constructor(
                 isLoading.value = false
             }
         }
-        if (hasPermission.value) {
-            refreshLibrary(initial = false, silent = true)
-        } else {
+        if (!hasPermission.value) {
             isLoading.value = false
+        }
+        // Wait for the real persisted DataStore preferences before launching the initial scan so
+        // showShortAudio, showSystemHiddenFiles, and safHiddenTreeUris are honored on cold start
+        // (and never skipped in favor of default false/empty values).
+        viewModelScope.launch {
+            var previousConfig: Triple<Boolean, Boolean, Set<String>>? = null
+            appPreferencesStore.preferencesFlow
+                .map { Triple(it.showShortAudio, it.showSystemHiddenFiles, it.safHiddenTreeUris) }
+                .distinctUntilChanged()
+                .collect { config ->
+                    val prev = previousConfig
+                    previousConfig = config
+                    val shouldRefresh = when {
+                        prev == null -> hasPermission.value || (config.second && config.third.isNotEmpty())
+                        !prev.first && config.first -> true
+                        !prev.second && config.second && config.third.isNotEmpty() -> true
+                        config.second && (config.third - prev.third).isNotEmpty() -> true
+                        else -> false
+                    }
+                    if (shouldRefresh) {
+                        refreshLibrary(
+                            initial = false,
+                            silent = true,
+                            includeShortOverride = config.first,
+                            includeSystemHiddenOverride = config.second,
+                            safTreeUrisOverride = config.third,
+                        )
+                        if (prev == null && isForegroundResumed) {
+                            scheduleResumeFollowUp()
+                        }
+                    }
+                }
         }
         // Automatically copy any unexported backups in filesDir/vplayer_edit_backups
         // to Music/V-Player Recovered off the main thread without deleting backups.
@@ -673,6 +707,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun onForegroundResumed() {
+        isForegroundResumed = true
         mediaStoreChangeObserver.start(viewModelScope) {
             if (mediaLibraryRepository.isFileEditInProgress.value) {
                 pendingRefreshAfterFileEdit = true
@@ -683,17 +718,41 @@ class LibraryViewModel @Inject constructor(
         }
         if (!hasCompletedInitialResume) {
             hasCompletedInitialResume = true
+            // Initial scan is triggered once persisted preferences load; still run a bounded
+            // foreground catch-up check in case MediaStore is mid-indexing at launch.
+            if (hasPermission.value) {
+                scheduleResumeFollowUp()
+            }
             return
         }
         // Check for files added, deleted, or renamed while the app was in background.
         refreshLibrary(initial = false, silent = true)
+        if (hasPermission.value) {
+            scheduleResumeFollowUp()
+        }
     }
 
     fun onForegroundPaused() {
+        isForegroundResumed = false
+        resumeFollowUpJob?.cancel()
+        resumeFollowUpJob = null
         mediaStoreChangeObserver.stop()
     }
 
+    private fun scheduleResumeFollowUp() {
+        resumeFollowUpJob?.cancel()
+        resumeFollowUpJob = viewModelScope.launch {
+            delay(com.vplayer.core.data.local.mediastore.ChangeDebouncer.DEFAULT_FOLLOW_UP_DELAY_MS)
+            if (isForegroundResumed && hasPermission.value) {
+                refreshLibrary(initial = false, silent = true)
+            }
+        }
+    }
+
     override fun onCleared() {
+        isForegroundResumed = false
+        resumeFollowUpJob?.cancel()
+        resumeFollowUpJob = null
         mediaStoreChangeObserver.stop()
         super.onCleared()
     }

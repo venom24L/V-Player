@@ -1,5 +1,6 @@
 package com.vplayer.core.designsystem.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -196,6 +197,7 @@ fun NothingPillTab(
     isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    @DrawableRes leadingIconRes: Int? = null,
     activeStyle: NothingPillTabActiveStyle = NothingPillTabActiveStyle.FILLED_WHITE,
     useExternalIndicator: Boolean = false,
     testTag: String = "nothing_pill_tab",
@@ -276,13 +278,30 @@ fun NothingPillTab(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (leadingIconRes != null) 14.dp else 16.dp,
+                    vertical = 8.dp,
+                ),
+            ) {
+                if (leadingIconRes != null) {
+                    Icon(
+                        painter = painterResource(leadingIconRes),
+                        contentDescription = null,
+                        tint = animatedContentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = animatedContentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

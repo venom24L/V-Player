@@ -2,6 +2,7 @@ package com.vplayer.feature.library
 
 import android.app.Activity
 import android.net.Uri
+import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -71,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -1079,6 +1081,7 @@ fun LibraryScreen(
                                     audioTabs.forEach { tab ->
                                         VelvetFilterChipTab(
                                             label = stringResource(tab.labelRes),
+                                            iconRes = tab.iconRes,
                                             isSelected = currentTab == tab,
                                             onClick = { onSelectTab(tab) },
                                             testTag = "library_tab_${tab.name.lowercase()}",
@@ -1097,6 +1100,7 @@ fun LibraryScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             VelvetFilterChipTab(
                                 label = stringResource(LibraryTab.VIDEOS.labelRes),
+                                iconRes = LibraryTab.VIDEOS.iconRes,
                                 isSelected = currentTab == LibraryTab.VIDEOS,
                                 onClick = { onSelectTab(LibraryTab.VIDEOS) },
                                 testTag = "library_tab_videos",
@@ -1224,6 +1228,7 @@ fun LibraryScreen(
                                         val label = stringResource(tab.labelRes)
                                         NothingPillTab(
                                             label = label,
+                                            leadingIconRes = tab.iconRes,
                                             isSelected = currentTab == tab,
                                             useExternalIndicator = currentTab != LibraryTab.VIDEOS && hasActiveBounds,
                                             onClick = { onSelectTab(tab) },
@@ -1253,6 +1258,7 @@ fun LibraryScreen(
 
                             NothingPillTab(
                                 label = stringResource(LibraryTab.VIDEOS.labelRes),
+                                leadingIconRes = LibraryTab.VIDEOS.iconRes,
                                 isSelected = currentTab == LibraryTab.VIDEOS,
                                 useExternalIndicator = false,
                                 onClick = { onSelectTab(LibraryTab.VIDEOS) },
@@ -2020,24 +2026,26 @@ internal fun TracksListContent(
 @Composable
 private fun VelvetFilterChipTab(
     label: String,
+    @DrawableRes iconRes: Int? = null,
     isSelected: Boolean,
     onClick: () -> Unit,
     testTag: String,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     val containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primary
+        colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+        colorScheme.surface
     }
     val contentColor = if (isSelected) {
-        MaterialTheme.colorScheme.onPrimary
+        colorScheme.onPrimary
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        colorScheme.onSurfaceVariant
     }
     val border = if (isSelected) {
         null
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+        BorderStroke(1.dp, colorScheme.outline)
     }
 
     Box(
@@ -2054,16 +2062,33 @@ private fun VelvetFilterChipTab(
             color = containerColor,
             contentColor = contentColor,
             border = border,
-            tonalElevation = if (isSelected) 4.dp else 0.dp,
-            shadowElevation = if (isSelected) 4.dp else 0.dp,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (iconRes != null) 14.dp else 18.dp,
+                    vertical = 9.dp,
+                ),
+            ) {
+                if (iconRes != null) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -2648,9 +2673,14 @@ private fun FavoritesPlaylistCard(
     val badgeShape = MaterialTheme.shapes.medium
     val pillShape = CircleShape
     val accentColor = MaterialTheme.colorScheme.primary
+    val gradientStart = lerp(
+        MaterialTheme.colorScheme.surface,
+        MaterialTheme.colorScheme.primaryContainer,
+        0.45f,
+    )
     val gradientBrush = Brush.linearGradient(
         colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            gradientStart,
             MaterialTheme.colorScheme.surface,
         ),
     )
@@ -2664,7 +2694,7 @@ private fun FavoritesPlaylistCard(
             .clickable(enabled = enabled, onClick = onClick)
             .testTag("favorites_playlist_card"),
         shape = cardShape,
-        color = Color.Transparent,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.25.dp, accentColor.copy(alpha = 0.65f)),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,

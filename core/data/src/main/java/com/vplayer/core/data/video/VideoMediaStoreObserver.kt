@@ -3,8 +3,10 @@ package com.vplayer.core.data.video
 import android.content.ContentResolver
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import com.vplayer.core.data.local.mediastore.ChangeDebouncer
 import com.vplayer.core.data.local.mediastore.MediaStoreChangeObserver
 import kotlinx.coroutines.CoroutineScope
@@ -14,14 +16,19 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Foreground-only [ContentObserver] watching strictly `MediaStore.Video` collections.
- * Collapses burst notifications (recording, downloads, deletes, renames) through [ChangeDebouncer].
+ * Collapses burst notifications (recording, downloads, deletes, renames) through [ChangeDebouncer]
+ * and schedules one bounded catch-up pass so videos that finish indexing slightly later appear automatically.
  * Register on `ON_RESUME` via [start] and always unregister on `ON_PAUSE`/`onDispose` via [stop].
  */
 class VideoMediaStoreObserver(
     private val contentResolver: ContentResolver,
     debounceMs: Long = DEFAULT_DEBOUNCE_MS,
+    followUpDelayMs: Long = ChangeDebouncer.DEFAULT_FOLLOW_UP_DELAY_MS,
 ) {
-    private val debouncer = ChangeDebouncer(debounceMs = debounceMs)
+    private val debouncer = ChangeDebouncer(
+        debounceMs = debounceMs,
+        followUpDelayMs = followUpDelayMs,
+    )
     private var observer: ContentObserver? = null
     private var isRegistered = false
 
@@ -35,12 +42,24 @@ class VideoMediaStoreObserver(
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 debouncer.trigger(scope, onVideosChanged)
             }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?, flags: Int) {
+                debouncer.trigger(scope, onVideosChanged)
+            }
         }
-        val videoUri = MediaStoreChangeObserver.videoCollectionUri()
-        val registered = runCatching {
-            contentResolver.registerContentObserver(videoUri, true, contentObserver)
-        }.isSuccess
-        if (registered) {
+        val urisToWatch = linkedSetOf(MediaStoreChangeObserver.videoCollectionUri()).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY))
+            }
+        }
+        var registeredAny = false
+        for (videoUri in urisToWatch) {
+            val ok = runCatching {
+                contentResolver.registerContentObserver(videoUri, true, contentObserver)
+            }.isSuccess
+            if (ok) registeredAny = true
+        }
+        if (registeredAny) {
             observer = contentObserver
             isRegistered = true
         }

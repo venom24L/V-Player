@@ -1036,11 +1036,15 @@ class PlaybackService : MediaSessionService() {
         val blockedBySleepTimer = sleepTimerManager.onTrackEnded()
         val remainingAfter = trackRepeatController.onTrackCompletedNaturally()
         val nextTrackId = exo.getMediaItemAt(nextIndex).mediaId.toLongOrNull()
+        val isCustomRepeatTransition = !blockedBySleepTimer &&
+            nextTrackId != null &&
+            nextTrackId == finishedTrackId &&
+            nextIndex == exo.currentMediaItemIndex
         cancelPlayCountThresholdCheck()
         manualPlayCountTracker.onNaturalTransitionEvents(
             previousTrackId = finishedTrackId,
             newTrackId = if (blockedBySleepTimer) null else nextTrackId,
-            isRepeatTransition = false,
+            isRepeatTransition = isCustomRepeatTransition,
             remainingRepeatCountAfter = remainingAfter,
             blockedBySleepTimer = blockedBySleepTimer,
         ).forEach { event ->

@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -172,7 +173,7 @@ fun DottedSearchBar(
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = VPlayerThemeExtras.colors.textMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -504,13 +505,22 @@ fun LibraryTrackItemRow(
         )
         return
     }
-    val activeFrameColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isSelected) 0.9f else 0.55f)
+    val activeFrameColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    }
     val activeFrameShape = MaterialTheme.shapes.medium
+    val selectedRowColor = lerp(
+        MaterialTheme.colorScheme.surface,
+        MaterialTheme.colorScheme.primary,
+        0.14f,
+    )
     val frameModifier = when {
         isSelected -> Modifier
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(activeFrameShape)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+            .background(selectedRowColor)
             .border(width = 1.dp, color = activeFrameColor, shape = activeFrameShape)
 
         isActive -> Modifier
@@ -540,7 +550,7 @@ fun LibraryTrackItemRow(
         modifier = modifier
             .fillMaxWidth()
             .then(frameModifier)
-            .heightIn(min = 64.dp)
+            .heightIn(min = 68.dp)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -548,7 +558,7 @@ fun LibraryTrackItemRow(
                     onLongClick()
                 },
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -663,40 +673,46 @@ private fun VelvetTrackCard(
     removeTestTag: String?,
     modifier: Modifier = Modifier,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(24.dp)
+    // Single solid opaque surface with zero tonal/shadow elevation bleed so no inner rectangle appears.
     val containerColor = when {
-        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-        isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.56f)
-        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+        isSelected -> lerp(colorScheme.surface, colorScheme.primary, 0.16f)
+        isActive -> colorScheme.primaryContainer
+        else -> colorScheme.surface
     }
     val borderColor = when {
-        isSelected -> MaterialTheme.colorScheme.primary
-        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+        isSelected || isActive -> colorScheme.primary
+        else -> colorScheme.outline
     }
     val borderWidth = if (isActive || isSelected) 1.4.dp else 1.dp
+    val titleColor = when {
+        isSelected || isActive -> colorScheme.primary
+        else -> colorScheme.onSurface
+    }
+    val secondaryColor = colorScheme.onSurfaceVariant
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp)
-            .clip(cardShape)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
             .testTag("track_row_${track.id}"),
         shape = cardShape,
         color = containerColor,
+        contentColor = colorScheme.onSurface,
         border = BorderStroke(borderWidth, borderColor),
-        tonalElevation = if (isActive) 4.dp else 1.dp,
-        shadowElevation = if (isActive) 6.dp else 2.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 84.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .heightIn(min = 88.dp)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AlbumArtThumbnail(
@@ -711,7 +727,7 @@ private fun VelvetTrackCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -729,11 +745,7 @@ private fun VelvetTrackCard(
                             ),
                             textDirection = TextDirection.ContentOrRtl,
                         ),
-                        color = if (isActive || isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onBackground
-                        },
+                        color = titleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -744,7 +756,7 @@ private fun VelvetTrackCard(
                     style = MaterialTheme.typography.bodyMedium.copy(
                         textDirection = TextDirection.ContentOrRtl,
                     ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = secondaryColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -752,7 +764,7 @@ private fun VelvetTrackCard(
                 Text(
                     text = formatDurationMs(track.durationMs),
                     style = VPlayerThemeExtras.textStyles.duration,
-                    color = VPlayerThemeExtras.colors.textMuted,
+                    color = secondaryColor,
                     maxLines = 1,
                 )
             }
@@ -919,13 +931,13 @@ fun MiniPlayerBar(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(cardShape)
                 .testTag("mini_player_bar"),
             shape = cardShape,
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, cardBorderColor),
             tonalElevation = 0.dp,
-            shadowElevation = 4.dp,
+            shadowElevation = 0.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -970,7 +982,7 @@ fun MiniPlayerBar(
                                     ),
                                     textDirection = TextDirection.ContentOrRtl,
                                 ),
-                                color = MaterialTheme.colorScheme.onBackground,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -992,7 +1004,7 @@ fun MiniPlayerBar(
                             Text(
                                 text = "·",
                                 style = VPlayerThemeExtras.textStyles.duration,
-                                color = VPlayerThemeExtras.colors.textMuted,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Box(
                                 modifier = Modifier
@@ -1062,7 +1074,7 @@ fun MiniPlayerBar(
                                     CrossfadePlayPauseIcon(
                                         isPlaying = playerState.isPlaying,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        tint = MaterialTheme.colorScheme.onSurface,
                                         iconSize = 20.dp,
                                     )
                                 }
@@ -1073,7 +1085,7 @@ fun MiniPlayerBar(
                                 contentDescription = stringResource(DsR.string.player_cd_next),
                                 visualSize = 42.dp,
                                 iconSize = 20.dp,
-                                tintOverride = MaterialTheme.colorScheme.onBackground,
+                                tintOverride = MaterialTheme.colorScheme.onSurface,
                                 onClick = onSkipNext,
                                 testTag = "mini_player_next",
                             )
@@ -1143,13 +1155,13 @@ private fun VelvetFloatingMiniPlayer(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(CircleShape)
                 .testTag("mini_player_bar"),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            border = BorderStroke(1.2.dp, primaryColor.copy(alpha = 0.36f)),
-            tonalElevation = 4.dp,
-            shadowElevation = 14.dp,
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.2.dp, if (isPlaying) primaryColor else MaterialTheme.colorScheme.outline),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -1194,7 +1206,7 @@ private fun VelvetFloatingMiniPlayer(
                                     ),
                                     textDirection = TextDirection.ContentOrRtl,
                                 ),
-                                color = MaterialTheme.colorScheme.onBackground,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1216,7 +1228,7 @@ private fun VelvetFloatingMiniPlayer(
                             Text(
                                 text = "·",
                                 style = VPlayerThemeExtras.textStyles.duration,
-                                color = VPlayerThemeExtras.colors.textMuted,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Box(
                                 modifier = Modifier
@@ -1286,7 +1298,7 @@ private fun VelvetFloatingMiniPlayer(
                                 contentDescription = stringResource(DsR.string.player_cd_next),
                                 visualSize = 40.dp,
                                 iconSize = 18.dp,
-                                tintOverride = MaterialTheme.colorScheme.onBackground,
+                                tintOverride = MaterialTheme.colorScheme.onSurface,
                                 onClick = onSkipNext,
                                 testTag = "mini_player_next",
                             )

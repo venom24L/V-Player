@@ -481,20 +481,35 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
     if (spec.themeStyle == VPlayerThemeStyle.VELVET_DUSK) {
         val accent = spec.customAccentArgb?.let(::toOpaqueColor) ?: VPlayerColors.VelvetPrimary
         val background = spec.customBackgroundArgb?.let(::toOpaqueColor) ?: VPlayerColors.VelvetBackground
-        val surface = spec.customCardArgb?.let(::toOpaqueColor) ?: VPlayerColors.VelvetSurface
 
         val onBackground = if (spec.customBackgroundArgb == null) {
             VPlayerColors.VelvetTextPrimary
         } else {
-            bestReadableInk(background, darkInk = Color(0xFF1F1218), lightInk = VPlayerColors.VelvetTextPrimary)
+            bestReadableInk(
+                background,
+                darkInk = VPlayerColors.VelvetLightTextPrimary,
+                lightInk = VPlayerColors.VelvetTextPrimary,
+            )
         }
-        val onSurface = if (spec.customCardArgb == null) {
-            VPlayerColors.VelvetTextPrimary
-        } else {
-            bestReadableInk(surface, darkInk = Color(0xFF1F1218), lightInk = VPlayerColors.VelvetTextPrimary)
-        }
-        val onPrimary = bestReadableInk(accent, darkInk = VPlayerColors.VelvetOnPrimary, lightInk = VPlayerColors.VelvetTextPrimary)
         val isLightBg = onBackground.luminance() < 0.5f
+
+        val surface = spec.customCardArgb?.let(::toOpaqueColor)
+            ?: if (isLightBg) VPlayerColors.VelvetLightSurface else VPlayerColors.VelvetSurface
+
+        val onSurface = if (spec.customCardArgb == null) {
+            if (isLightBg) VPlayerColors.VelvetLightTextPrimary else VPlayerColors.VelvetTextPrimary
+        } else {
+            bestReadableInk(
+                surface,
+                darkInk = VPlayerColors.VelvetLightTextPrimary,
+                lightInk = VPlayerColors.VelvetTextPrimary,
+            )
+        }
+        val onPrimary = bestReadableInk(
+            accent,
+            darkInk = VPlayerColors.VelvetOnPrimary,
+            lightInk = VPlayerColors.VelvetTextPrimary,
+        )
         val isLightSurface = onSurface.luminance() < 0.5f
 
         val hasCustomAccent = spec.customAccentArgb != null
@@ -509,61 +524,71 @@ fun resolveVPlayerTheme(spec: VPlayerThemeSpec): ResolvedVPlayerTheme {
             VPlayerColors.VelvetOnSecondary
         }
 
-        val onBackgroundVariant = if (spec.customBackgroundArgb == null) {
-            VPlayerColors.VelvetTextSecondary
-        } else {
-            accessibleVariantInk(background, onBackground, minContrast = 4.6f)
+        val onBackgroundVariant = when {
+            spec.customBackgroundArgb == null -> VPlayerColors.VelvetTextSecondary
+            isLightBg && contrastRatio(VPlayerColors.VelvetLightTextSecondary, background) >= 4.5f ->
+                VPlayerColors.VelvetLightTextSecondary
+            else -> accessibleVariantInk(background, onBackground, minContrast = 4.6f)
         }
-        val onSurfaceVariant = if (spec.customCardArgb == null) {
-            VPlayerColors.VelvetTextSecondary
-        } else {
-            accessibleVariantInk(surface, onSurface, minContrast = 4.6f)
+        val onSurfaceVariant = when {
+            spec.customCardArgb == null && isLightSurface -> VPlayerColors.VelvetLightTextSecondary
+            spec.customCardArgb == null -> VPlayerColors.VelvetTextSecondary
+            isLightSurface && contrastRatio(VPlayerColors.VelvetLightTextSecondary, surface) >= 4.5f ->
+                VPlayerColors.VelvetLightTextSecondary
+            else -> accessibleVariantInk(surface, onSurface, minContrast = 4.6f)
         }
-        val outline = if (spec.customCardArgb == null) {
-            VPlayerColors.VelvetOutline
-        } else {
-            blendColors(surface, onSurface, 0.24f)
+        val outline = when {
+            spec.customCardArgb == null && isLightSurface -> VPlayerColors.VelvetLightOutline
+            spec.customCardArgb == null -> VPlayerColors.VelvetOutline
+            isLightSurface -> blendColors(surface, onSurface, 0.20f)
+            else -> blendColors(surface, onSurface, 0.24f)
         }
-        val outlineSubtle = if (spec.customCardArgb == null) {
-            VPlayerColors.VelvetOutlineSubtle
-        } else {
-            blendColors(surface, onSurface, 0.14f)
+        val outlineSubtle = when {
+            spec.customCardArgb == null && isLightSurface -> blendColors(surface, VPlayerColors.VelvetLightOutline, 0.65f)
+            spec.customCardArgb == null -> VPlayerColors.VelvetOutlineSubtle
+            isLightSurface -> blendColors(surface, onSurface, 0.12f)
+            else -> blendColors(surface, onSurface, 0.14f)
         }
-        val ornamentGrid = if (spec.customBackgroundArgb == null) {
-            blendColors(background, accent, 0.24f)
-        } else {
-            blendColors(background, accent, 0.26f)
-        }
-        val textMuted = if (spec.customBackgroundArgb == null) {
-            VPlayerColors.VelvetTextMuted
-        } else {
-            blendColors(background, onBackground, 0.60f)
+        val ornamentGrid = blendColors(background, accent, if (isLightBg) 0.26f else 0.24f)
+        val textMuted = when {
+            spec.customBackgroundArgb == null -> VPlayerColors.VelvetTextMuted
+            isLightBg && contrastRatio(VPlayerColors.VelvetLightTextSecondary, background) >= 4.5f ->
+                VPlayerColors.VelvetLightTextSecondary
+            else -> blendColors(background, onBackground, 0.60f)
         }
         val primaryOnSurface = if (contrastRatio(accent, surface) >= 3.0f) accent else onSurface
-        val primaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+        val primaryContainer = if (spec.customCardArgb == null && !hasCustomAccent && !isLightSurface) {
             VPlayerColors.VelvetPrimaryContainer
         } else {
-            blendColors(surface, accent, 0.22f)
+            blendColors(surface, accent, if (isLightSurface) 0.16f else 0.22f)
         }
-        val onPrimaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+        val onPrimaryContainer = if (spec.customCardArgb == null && !hasCustomAccent && !isLightSurface) {
             VPlayerColors.VelvetOnPrimaryContainer
         } else {
-            bestReadableInk(primaryContainer)
+            bestReadableInk(
+                primaryContainer,
+                darkInk = VPlayerColors.VelvetLightTextPrimary,
+                lightInk = VPlayerColors.VelvetTextPrimary,
+            )
         }
-        val secondaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+        val secondaryContainer = if (spec.customCardArgb == null && !hasCustomAccent && !isLightSurface) {
             VPlayerColors.VelvetSecondaryContainer
         } else {
-            blendColors(surface, secondary, 0.22f)
+            blendColors(surface, secondary, if (isLightSurface) 0.14f else 0.22f)
         }
-        val onSecondaryContainer = if (spec.customCardArgb == null && !hasCustomAccent) {
+        val onSecondaryContainer = if (spec.customCardArgb == null && !hasCustomAccent && !isLightSurface) {
             VPlayerColors.VelvetOnSecondaryContainer
         } else {
-            bestReadableInk(secondaryContainer)
+            bestReadableInk(
+                secondaryContainer,
+                darkInk = VPlayerColors.VelvetLightTextPrimary,
+                lightInk = VPlayerColors.VelvetTextPrimary,
+            )
         }
-        val surfaceVariant = if (spec.customCardArgb == null && !hasCustomAccent) {
+        val surfaceVariant = if (spec.customCardArgb == null && !hasCustomAccent && !isLightSurface) {
             VPlayerColors.VelvetSurfaceElevated
         } else {
-            blendColors(surface, accent, if (isLightBg) 0.08f else 0.12f)
+            blendColors(surface, accent, if (isLightSurface) 0.08f else 0.12f)
         }
 
         val velvetColorScheme = if (isLightBg) {

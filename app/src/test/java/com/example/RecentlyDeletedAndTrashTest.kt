@@ -873,6 +873,70 @@ class RecentlyDeletedAndTrashTest {
             outsideFile.delete()
         }
 
+    @Test
+    fun `hidden short audio track remains in hidden files when sync runs with includeShortAudio false`(): Unit =
+        runBlocking {
+            val app: Application = ApplicationProvider.getApplicationContext()
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+
+            val provider = FakeMediaStoreTrashProvider(
+                rows = mutableListOf(
+                    FakeMediaRow(
+                        id = 701L,
+                        displayName = "Full Song.mp3",
+                        title = "Full Song",
+                        artist = "Artist A",
+                        album = "Album A",
+                        relativePath = "Music/",
+                        durationMs = 200_000L,
+                        sizeBytes = 4_000_000L,
+                        isTrashed = false,
+                        dateExpiresSec = 0L,
+                    ),
+                    FakeMediaRow(
+                        id = 702L,
+                        displayName = "Short Hidden Clip.mp3",
+                        title = "Short Hidden Clip",
+                        artist = "Artist B",
+                        album = "Album B",
+                        relativePath = "Music/",
+                        durationMs = 8_000L,
+                        sizeBytes = 250_000L,
+                        isTrashed = false,
+                        dateExpiresSec = 0L,
+                    ),
+                ),
+            )
+            registerFakeMediaProvider(provider)
+
+            val db = Room.inMemoryDatabaseBuilder(app, VPlayerDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            dbToClose = db
+            val repo = createRepository(app, db)
+
+            // Initial scan with short audio enabled indexes both tracks.
+            val initialSync = repo.refreshAudioLibrary(includeShortAudio = true)
+            assertTrue(initialSync is LibrarySyncResult.Success)
+            repo.setTrackHidden(702L, true)
+
+            assertEquals(listOf(701L), repo.observeAudioTracks().first().map { it.id })
+            assertEquals(listOf(702L), repo.observeHiddenTracks(MediaType.AUDIO).first().map { it.id })
+
+            // Subsequent scan with includeShortAudio = false skips <15s rows in AudioScanner;
+            // the hidden short track must stay in Room and remain visible in Hidden Files.
+            val shortExcludedSync = repo.refreshAudioLibrary(includeShortAudio = false)
+            assertTrue(shortExcludedSync is LibrarySyncResult.Success)
+            assertEquals(listOf(701L), repo.observeAudioTracks().first().map { it.id })
+            assertEquals(listOf(702L), repo.observeHiddenTracks(MediaType.AUDIO).first().map { it.id })
+
+            // Re-scanning with short audio enabled keeps it hidden (not leaked to visible library).
+            val fullRescan = repo.refreshAudioLibrary(includeShortAudio = true)
+            assertTrue(fullRescan is LibrarySyncResult.Success)
+            assertEquals(listOf(701L), repo.observeAudioTracks().first().map { it.id })
+            assertEquals(listOf(702L), repo.observeHiddenTracks(MediaType.AUDIO).first().map { it.id })
+        }
+
     private fun dummyIntentSenderRequest(context: Context, requestCode: Int): IntentSenderRequest {
         val pi = PendingIntent.getActivity(
             context,

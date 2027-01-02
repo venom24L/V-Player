@@ -48,6 +48,7 @@ class ManualPlayCountTracker(
     }
 
     private var pendingManualTrackId: Long? = null
+    private var currentTrackId: Long? = null
     private var activeTrackId: Long? = null
     private var activeOrigin: SessionOrigin? = null
     private var activePlayNextToken: String? = null
@@ -56,6 +57,7 @@ class ManualPlayCountTracker(
     private var playingSinceMs: Long? = null
     private var hasCountedActiveSession: Boolean = false
     private var isUserRepeatArmed: Boolean = false
+    private var repeatArmedTrackId: Long? = null
     private var inUserRepeatPlay: Boolean = false
     private var isCurrentlyPlaying: Boolean = false
     private var lastSkippedOrUnconsumedPlayNextToken: String? = null
@@ -138,6 +140,7 @@ class ManualPlayCountTracker(
 
         clearActiveSession()
         pendingManualTrackId = null
+        currentTrackId = trackId
         isCurrentlyPlaying = isPlaying
 
         if (trackId != null && origin != null) {
@@ -176,15 +179,15 @@ class ManualPlayCountTracker(
         val shouldArm = normalized == TrackRepeatController.INFINITE_COUNT ||
             normalized > TrackRepeatController.DEFAULT_COUNT
         if (shouldArm) {
-            val matchesActiveManual = trackId != null &&
-                activeTrackId == trackId &&
-                activeOrigin == SessionOrigin.MANUAL
-            val matchesPendingManual = trackId != null && pendingManualTrackId == trackId
-            if (matchesActiveManual || matchesPendingManual) {
+            val matchesActive = trackId != null &&
+                (activeTrackId == trackId || currentTrackId == trackId || pendingManualTrackId == trackId)
+            if (matchesActive) {
                 isUserRepeatArmed = true
+                repeatArmedTrackId = trackId
             }
         } else {
             isUserRepeatArmed = false
+            repeatArmedTrackId = null
             inUserRepeatPlay = false
         }
     }
@@ -318,27 +321,12 @@ class ManualPlayCountTracker(
         blockedBySleepTimer: Boolean,
     ): List<ManualPlayCountEvent> {
         val activeId = activeTrackId
-        if (previousTrackId == null || activeId == null || previousTrackId != activeId) {
-            if (!isRepeatTransition || newTrackId != pendingManualTrackId) {
-                captureUnconsumedActivePlayNextToken()
-                clearActiveSession()
-            }
-            return emptyList()
-        }
-
         val events = ArrayList<ManualPlayCountEvent>(2)
-        // Flush any final active play duration before closing/repeating this track.
-        evaluateThresholdLocked(clockMs())?.let { events.add(it) }
-        playingSinceMs = null
 
-        val isManualSession = activeOrigin == SessionOrigin.MANUAL
-        if (isManualSession && inUserRepeatPlay && hasCountedActiveSession) {
-            events.add(
-                ManualPlayCountEvent(
-                    trackId = activeId,
-                    reason = ManualPlayCountEvent.Reason.COMPLETED_USER_REPEAT,
-                ),
-            )
+        // Flush any final active play duration on the eligible session before closing/repeating.
+        if (previousTrackId != null && activeId != null && previousTrackId == activeId) {
+            evaluateThresholdLocked(clockMs())?.let { events.add(it) }
+            playingSinceMs = null
         }
 
         if (blockedBySleepTimer) {
@@ -348,18 +336,32 @@ class ManualPlayCountTracker(
         }
 
         val normalizedRemaining = TrackRepeatController.normalize(remainingRepeatCountAfter)
-        val willRepeatAgain = isManualSession &&
-            hasCountedActiveSession &&
-            isRepeatTransition &&
-            newTrackId == activeId &&
-            (isUserRepeatArmed || inUserRepeatPlay)
+        val isSameTrackRepeat = isRepeatTransition &&
+            previousTrackId != null &&
+            newTrackId != null &&
+            previousTrackId == newTrackId
+        val isArmedForTrack = isUserRepeatArmed &&
+            (repeatArmedTrackId == null || repeatArmedTrackId == previousTrackId)
 
-        if (willRepeatAgain) {
+        // Count each automatic repeat cycle once RIGHT WHEN it occurs (never in advance, never
+        // double-counted when the final repeat reaches REASON_AUTO or STATE_ENDED).
+        if (isSameTrackRepeat && isArmedForTrack) {
+            events.add(
+                ManualPlayCountEvent(
+                    trackId = previousTrackId,
+                    reason = ManualPlayCountEvent.Reason.COMPLETED_USER_REPEAT,
+                ),
+            )
             inUserRepeatPlay = true
             if (normalizedRemaining == TrackRepeatController.DEFAULT_COUNT) {
                 isUserRepeatArmed = false
+                repeatArmedTrackId = null
             }
-        } else {
+            return events
+        }
+
+        // Preserve any unrelated pending manual request for the incoming track on a repeat mismatch.
+        if (!isRepeatTransition || newTrackId != pendingManualTrackId) {
             captureUnconsumedActivePlayNextToken()
             clearActiveSession()
         }
@@ -385,22 +387,14 @@ class ManualPlayCountTracker(
 
     /**
      * Called when playback reaches `STATE_ENDED` on the final track (no auto-next item).
-     * Flushes any real playback time up to the end and counts a final user repeat if one was in
-     * progress and actually finished.
+     * Flushes any real playback time up to the end without double-counting repeats that were
+     * already counted when they occurred.
      */
     fun onTrackEndedEvents(trackId: Long?): List<ManualPlayCountEvent> {
         val activeId = activeTrackId
-        val events = ArrayList<ManualPlayCountEvent>(2)
+        val events = ArrayList<ManualPlayCountEvent>(1)
         if (trackId != null && activeId == trackId) {
             evaluateThresholdLocked(clockMs())?.let { events.add(it) }
-            if (activeOrigin == SessionOrigin.MANUAL && inUserRepeatPlay && hasCountedActiveSession) {
-                events.add(
-                    ManualPlayCountEvent(
-                        trackId = activeId,
-                        reason = ManualPlayCountEvent.Reason.COMPLETED_USER_REPEAT,
-                    ),
-                )
-            }
         }
         captureUnconsumedActivePlayNextToken()
         clearAll()
@@ -460,11 +454,13 @@ class ManualPlayCountTracker(
         playingSinceMs = null
         hasCountedActiveSession = false
         isUserRepeatArmed = false
+        repeatArmedTrackId = null
         inUserRepeatPlay = false
     }
 
     private fun clearAll() {
         pendingManualTrackId = null
+        currentTrackId = null
         isCurrentlyPlaying = false
         clearActiveSession()
     }

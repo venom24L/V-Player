@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -78,9 +79,14 @@ internal fun SmartPlaylistEntryCard(
     val cardShape = MaterialTheme.shapes.large
     val badgeShape = MaterialTheme.shapes.medium
     val accentColor = MaterialTheme.colorScheme.primary
+    val gradientStart = lerp(
+        MaterialTheme.colorScheme.surface,
+        MaterialTheme.colorScheme.primaryContainer,
+        0.28f,
+    )
     val gradientBrush = Brush.linearGradient(
         colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+            gradientStart,
             MaterialTheme.colorScheme.surface,
         ),
     )
@@ -99,7 +105,7 @@ internal fun SmartPlaylistEntryCard(
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         shape = cardShape,
-        color = Color.Transparent,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,

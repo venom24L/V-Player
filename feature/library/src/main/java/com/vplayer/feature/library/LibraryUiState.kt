@@ -1,5 +1,6 @@
 package com.vplayer.feature.library
 
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import com.vplayer.core.data.local.mediastore.RecoveryCandidate
 import com.vplayer.core.data.model.MediaAlbum
@@ -10,14 +11,19 @@ import com.vplayer.core.data.model.MostPlayedTrack
 import com.vplayer.core.data.model.Playlist
 import com.vplayer.core.data.model.TrackSortOption
 import com.vplayer.core.designsystem.R as DsR
+import com.vplayer.core.designsystem.components.VPlayerUiIcons
 
-enum class LibraryTab(@param:StringRes val labelRes: Int, val isComingSoon: Boolean = false) {
-    TRACKS(DsR.string.lib_tab_tracks),
-    PLAYLISTS(DsR.string.lib_tab_playlists),
-    FOLDERS(DsR.string.lib_tab_folders),
-    ARTISTS(DsR.string.lib_tab_artists),
-    ALBUMS(DsR.string.lib_tab_albums),
-    VIDEOS(DsR.string.lib_tab_videos, isComingSoon = false),
+enum class LibraryTab(
+    @param:StringRes val labelRes: Int,
+    @param:DrawableRes val iconRes: Int,
+    val isComingSoon: Boolean = false,
+) {
+    TRACKS(DsR.string.lib_tab_tracks, VPlayerUiIcons.MusicNote),
+    PLAYLISTS(DsR.string.lib_tab_playlists, VPlayerUiIcons.PlaylistPlay),
+    FOLDERS(DsR.string.lib_tab_folders, VPlayerUiIcons.Folder),
+    ARTISTS(DsR.string.lib_tab_artists, VPlayerUiIcons.Artist),
+    ALBUMS(DsR.string.lib_tab_albums, VPlayerUiIcons.Disc),
+    VIDEOS(DsR.string.lib_tab_videos, VPlayerUiIcons.VideoLibrary, isComingSoon = false),
 }
 
 data class RecoveryUiState(

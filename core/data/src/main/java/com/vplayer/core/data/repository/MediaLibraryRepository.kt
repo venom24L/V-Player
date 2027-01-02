@@ -870,6 +870,16 @@ class LocalMediaLibraryRepository @Inject constructor(
                                     // so user data is preserved before removing the stale Room row.
                                     return@filter false
                                 }
+                                val existingRow = existingById[deletedId]
+                                if (!includeShortAudio &&
+                                    existingRow != null &&
+                                    existingRow.duration < AudioScanner.MIN_AUDIO_DURATION_MS
+                                ) {
+                                    // The query excluded DURATION < MIN_AUDIO_DURATION_MS, so absence
+                                    // from the cursor does not mean the file was deleted on disk.
+                                    // Keeping the row preserves hidden status, favorites, stats, and lyrics.
+                                    return@filter false
+                                }
                                 val keepForEdit = deletedId in activeEditIds
                                 if (keepForEdit) {
                                     com.vplayer.core.data.logging.AppErrorLog.info(

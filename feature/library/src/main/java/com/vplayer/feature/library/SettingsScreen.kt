@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -91,7 +92,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
@@ -972,10 +976,25 @@ private fun SettingsHubBadgePill(
     contentDescription: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val centeredStyle = VPlayerThemeExtras.textStyles.monoDetail.copy(
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+        ),
+        textAlign = TextAlign.Center,
+        textDirection = if (forceLtr) {
+            TextDirection.Ltr
+        } else {
+            VPlayerThemeExtras.textStyles.monoDetail.textDirection
+        },
+    )
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = if (contentDescription != null) {
             modifier.semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
@@ -984,19 +1003,22 @@ private fun SettingsHubBadgePill(
             modifier
         },
     ) {
-        Text(
-            text = text,
-            style = if (forceLtr) {
-                VPlayerThemeExtras.textStyles.monoDetail.copy(textDirection = TextDirection.Ltr)
-            } else {
-                VPlayerThemeExtras.textStyles.monoDetail
-            },
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .defaultMinSize(minHeight = 24.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = text,
+                style = centeredStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -2894,18 +2916,35 @@ fun SettingsOptionRow(
                     MaterialTheme.colorScheme.outline
                 },
             ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
-            Text(
-                text = badge,
-                style = VPlayerThemeExtras.textStyles.monoDetail,
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    VPlayerThemeExtras.colors.onBackgroundVariant
-                },
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 24.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = badge,
+                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Center,
+                            trim = LineHeightStyle.Trim.Both,
+                        ),
+                        textAlign = TextAlign.Center,
+                    ),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        VPlayerThemeExtras.colors.onBackgroundVariant
+                    },
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -3006,16 +3045,32 @@ private fun SettingsNavRow(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.background,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
-            Text(
-                text = badge,
-                style = VPlayerThemeExtras.textStyles.monoDetail,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                    .testTag("${testTag}_badge"),
-            )
+                    .defaultMinSize(minHeight = 24.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = badge,
+                    style = VPlayerThemeExtras.textStyles.monoDetail.copy(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Center,
+                            trim = LineHeightStyle.Trim.Both,
+                        ),
+                        textAlign = TextAlign.Center,
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.testTag("${testTag}_badge"),
+                )
+            }
         }
         Icon(
             painter = painterResource(VPlayerUiIcons.ChevronRight),

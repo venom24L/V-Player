@@ -345,6 +345,25 @@ class ThemeCustomizationTest {
     }
 
     @Test
+    fun `velvet dusk light background resolves solid light card outline and readable inks`() {
+        val resolved = resolveVPlayerTheme(
+            VPlayerThemeSpec(
+                themeStyle = VPlayerThemeStyle.VELVET_DUSK,
+                customBackgroundArgb = 0xFFFAF0F4L,
+                customCardArgb = null,
+            ),
+        )
+        assertTrue(resolved.isLightBackground)
+        assertTrue(resolved.isLightSurface)
+        assertEquals(Color(0xFFFFF8F9), resolved.colorScheme.surface)
+        assertEquals(Color(0xFFEBCFD6), resolved.colorScheme.outline)
+        assertEquals(Color(0xFF2A161C), resolved.colorScheme.onSurface)
+        assertEquals(Color(0xFF6E505A), resolved.colorScheme.onSurfaceVariant)
+        assertTrue(contrastRatio(resolved.colorScheme.onSurface, resolved.colorScheme.surface) >= 12f)
+        assertTrue(contrastRatio(resolved.colorScheme.onSurfaceVariant, resolved.colorScheme.surface) >= 6f)
+    }
+
+    @Test
     fun `theme settings screen switches between NothingDot and VelvetDusk templates`() {
         var selectedStyle: VPlayerThemeStyle? = null
         composeRule.setContent {

@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -69,9 +70,14 @@ internal fun MostPlayedPlaylistCard(
     val cardShape = MaterialTheme.shapes.large
     val badgeShape = MaterialTheme.shapes.medium
     val accentColor = MaterialTheme.colorScheme.primary
+    val gradientStart = lerp(
+        MaterialTheme.colorScheme.surface,
+        MaterialTheme.colorScheme.primaryContainer,
+        0.36f,
+    )
     val gradientBrush = Brush.linearGradient(
         colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f),
+            gradientStart,
             MaterialTheme.colorScheme.surface,
         ),
     )
@@ -90,7 +96,7 @@ internal fun MostPlayedPlaylistCard(
             .clickable(enabled = enabled, onClick = onClick)
             .testTag("most_played_playlist_card"),
         shape = cardShape,
-        color = Color.Transparent,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.25.dp, accentColor.copy(alpha = 0.55f)),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -351,9 +357,14 @@ private fun MostPlayedFeaturedCard(
     val cardShape = MaterialTheme.shapes.large
     val accentColor = MaterialTheme.colorScheme.primary
     val borderColor = if (isActive) accentColor else accentColor.copy(alpha = 0.65f)
+    val backgroundStart = lerp(
+        MaterialTheme.colorScheme.surface,
+        MaterialTheme.colorScheme.primaryContainer,
+        0.55f,
+    )
     val backgroundBrush = Brush.linearGradient(
         colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            backgroundStart,
             MaterialTheme.colorScheme.surface,
         ),
     )
@@ -373,7 +384,7 @@ private fun MostPlayedFeaturedCard(
             .clickable(onClick = onClick)
             .testTag("most_played_featured_card"),
         shape = cardShape,
-        color = Color.Transparent,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.5.dp, borderColor),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,

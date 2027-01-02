@@ -58,6 +58,12 @@ object VPlayerColors {
     val VelvetError = Color(0xFFE88D96)
     val VelvetOnError = Color(0xFF2B0E12)
 
+    // VelvetDusk light palette (solid light surfaces with high-contrast berry-plum ink)
+    val VelvetLightSurface = Color(0xFFFFF8F9)
+    val VelvetLightOutline = Color(0xFFEBCFD6)
+    val VelvetLightTextPrimary = Color(0xFF2A161C)
+    val VelvetLightTextSecondary = Color(0xFF6E505A)
+
     // Neutral artwork preview tile colors (used strictly for dark/light preview thumbnails)
     val PreviewDarkBackground = Color(0xFF0A0A0A)
     val PreviewDarkBorder = Color(0xFF2C2C30)

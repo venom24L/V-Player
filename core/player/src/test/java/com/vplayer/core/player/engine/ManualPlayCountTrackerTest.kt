@@ -246,7 +246,7 @@ class ManualPlayCountTrackerTest {
     }
 
     @Test
-    fun `manual play plus three completed user repeats gives total count of 4`() {
+    fun `manual play plus three user repeats gives total count of 4 when repeats occur`() {
         val clock = FakeClock()
         val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         val repeatController = TrackRepeatController()
@@ -260,31 +260,33 @@ class ManualPlayCountTrackerTest {
         assertEquals(1, count)
 
         // User chooses 3 repeats in addition to the initial play (4 total plays).
+        // Must NOT count in advance when repeat count is set!
         val totalPlays = repeatController.setCount(4)
         tracker.onUserRepeatCountChanged(trackId = 42L, count = totalPlays, fromUserUi = true)
+        assertEquals(1, count)
 
-        // Play #1 ends -> enters Repeat #1 (Play #1 already counted).
+        // Play #1 ends -> Repeat #1 occurs (+1 = 2).
         val remAfterPlay1 = repeatController.onTrackCompletedNaturally()
         assertEquals(3, remAfterPlay1)
         if (tracker.onNaturalTransition(42L, 42L, true, remAfterPlay1, false) != null) count++
-        assertEquals(1, count)
+        assertEquals(2, count)
 
-        // Repeat #1 ends -> (+1 = 2), enters Repeat #2.
+        // Repeat #1 ends -> Repeat #2 occurs (+1 = 3).
         val remAfterRep1 = repeatController.onTrackCompletedNaturally()
         assertEquals(2, remAfterRep1)
         if (tracker.onNaturalTransition(42L, 42L, true, remAfterRep1, false) != null) count++
-        assertEquals(2, count)
+        assertEquals(3, count)
 
-        // Repeat #2 ends -> (+1 = 3), enters final Repeat #3.
+        // Repeat #2 ends -> final Repeat #3 occurs (+1 = 4).
         val remAfterRep2 = repeatController.onTrackCompletedNaturally()
         assertEquals(1, remAfterRep2)
         if (tracker.onNaturalTransition(42L, 42L, true, remAfterRep2, false) != null) count++
-        assertEquals(3, count)
+        assertEquals(4, count)
 
-        // Repeat #3 ends naturally and auto-advances to track 43 -> (+1 = 4).
+        // Repeat #3 ends naturally and auto-advances to track 43 -> must NOT double-count.
         val remAfterRep3 = repeatController.onTrackCompletedNaturally()
         assertEquals(1, remAfterRep3)
-        if (tracker.onNaturalTransition(42L, 43L, false, remAfterRep3, false) != null) count++
+        assertNull(tracker.onNaturalTransition(42L, 43L, false, remAfterRep3, false))
         assertEquals(4, count)
 
         // Auto-next track 43 begins playing -> must NOT increment.
@@ -308,15 +310,14 @@ class ManualPlayCountTrackerTest {
 
         repeatController.setCount(4)
         tracker.onUserRepeatCountChanged(trackId = 55L, count = 4, fromUserUi = true)
-
-        var rem = repeatController.onTrackCompletedNaturally()
-        if (tracker.onNaturalTransition(55L, 55L, true, rem, false) != null) count++
         assertEquals(1, count)
 
-        rem = repeatController.onTrackCompletedNaturally()
+        // Repeat #1 actually occurs -> counted once (+1 = 2).
+        val rem = repeatController.onTrackCompletedNaturally()
         if (tracker.onNaturalTransition(55L, 55L, true, rem, false) != null) count++
         assertEquals(2, count)
 
+        // User skips before Repeat #2 and Repeat #3 occur -> remaining repeats are NOT counted.
         tracker.onCancelledOrSkipped()
         assertNull(tracker.onNaturalTransition(55L, 56L, false, 1, false))
         assertNull(tracker.onPlaybackStarted(trackId = 56L))
@@ -324,7 +325,7 @@ class ManualPlayCountTrackerTest {
     }
 
     @Test
-    fun `single track queue ending on STATE_ENDED counts final completed repeat`() {
+    fun `single track queue ending on STATE_ENDED does not double count final repeat`() {
         val clock = FakeClock()
         val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
         val repeatController = TrackRepeatController()
@@ -342,10 +343,98 @@ class ManualPlayCountTrackerTest {
             val rem = repeatController.onTrackCompletedNaturally()
             if (tracker.onNaturalTransition(7L, 7L, true, rem, false) != null) count++
         }
-        assertEquals(3, count)
-
-        if (tracker.onTrackEnded(7L) != null) count++
         assertEquals(4, count)
+
+        assertNull(tracker.onTrackEnded(7L))
+        assertEquals(4, count)
+    }
+
+    @Test
+    fun `repeat count 2 increments by 2 once from play and once when repeat occurs without double count`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        val repeatController = TrackRepeatController()
+        var count = 0
+
+        tracker.onPlayRequested(trackId = 101L, source = PlaybackSource.LIBRARY)
+        tracker.onActiveItemChanged(trackId = 101L, durationMs = 120_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        if (tracker.onAdvanceClock() != null) count++
+        assertEquals(1, count)
+
+        // Setting repeat to 2 must NOT count in advance.
+        val configured = repeatController.setCount(2)
+        tracker.onUserRepeatCountChanged(101L, configured, fromUserUi = true)
+        assertEquals(1, count)
+
+        // Pause/resume and manual seek to 0 must NOT count as repeat.
+        assertNull(tracker.onPlayingStateChanged(101L, isPlaying = false))
+        assertNull(tracker.onPlayingStateChanged(101L, isPlaying = true))
+        assertNull(tracker.onPositionDiscontinuity(durationMs = 120_000L))
+        assertEquals(1, count)
+
+        // Actual repeat transition occurs -> +1 (total 2).
+        val remaining = repeatController.onTrackCompletedNaturally()
+        assertEquals(1, remaining)
+        val repeatEvent = tracker.onNaturalTransition(101L, 101L, true, remaining, false)
+        assertNotNull(repeatEvent)
+        assertEquals(ManualPlayCountEvent.Reason.COMPLETED_USER_REPEAT, repeatEvent?.reason)
+        count++
+        assertEquals(2, count)
+
+        // Duplicate transition callback after remaining dropped to 1 must NOT double-count.
+        assertNull(tracker.onNaturalTransition(101L, 101L, true, remaining, false))
+        assertNull(tracker.onNaturalTransition(101L, 102L, false, remaining, false))
+        assertNull(tracker.onTrackEnded(101L))
+        assertEquals(2, count)
+    }
+
+    @Test
+    fun `infinite repeat counts every repeat cycle when it occurs`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        val repeatController = TrackRepeatController()
+        var count = 0
+
+        tracker.onPlayRequested(trackId = 202L, source = PlaybackSource.LIBRARY)
+        tracker.onActiveItemChanged(trackId = 202L, durationMs = 120_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        if (tracker.onAdvanceClock() != null) count++
+        assertEquals(1, count)
+
+        val inf = repeatController.setCount(TrackRepeatController.INFINITE_COUNT)
+        tracker.onUserRepeatCountChanged(202L, inf, fromUserUi = true)
+        assertEquals(1, count)
+
+        repeat(5) { cycle ->
+            val rem = repeatController.onTrackCompletedNaturally()
+            assertEquals(TrackRepeatController.INFINITE_COUNT, rem)
+            val event = tracker.onNaturalTransition(202L, 202L, true, rem, false)
+            assertNotNull("Expected repeat event for cycle ${cycle + 1}", event)
+            count++
+        }
+        assertEquals(6, count)
+    }
+
+    @Test
+    fun `user armed repeat on auto started track counts each repeat cycle once`() {
+        val clock = FakeClock()
+        val tracker = ManualPlayCountTracker(clockMs = { clock.nowMs })
+        val repeatController = TrackRepeatController()
+
+        tracker.onActiveItemChanged(trackId = 303L, durationMs = 120_000L, isPlayNextItem = false, isPlaying = true)
+        clock.advance(30_000L)
+        assertNull(tracker.onAdvanceClock())
+
+        repeatController.setCount(2)
+        tracker.onUserRepeatCountChanged(303L, 2, fromUserUi = true)
+
+        val rem = repeatController.onTrackCompletedNaturally()
+        val event = tracker.onNaturalTransition(303L, 303L, true, rem, false)
+        assertNotNull(event)
+        assertEquals(303L, event?.trackId)
+        assertEquals(ManualPlayCountEvent.Reason.COMPLETED_USER_REPEAT, event?.reason)
+        assertNull(tracker.onNaturalTransition(303L, 304L, false, rem, false))
     }
 
     @Test

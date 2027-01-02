@@ -88,6 +88,10 @@ fun HiddenFilesRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(Unit) {
+        viewModel.refreshLibrary(initial = false, silent = true)
+    }
+
     HiddenFilesScreen(
         hiddenTracks = hiddenTracks,
         hiddenVideos = hiddenVideos,

@@ -125,8 +125,12 @@ class AudioScanner @Inject constructor(
             folderColumn,
         )
 
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= ?"
-        val selectionArgs = arrayOf(minDurationMs.toString())
+        val selection = if (includeShortAudio) {
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        } else {
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= ?"
+        }
+        val selectionArgs = if (includeShortAudio) null else arrayOf(minDurationMs.toString())
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
         try {
@@ -174,8 +178,12 @@ class AudioScanner @Inject constructor(
                     // Guard each row individually so a corrupted tag never aborts the whole scan.
                     runCatching {
                         val id = c.getLong(idIdx)
-                        val duration = c.getLong(durationIdx).coerceAtLeast(0L)
-                        if (id <= 0L || duration < minDurationMs) return@runCatching
+                        val duration = if (!c.isNull(durationIdx)) {
+                            c.getLong(durationIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        if (id <= 0L || (!includeShortAudio && duration < minDurationMs)) return@runCatching
                         if (id in ignoredTrackIds) return@runCatching
                         if (!seenScanIds.add(id)) {
                             AppErrorLog.warn("AudioScanner", "Skipped duplicate MediaStore row id=$id")
