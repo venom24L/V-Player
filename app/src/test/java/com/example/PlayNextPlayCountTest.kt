@@ -266,6 +266,10 @@ class PlayNextPlayCountTest {
             val eventA = tracker.onAdvanceClock(durationMs = trackA.duration)
             assertEquals(trackA.id, eventA?.trackId)
             invokeHandleManualPlayCountEvent(service, eventA!!, exo)
+            awaitCondition {
+                db.trackStatsDao().getByTrackId(trackA.id)?.manualPlayCount == 1 &&
+                    db.trackDao().getTrackById(trackA.id)?.playCount == 1
+            }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             // 2. While Song A is playing, user adds Song B with "Play next".
@@ -311,6 +315,10 @@ class PlayNextPlayCountTest {
             assertEquals(trackB.id, eventB?.trackId)
             assertEquals(ManualPlayCountEvent.Reason.PLAY_NEXT, eventB?.reason)
             invokeHandleManualPlayCountEvent(service, eventB!!, exo)
+            awaitCondition {
+                db.trackStatsDao().getByTrackId(trackB.id)?.manualPlayCount == 1 &&
+                    db.trackDao().getTrackById(trackB.id)?.playCount == 1
+            }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             // B's Play Next flag must be consumed once.
             assertFalse(invokeIsPlayNextFlagged(service, exo.getMediaItemAt(1)))
