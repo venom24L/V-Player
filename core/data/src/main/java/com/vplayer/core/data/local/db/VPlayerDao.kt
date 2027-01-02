@@ -286,6 +286,9 @@ interface TrackDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHiddenTrackKeys(entries: List<HiddenTrackKeyEntity>)
 
+    @Query("SELECT id FROM tracks WHERE isHidden = 1")
+    suspend fun getAllHiddenTrackIds(): List<Long>
+
     @Query("SELECT * FROM hidden_track_keys")
     suspend fun getAllHiddenTrackKeys(): List<HiddenTrackKeyEntity>
 
@@ -302,7 +305,7 @@ interface TrackDao {
             } else {
                 val keysToRemove = HiddenTrackKey.candidateKeysForTrack(track).toMutableSet()
                 val existingMatches = getAllHiddenTrackKeys()
-                    .filter { HiddenTrackKey.matches(track, setOf(it.stableKey)) }
+                    .filter { HiddenTrackKey.entryMatchesTrack(it, track) }
                     .map { it.stableKey }
                 keysToRemove.addAll(existingMatches)
                 if (keysToRemove.isNotEmpty()) {
@@ -982,9 +985,12 @@ interface TrackDao {
     ) {
         if (trashedTracks.isEmpty()) return
         val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
+        val hiddenTrackIds = getAllHiddenTrackIds().toHashSet()
         val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
         val prepared = trashedTracks.map { track ->
-            val hiddenMatched = track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)
+            val hiddenMatched = track.isHidden ||
+                track.id in hiddenTrackIds ||
+                HiddenTrackKey.matches(track, hiddenKeys)
             if (hiddenMatched && track.fileName.isNotBlank()) {
                 upgradedKeys.add(HiddenTrackKey.fromTrack(track))
             }
@@ -1188,9 +1194,13 @@ interface TrackDao {
         }
 
         val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
+        val hiddenTrackIds = getAllHiddenTrackIds().toHashSet()
         val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
         val preparedTracks = scannedTracks.map { track ->
-            if (track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)) {
+            val shouldBeHidden = track.isHidden ||
+                track.id in hiddenTrackIds ||
+                HiddenTrackKey.matches(track, hiddenKeys)
+            if (shouldBeHidden) {
                 if (track.fileName.isNotBlank()) {
                     upgradedKeys.add(HiddenTrackKey.fromTrack(track))
                 }
@@ -1257,12 +1267,16 @@ interface TrackDao {
         deletedIds: List<Long>,
     ): ApplyIncrementalSyncResult {
         val hiddenKeys = HiddenTrackKey.normalizedKeySet(getAllHiddenTrackKeys())
+        val hiddenTrackIds = getAllHiddenTrackIds().toHashSet()
         val upgradedKeys = mutableListOf<HiddenTrackKeyEntity>()
         val insertedIds = HashSet<Long>()
         var updatedCount = 0
 
         fun reconcileHidden(track: TrackEntity): TrackEntity {
-            return if (track.isHidden || HiddenTrackKey.matches(track, hiddenKeys)) {
+            val shouldBeHidden = track.isHidden ||
+                track.id in hiddenTrackIds ||
+                HiddenTrackKey.matches(track, hiddenKeys)
+            return if (shouldBeHidden) {
                 if (track.fileName.isNotBlank()) {
                     upgradedKeys.add(HiddenTrackKey.fromTrack(track))
                 }

@@ -235,4 +235,183 @@ class HiddenFilesPersistenceTest {
 
         context.deleteDatabase(dbName)
     }
+
+    @Test
+    fun `hidden track remains hidden when external player such as Lark Player modifies tags, file size, dateModified, and MediaStore reassigns ID`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dbToClose = db
+        val dao = db.trackDao()
+
+        // 1. User hides a song in V-Player
+        val original = TrackEntity(
+            id = 201L,
+            title = "My Secret Track",
+            artist = "Original Artist",
+            album = "My Album",
+            folderName = "Music",
+            folderPath = "Music/Private",
+            duration = 180_000L,
+            size = 5_000_000L,
+            mimeType = "audio/mpeg",
+            dateAdded = 2_000L,
+            uri = "content://media/external/audio/media/201",
+            albumArtUri = null,
+            mediaType = MediaType.AUDIO.name,
+            source = MediaTrackSource.MEDIASTORE.name,
+            fileName = "secret_song.mp3",
+            dateModified = 2_000L,
+        )
+        dao.insertNewTracks(listOf(original))
+        dao.setHiddenPersistent(201L, true)
+
+        // Verify it is hidden and not in visible library
+        assertTrue(dao.observeTracksByNameAsc(MediaType.AUDIO.name).first().isEmpty())
+        assertEquals(listOf(201L), dao.observeHiddenTracks(MediaType.AUDIO.name).first().map { it.id })
+
+        // 2. User opens Lark Player, looks at the song.
+        // Lark Player modifies ID3 tags / adds embedded lyrics / changes dateModified,
+        // altering file size from 5,000,000 to 5,050,123 bytes.
+        // MediaStore triggers a rescan and assigns a brand new ID (888L), deleting the old ID (201L).
+        val larkModifiedTrack = TrackEntity(
+            id = 888L,
+            title = "Lark Tagged Title",
+            artist = "Lark Artist",
+            album = "Lark Album",
+            folderName = "Music",
+            folderPath = "music/private/", // case/slash difference
+            duration = 180_000L,
+            size = 5_050_123L, // size changed!
+            mimeType = "audio/mpeg",
+            dateAdded = 2_000L,
+            uri = "content://media/external/audio/media/888",
+            albumArtUri = null,
+            mediaType = MediaType.AUDIO.name,
+            source = MediaTrackSource.MEDIASTORE.name,
+            fileName = "secret_song.mp3",
+            dateModified = 9_999L,
+            isHidden = false, // MediaScanner always reports isHidden = false for new rows
+        )
+
+        dao.applyIncrementalSync(
+            newTracks = listOf(larkModifiedTrack),
+            updatedTracks = emptyList(),
+            deletedIds = listOf(201L),
+        )
+
+        // Assert: MUST REMAIN HIDDEN! Never reappear in visible library!
+        assertTrue(
+            "Track touched by Lark Player MUST NOT reappear in visible library",
+            dao.observeTracksByNameAsc(MediaType.AUDIO.name).first().isEmpty(),
+        )
+        val hiddenAfterLark = dao.observeHiddenTracks(MediaType.AUDIO.name).first()
+        assertEquals(1, hiddenAfterLark.size)
+        assertEquals(888L, hiddenAfterLark.single().id)
+        assertTrue(hiddenAfterLark.single().isHidden)
+
+        // Now user unhides the file in V-Player
+        dao.setHiddenPersistent(888L, false)
+        assertEquals(listOf(888L), dao.observeTracksByNameAsc(MediaType.AUDIO.name).first().map { it.id })
+        assertTrue(dao.observeHiddenTracks(MediaType.AUDIO.name).first().isEmpty())
+    }
+
+    @Test
+    fun `hidden track remains hidden when external player modifies metadata without changing MediaStore ID`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dbToClose = db
+        val dao = db.trackDao()
+
+        val original = TrackEntity(
+            id = 301L,
+            title = "Hidden Song",
+            artist = "Artist",
+            album = "Album",
+            folderName = "Vault",
+            folderPath = "Vault",
+            duration = 120_000L,
+            size = 3_000_000L,
+            mimeType = "audio/mpeg",
+            dateAdded = 1_000L,
+            uri = "content://media/external/audio/media/301",
+            albumArtUri = null,
+            mediaType = MediaType.AUDIO.name,
+            source = MediaTrackSource.MEDIASTORE.name,
+            fileName = "hidden_track.mp3",
+            dateModified = 1_000L,
+        )
+        dao.insertNewTracks(listOf(original))
+        dao.setHiddenPersistent(301L, true)
+
+        // MediaStore keeps ID 301L, but size and dateModified change
+        val updatedFromExternal = original.copy(
+            title = "Updated By Lark",
+            size = 3_020_000L,
+            dateModified = 5_000L,
+            isHidden = true, // AudioScanner now preserves existing.isHidden
+        )
+
+        dao.applyIncrementalSync(
+            newTracks = emptyList(),
+            updatedTracks = listOf(updatedFromExternal),
+            deletedIds = emptyList(),
+        )
+
+        assertTrue(dao.observeTracksByNameAsc(MediaType.AUDIO.name).first().isEmpty())
+        val hiddenTracks = dao.observeHiddenTracks(MediaType.AUDIO.name).first()
+        assertEquals(listOf(301L), hiddenTracks.map { it.id })
+        assertTrue(hiddenTracks.single().isHidden)
+    }
+
+    @Test
+    fun `hidden track matches across emulated storage path prefix and relative path`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dbToClose = db
+        val dao = db.trackDao()
+
+        // Track hidden on legacy device using absolute DATA path
+        val legacy = TrackEntity(
+            id = 401L,
+            title = "Emulated Path Song",
+            artist = "Artist",
+            album = "Album",
+            folderName = "Music",
+            folderPath = "/storage/emulated/0/Music/Special",
+            duration = 150_000L,
+            size = 4_000_000L,
+            mimeType = "audio/mpeg",
+            dateAdded = 1_000L,
+            uri = "content://media/external/audio/media/401",
+            albumArtUri = null,
+            mediaType = MediaType.AUDIO.name,
+            source = MediaTrackSource.MEDIASTORE.name,
+            fileName = "special.mp3",
+        )
+        dao.insertNewTracks(listOf(legacy))
+        dao.setHiddenPersistent(401L, true)
+
+        // Rescanned on modern device using RELATIVE_PATH
+        val modern = legacy.copy(
+            id = 505L,
+            uri = "content://media/external/audio/media/505",
+            folderPath = "Music/Special",
+            size = 4_010_000L, // changed size
+        )
+
+        dao.applyIncrementalSync(
+            newTracks = listOf(modern),
+            updatedTracks = emptyList(),
+            deletedIds = listOf(401L),
+        )
+
+        assertTrue(dao.observeTracksByNameAsc(MediaType.AUDIO.name).first().isEmpty())
+        assertEquals(listOf(505L), dao.observeHiddenTracks(MediaType.AUDIO.name).first().map { it.id })
+    }
 }

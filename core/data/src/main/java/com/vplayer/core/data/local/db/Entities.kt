@@ -81,12 +81,13 @@ data class HiddenTrackKeyEntity(
  * Deterministic key builder/matcher for [HiddenTrackKeyEntity].
  */
 object HiddenTrackKey {
-    fun normalizeFolderPath(raw: String): String =
-        raw.replace('\\', '/')
+    fun normalizeFolderPath(raw: String): String {
+        val sanitized = raw.replace('\\', '/')
             .replace(MULTI_SLASH_REGEX, "/")
             .trim()
-            .trim('/')
-            .lowercase(Locale.ROOT)
+        val stripped = sanitized.replaceFirst(STORAGE_EMULATED_PREFIX_REGEX, "")
+        return stripped.trim('/').lowercase(Locale.ROOT)
+    }
 
     fun normalizeName(raw: String): String =
         raw.trim().lowercase(Locale.ROOT)
@@ -113,6 +114,16 @@ object HiddenTrackKey {
         return "$normPath|$normTitle|${sizeBytes.coerceAtLeast(0L)}"
     }
 
+    /**
+     * Size-resilient path+file key that survives external media players (e.g. Lark Player)
+     * modifying ID3 tags, embedding album artwork, or rewriting file timestamps.
+     */
+    fun buildPathFileKey(folderPath: String, name: String): String {
+        val normPath = normalizeFolderPath(folderPath)
+        val normName = normalizeName(name)
+        return "pf:$normPath|$normName"
+    }
+
     fun fromTrack(
         track: TrackEntity,
         hiddenAtMs: Long = System.currentTimeMillis(),
@@ -133,6 +144,7 @@ object HiddenTrackKey {
     }
 
     fun candidateKeysForTrack(track: TrackEntity): Set<String> = buildSet {
+        // 1. Exact size keys (for legacy and exact size matching)
         add(
             build(
                 folderPath = track.folderPath,
@@ -148,10 +160,28 @@ object HiddenTrackKey {
         if (baseName.isNotBlank()) {
             add(buildLegacy(track.folderPath, baseName, track.size))
         }
+
+        // 2. Size-resilient path+name keys (protects against tag changes/embedded art from external players)
+        val normPath = normalizeFolderPath(track.folderPath)
+        val chosenName = track.fileName.ifBlank { track.title }
+        val normName = normalizeName(chosenName)
+        if (normPath.isNotEmpty() && normName.isNotEmpty()) {
+            add("pf:$normPath|$normName")
+            val base = normName.substringBeforeLast('.')
+            if (base.isNotEmpty()) {
+                add("pf:$normPath|$base")
+            }
+        }
+        if (track.title.isNotBlank()) {
+            val normTitle = normalizeName(track.title)
+            if (normPath.isNotEmpty() && normTitle.isNotEmpty()) {
+                add("pf:$normPath|$normTitle")
+            }
+        }
     }
 
     fun normalizedKeySet(entries: List<HiddenTrackKeyEntity>): Set<String> =
-        entries.flatMapTo(HashSet(entries.size * 2)) { entry ->
+        entries.flatMapTo(HashSet(entries.size * 4)) { entry ->
             buildSet {
                 add(entry.stableKey)
                 add(
@@ -161,6 +191,15 @@ object HiddenTrackKey {
                         sizeBytes = entry.sizeBytes,
                     ),
                 )
+                val normPath = normalizeFolderPath(entry.folderPath)
+                val normName = normalizeName(entry.fileName)
+                if (normPath.isNotEmpty() && normName.isNotEmpty()) {
+                    add("pf:$normPath|$normName")
+                    val base = normName.substringBeforeLast('.')
+                    if (base.isNotEmpty()) {
+                        add("pf:$normPath|$base")
+                    }
+                }
             }
         }
 
@@ -169,7 +208,31 @@ object HiddenTrackKey {
         return candidateKeysForTrack(track).any { it in storedKeys }
     }
 
+    fun entryMatchesTrack(entry: HiddenTrackKeyEntity, track: TrackEntity): Boolean {
+        if (entry.stableKey in candidateKeysForTrack(track)) return true
+        val entryNormPath = normalizeFolderPath(entry.folderPath)
+        val trackNormPath = normalizeFolderPath(track.folderPath)
+        if (entryNormPath != trackNormPath) return false
+
+        val entryName = normalizeName(entry.fileName)
+        val trackFile = normalizeName(track.fileName)
+        val trackTitle = normalizeName(track.title)
+
+        if (entryName.isNotEmpty()) {
+            if (trackFile.isNotEmpty() && entryName == trackFile) return true
+            if (trackTitle.isNotEmpty() && entryName == trackTitle) return true
+            val entryBase = entryName.substringBeforeLast('.')
+            val trackBase = trackFile.substringBeforeLast('.')
+            if (entryBase.isNotEmpty() && (entryBase == trackBase || entryBase == trackTitle)) return true
+        }
+        return false
+    }
+
     private val MULTI_SLASH_REGEX = Regex("/+")
+    private val STORAGE_EMULATED_PREFIX_REGEX = Regex(
+        """^(?:/storage/emulated/\d+|/storage/[^/]+|/sdcard)/+""",
+        RegexOption.IGNORE_CASE,
+    )
 }
 
 /**

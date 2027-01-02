@@ -350,6 +350,15 @@ class AudioScanner @Inject constructor(
                             source = MediaTrackSource.MEDIASTORE.name,
                             dateModified = dateModified,
                             fileName = rawDisplayName,
+                            isHidden = existing?.isHidden ?: false,
+                            isFavorite = existing?.isFavorite ?: false,
+                            playCount = existing?.playCount ?: 0,
+                            lastPlayedPosition = existing?.lastPlayedPosition ?: 0L,
+                            lastPlayedAtMs = existing?.lastPlayedAtMs ?: 0L,
+                            skipCount = existing?.skipCount ?: 0,
+                            isTrashed = existing?.isTrashed ?: false,
+                            trashedAtMs = existing?.trashedAtMs,
+                            trashExpiresAtMs = existing?.trashExpiresAtMs,
                         )
                         if (existing == null) {
                             newTracks.add(entity)
